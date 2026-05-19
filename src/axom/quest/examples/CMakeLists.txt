@@ -417,6 +417,22 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP AND AXOM_ENABLE_SIDRE AND AXOM_ENABLE_KLEE
     endforeach()
 endif()
 
+# Ray-interface probe on high-order MFEM example -------------------------------------------
+if(AXOM_ENABLE_MPI AND MFEM_FOUND AND MFEM_USE_MPI
+                   AND AXOM_ENABLE_SIDRE
+                   AND CONDUIT_FOUND)
+    set(quest_probe_mfem_depends ${quest_example_depends} mfem conduit::conduit)
+    blt_list_append(TO quest_probe_mfem_depends IF AXOM_ENABLE_MPI ELEMENTS conduit::conduit_mpi)
+
+    axom_add_executable(
+        NAME        quest_probe_mfem_example_ex
+        SOURCES     quest_probe_mfem_example.cpp
+        OUTPUT_DIR  ${EXAMPLE_OUTPUT_DIRECTORY}
+        DEPENDS_ON  ${quest_probe_mfem_depends}
+        FOLDER      axom/quest/examples
+        )
+endif()
+
 # Distributed closest point example -------------------------------------------
 if(AXOM_ENABLE_MPI AND AXOM_ENABLE_SIDRE AND HDF5_FOUND)
     axom_add_executable(
