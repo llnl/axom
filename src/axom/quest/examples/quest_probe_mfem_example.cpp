@@ -37,6 +37,7 @@
 
 #include "mpi.h"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
@@ -63,142 +64,7 @@ mfem::ParGridFunction* as_par_grid_function(mfem::GridFunction* gf)
   return dynamic_cast<mfem::ParGridFunction*>(gf);
 }
 
-mfem::ParMesh* as_par_mesh(mfem::Mesh* mesh)
-{
-  return dynamic_cast<mfem::ParMesh*>(mesh);
-}
-
-template <int DIM>
-void project_l2_to_h1(mfem::ParFiniteElementSpace& h1_fes,
-                      mfem::ParGridFunction& vf_h1,
-                      const mfem::ParGridFunction& vf_in,
-                      MPI_Comm comm)
-{
-  vf_h1 = 0.0;
-  mfem::GridFunctionCoefficient vf_coeff(&vf_in);
-
-  // Assemble mass matrix
-  mfem::ParBilinearForm m(&h1_fes);
-  m.AddDomainIntegrator(new mfem::MassIntegrator());
-  m.Assemble();
-  m.Finalize();
-
-  // Assemble RHS b_i = \int phi_i * vf_in
-  mfem::ParLinearForm b(&h1_fes);
-  b.AddDomainIntegrator(new mfem::DomainLFIntegrator(vf_coeff));
-  b.Assemble();
-
-  // Reduce to the true-dof linear system
-  mfem::Array<int> empty_tdof_list;  // constrained-dof list is empty since no essential BCs
-  mfem::OperatorPtr A;
-  mfem::Vector X, B;
-  m.FormLinearSystem(empty_tdof_list, vf_h1, b, A, X, B);
-
-  // BoomerAMG preconditioner on the assembled mass matrix
-  mfem::HypreBoomerAMG amg(*A.As<mfem::HypreParMatrix>());
-  amg.SetPrintLevel(0);
-
-  // Solve M x = b (CG + AMG); mass matrix is symmetric positive definite
-  mfem::CGSolver cg(comm);
-  cg.SetOperator(*A);
-  cg.SetRelTol(1e-12);
-  cg.SetAbsTol(0.0);
-  cg.SetMaxIter(200);
-  cg.SetPrintLevel(0);
-  cg.SetPreconditioner(amg);
-  cg.Mult(B, X);
-
-  // Distribute the true-dof solution back into the ParGridFunction.
-  m.RecoverFEMSolution(X, b, vf_h1);
-}
-
-mfem::IntegrationRule gauss_lobatto_rule_1d(int npts_1d)
-{
-  mfem::IntegrationRule ir;
-  mfem::QuadratureFunctions1D::GaussLobatto(npts_1d, &ir);
-  return ir;
-}
-
-template <int DIM>
-void add_structured_iso_domain(conduit::Node& dom,
-                               int domain_id,
-                               int npts_1d,
-                               const mfem::ParGridFunction& vf_h1,
-                               int elem_id)
-{
-  const auto ir = gauss_lobatto_rule_1d(npts_1d);
-  const int np = npts_1d;
-
-  const axom::IndexType npts = (DIM == 2) ? axom::IndexType(np) * np
-                                         : axom::IndexType(np) * np * np;
-
-  std::vector<double> xs(npts);
-  std::vector<double> ys(npts);
-  std::vector<double> zs;
-  if constexpr(DIM == 3)
-  {
-    zs.resize(npts);
-  }
-  std::vector<double> vals(npts);
-
-  auto sample_at = [&](double xi, double eta, double zeta) -> double {
-    mfem::IntegrationPoint ip;
-    ip.x = xi;
-    ip.y = eta;
-    ip.z = zeta;
-    return vf_h1.GetValue(elem_id, ip);
-  };
-
-  axom::IndexType idx = 0;
-  for(int k = 0; k < ((DIM == 3) ? np : 1); ++k)
-  {
-    const double zeta = (DIM == 3) ? ir.IntPoint(k).x : 0.0;
-    const double uz = (DIM == 3) ? 0.5 * (zeta + 1.0) : 0.0;
-    for(int j = 0; j < np; ++j)
-    {
-      const double eta = ir.IntPoint(j).x;
-      const double uy = 0.5 * (eta + 1.0);
-      for(int i = 0; i < np; ++i)
-      {
-        const double xi = ir.IntPoint(i).x;
-        const double ux = 0.5 * (xi + 1.0);
-
-        xs[idx] = ux;
-        ys[idx] = uy;
-        if constexpr(DIM == 3)
-        {
-          zs[idx] = uz;
-        }
-        vals[idx] = sample_at(xi, eta, zeta);
-        ++idx;
-      }
-    }
-  }
-
-  dom.reset();
-  dom["state/domain_id"] = domain_id;
-
-  dom["coordsets/coords/type"] = "explicit";
-  dom["coordsets/coords/values/x"].set(xs);
-  dom["coordsets/coords/values/y"].set(ys);
-  if constexpr(DIM == 3)
-  {
-    dom["coordsets/coords/values/z"].set(zs);
-  }
-
-  dom["topologies/mesh/type"] = "structured";
-  dom["topologies/mesh/coordset"] = "coords";
-  dom["topologies/mesh/elements/dims/i"] = np - 1;
-  dom["topologies/mesh/elements/dims/j"] = np - 1;
-  if constexpr(DIM == 3)
-  {
-    dom["topologies/mesh/elements/dims/k"] = np - 1;
-  }
-
-  dom["fields/vf/association"] = "vertex";
-  dom["fields/vf/topology"] = "mesh";
-  dom["fields/vf/values"].set(vals);
-}
+mfem::ParMesh* as_par_mesh(mfem::Mesh* mesh) { return dynamic_cast<mfem::ParMesh*>(mesh); }
 
 struct Input
 {
@@ -208,6 +74,10 @@ struct Input
 
   std::string material {"steel"};
   double isovalue {0.5};
+
+  // LOR factor: 0 means use the HO (projected H1) polynomial order; 1 means one LOR cell per HO element.
+  int lor_factor {0};
+  std::string lor_basis {"closed_uniform"};  // "closed_uniform" | "gll"
 
   int num_rays {100};
   int seed {12345};
@@ -243,6 +113,17 @@ struct Input
       ->description("Interface isovalue for the material volume fraction")
       ->capture_default_str()
       ->check(axom::CLI::Range(0., 1.));
+
+    app.add_option("--lor-factor", lor_factor)
+      ->description(
+        "Low-order refinement factor per HO element per dimension (0 uses HO polynomial order; 1 "
+        "is one LOR cell per HO element)")
+      ->capture_default_str()
+      ->check(axom::CLI::NonNegativeNumber);
+
+    app.add_option("--lor-basis", lor_basis)
+      ->description("LOR refinement vertex placement: 'gll' (Gauss-Lobatto) or 'closed_uniform'")
+      ->capture_default_str();
 
     app.add_option("--num-rays", num_rays)
       ->description("Number of rays to generate (replicated on all ranks)")
@@ -305,17 +186,19 @@ void check_supported_element_geometry(const mfem::Mesh* mesh)
     const int geom = mesh->GetElementBaseGeometry(e);
     if constexpr(DIM == 2)
     {
-      SLIC_ERROR_IF(geom != mfem::Geometry::SQUARE,
-                    axom::fmt::format("Unsupported element geometry {} at element {} (expected quad)",
-                                      mfem::Geometry::Name[geom],
-                                      e));
+      SLIC_ERROR_IF(
+        geom != mfem::Geometry::SQUARE,
+        axom::fmt::format("Unsupported element geometry {} at element {} (expected quad)",
+                          mfem::Geometry::Name[geom],
+                          e));
     }
     else
     {
-      SLIC_ERROR_IF(geom != mfem::Geometry::CUBE,
-                    axom::fmt::format("Unsupported element geometry {} at element {} (expected hex)",
-                                      mfem::Geometry::Name[geom],
-                                      e));
+      SLIC_ERROR_IF(
+        geom != mfem::Geometry::CUBE,
+        axom::fmt::format("Unsupported element geometry {} at element {} (expected hex)",
+                          mfem::Geometry::Name[geom],
+                          e));
     }
   }
 }
@@ -356,12 +239,22 @@ class ProbeHighOrderFieldQuery
 public:
   using Point = primal::Point<double, DIM>;
   using Vector = primal::Vector<double, DIM>;
+  using Ray = primal::Ray<double, DIM>;
+
+  struct RayHit
+  {
+    bool hit {false};
+    double t {axom::numeric_limits<double>::infinity()};
+    Point position;
+    int element_rank {-1};
+    int element_local_id {-1};
+    axom::IndexType primitive_id {-1};
+  };
 
   struct ContourPrimitive
   {
     axom::IndexType primitive_id {-1};
     int element_local_id {-1};
-    std::array<Point, DIM> iso;
     std::array<Point, DIM> phys;
   };
 
@@ -373,18 +266,27 @@ public:
     MPI_Comm_rank(m_comm, &m_rank);
   }
 
-  int run()
+  void initialize()
   {
     load_and_validate();
     project_volume_fraction();
-    build_isoparametric_mesh();
+    build_lor_mesh();
     run_marching_cubes();
     build_contour_primitives();
     compute_bbox_and_origin();
-    generate_rays();
-    write_csv_misses();
-    return 0;
+    m_initialized = true;
   }
+
+  std::vector<RayHit> query(const std::vector<Ray>& rays) const
+  {
+    SLIC_ERROR_IF(!m_initialized, "Must call initialize() before query().");
+
+    // TODO): Build BVH, do intersections, and MPI-reduce first hits.
+    std::vector<RayHit> hits(rays.size());
+    return hits;
+  }
+
+  const Point& default_origin() const { return m_origin; }
 
 private:
   void load_and_validate()
@@ -396,7 +298,8 @@ private:
 
     const std::string field_name = vol_frac_field_name(m_in.material);
     m_vf = m_dc.GetField(field_name);
-    SLIC_ERROR_IF(m_vf == nullptr, axom::fmt::format("Missing field '{}' in DataCollection", field_name));
+    SLIC_ERROR_IF(m_vf == nullptr,
+                  axom::fmt::format("Missing field '{}' in DataCollection", field_name));
 
     m_pmesh = as_par_mesh(m_mesh);
     m_pvf = as_par_grid_function(m_vf);
@@ -411,31 +314,289 @@ private:
     m_h1_fec = std::make_unique<mfem::H1_FECollection>(order_l2, DIM);
     m_h1_fes = std::make_unique<mfem::ParFiniteElementSpace>(m_pmesh, m_h1_fec.get());
     m_vf_h1 = std::make_unique<mfem::ParGridFunction>(m_h1_fes.get());
-    project_l2_to_h1<DIM>(*m_h1_fes, *m_vf_h1, *m_pvf, m_comm);
+
+    mfem::GridFunctionCoefficient vf_coeff(m_pvf);
+
+    // Assemble mass matrix
+    mfem::ParBilinearForm m(m_h1_fes.get());
+    m.AddDomainIntegrator(new mfem::MassIntegrator());
+    m.Assemble();
+    m.Finalize();
+
+    // Assemble RHS b_i = \int phi_i * vf_in
+    mfem::ParLinearForm b(m_h1_fes.get());
+    b.AddDomainIntegrator(new mfem::DomainLFIntegrator(vf_coeff));
+    b.Assemble();
+
+    // Reduce to the true-dof linear system
+    mfem::Array<int> empty_tdof_list;
+    mfem::OperatorPtr A;
+    mfem::Vector X, B;
+    m.FormLinearSystem(empty_tdof_list, *m_vf_h1, b, A, X, B);
+
+    // BoomerAMG preconditioner on the assembled mass matrix
+    mfem::HypreBoomerAMG amg(*A.As<mfem::HypreParMatrix>());
+    amg.SetPrintLevel(0);
+
+    // Solve M x = b (CG + AMG); mass matrix is symmetric positive definite
+    mfem::CGSolver cg(m_comm);
+    cg.SetOperator(*A);
+    cg.SetRelTol(1e-12);
+    cg.SetAbsTol(0.0);
+    cg.SetMaxIter(200);
+    cg.SetPrintLevel(0);
+    cg.SetPreconditioner(amg);
+    cg.Mult(B, X);
+
+    // Distribute the true-dof solution back into the ParGridFunction.
+    m.RecoverFEMSolution(X, b, *m_vf_h1);
   }
 
-  void build_isoparametric_mesh()
+  void build_lor_mesh()
   {
-    // Build per-high-order-element structured domains in isoparametric coordinates.
-    // V1: use Gauss-Lobatto points with npts = order+1 in each dimension.
-    const int order = m_h1_fes->GetFE(0)->GetOrder();
-    const int npts_1d = order + 1;
+    int ref_factor = m_in.lor_factor;
+    if(ref_factor == 0)
+    {
+      // Use the HO polynomial order as default refinement factor.
+      ref_factor = m_h1_fes->GetMaxElementOrder();
+    }
+    SLIC_ERROR_IF(ref_factor < 1, "lor_factor must be >= 1 (or 0 for default)");
 
-    m_iso_mdmesh.reset();
+    int lor_ref_type = mfem::BasisType::GaussLobatto;
+    if(m_in.lor_basis == "closed_uniform")
+    {
+      lor_ref_type = mfem::BasisType::ClosedUniform;
+    }
+    else if(m_in.lor_basis == "gll" || m_in.lor_basis == "gauss_lobatto")
+    {
+      lor_ref_type = mfem::BasisType::GaussLobatto;
+    }
+    else
+    {
+      SLIC_ERROR_ROOT(
+        axom::fmt::format("Unknown --lor-basis '{}'; using 'closed_uniform'", m_in.lor_basis));
+      lor_ref_type = mfem::BasisType::ClosedUniform;
+    }
+
+    // Build a true LOR mesh (Q1 refined mesh) from the HO mesh.
+    // Note: MakeRefined returns a linear mesh (no nodes).
+    {
+      mfem::ParMesh refined = mfem::ParMesh::MakeRefined(*m_pmesh, ref_factor, lor_ref_type);
+      m_lor_mesh = std::make_unique<mfem::ParMesh>(std::move(refined));
+    }
+
+    // Build an H1(Q1) space on the LOR mesh, and transfer the HO H1 field onto it.
+    m_lor_h1_fec = std::make_unique<mfem::H1_FECollection>(1, DIM, mfem::BasisType::GaussLobatto);
+    m_lor_h1_fes =
+      std::make_unique<mfem::ParFiniteElementSpace>(m_lor_mesh.get(), m_lor_h1_fec.get());
+    m_vf_lor = std::make_unique<mfem::ParGridFunction>(m_lor_h1_fes.get());
+
+    // Coarse (HO mesh) -> refined (LOR mesh) transfer.
+    // This also handles the "one LOR cell per HO element" case (ref_factor == 1).
+    {
+      mfem::L2ProjectionGridTransfer gt(*m_h1_fes, *m_lor_h1_fes);
+      gt.ForwardOperator().Mult(*m_vf_h1, *m_vf_lor);
+    }
+
+    // Auxiliary fields on the LOR mesh:
+    // 1) parent HO element index per LOR element (L2 P0 scalar)
+    // 2) parent reference coordinates per LOR element vertex (L2 P1 vector, byNODES)
+    m_lor_parent_id_fec = std::make_unique<mfem::L2_FECollection>(0, DIM);
+    m_lor_parent_id_fes =
+      std::make_unique<mfem::ParFiniteElementSpace>(m_lor_mesh.get(), m_lor_parent_id_fec.get());
+    m_lor_parent_id = std::make_unique<mfem::ParGridFunction>(m_lor_parent_id_fes.get());
+
+    m_lor_ref_coords_fec =
+      std::make_unique<mfem::L2_FECollection>(1, DIM, mfem::BasisType::GaussLobatto);
+    m_lor_ref_coords_fes = std::make_unique<mfem::ParFiniteElementSpace>(m_lor_mesh.get(),
+                                                                         m_lor_ref_coords_fec.get(),
+                                                                         DIM,
+                                                                         mfem::Ordering::byNODES);
+    m_lor_ref_coords = std::make_unique<mfem::ParGridFunction>(m_lor_ref_coords_fes.get());
+
+    const int ne_ho = m_mesh->GetNE();
+    const int ne_lor = m_lor_mesh->GetNE();
+
+    // Compute parent id and a stable per-parent subelement index.
+    std::vector<int> parent_ho(ne_lor, -1);
+    std::vector<int> sub_idx(ne_lor, -1);
+    {
+      const int subdivs_per_he =
+        (DIM == 2) ? (ref_factor * ref_factor) : (ref_factor * ref_factor * ref_factor);
+
+      const mfem::CoarseFineTransformations& cf = m_lor_mesh->GetRefinementTransforms();
+      const bool have_cf = cf.IsInitialized() && cf.embeddings.Size() == ne_lor;
+      if(have_cf)
+      {
+        std::vector<int> counts(ne_ho, 0);
+        for(int e = 0; e < ne_lor; ++e)
+        {
+          const int p = cf.embeddings[e].parent;
+          parent_ho[e] = p;
+          sub_idx[e] = counts[p]++;
+        }
+      }
+      else
+      {
+        // Fallback: relies on MFEM's MakeRefined element ordering (fine elements per parent are contiguous).
+        for(int e = 0; e < ne_lor; ++e)
+        {
+          parent_ho[e] = e / subdivs_per_he;
+          sub_idx[e] = e % subdivs_per_he;
+        }
+      }
+    }
+
+    // Fill parent id (one dof per LOR element).
+    {
+      mfem::Array<int> vdofs;
+      for(int e = 0; e < ne_lor; ++e)
+      {
+        m_lor_parent_id_fes->GetElementVDofs(e, vdofs);
+        SLIC_ASSERT(vdofs.Size() == 1);
+        (*m_lor_parent_id)[vdofs[0]] = static_cast<double>(parent_ho[e]);
+      }
+    }
+
+    // Fill reference coordinates at LOR element vertices in the HO parent reference element.
+    {
+      const int geom = m_mesh->GetElementBaseGeometry(0);
+      mfem::RefinedGeometry* ref_geom =
+        mfem::GlobGeometryRefiner.Refine(static_cast<mfem::Geometry::Type>(geom), ref_factor);
+
+      const mfem::IntegrationRule& ref_pts = ref_geom->RefPts;
+      const mfem::Array<int>& ref_conn = ref_geom->RefGeoms;
+      const int n_verts = mfem::Geometry::NumVerts[geom];
+
+      mfem::Array<int> vdofs;
+      for(int e = 0; e < ne_lor; ++e)
+      {
+        m_lor_ref_coords_fes->GetElementVDofs(e, vdofs);
+        SLIC_ERROR_IF(vdofs.Size() != n_verts * DIM,
+                      "Unexpected dof count for L2 P1 vector reference-coordinates field");
+
+        const int si = sub_idx[e];
+        for(int v = 0; v < n_verts; ++v)
+        {
+          const int ref_pt_idx = ref_conn[si * n_verts + v];
+          const mfem::IntegrationPoint& ip = ref_pts[ref_pt_idx];
+          const double ref[3] = {ip.x, ip.y, ip.z};
+          for(int d = 0; d < DIM; ++d)
+          {
+            // Ordering::byNODES: components are contiguous per node.
+            const int idx = v * DIM + d;
+            (*m_lor_ref_coords)[vdofs[idx]] = ref[d];
+          }
+        }
+      }
+    }
+
+    {
+      // Build one structured Blueprint domain per coarse element, with dims = ref_factor.
+      // We allow ref_factor == 1 (one cell per direction); if MarchingCubes can't handle it,
+      // we'll address that separately.
+    }
+    m_lor_mdmesh.reset();
+    m_domain_to_ho_element.clear();
+
+    // Reconstruct each coarse element's LOR lattice using the same numbering MFEM uses
+    // internally in Mesh::MakeRefined_: a scalar H1 space of order lor_factor on the coarse mesh.
+    // Those H1 dofs are used as the vertex indices of the refined mesh, so we can use them to
+    // gather both coordinates and transferred LOR(Q1) field values at the LOR vertices.
+    const int q_type = mfem::BasisType::GetQuadrature1D(lor_ref_type);
+    mfem::GeometryRefiner refiner(q_type);
+
+    mfem::H1_FECollection rfec(ref_factor, DIM, lor_ref_type);
+    mfem::ParFiniteElementSpace rfes(m_pmesh, &rfec);
+
+    mfem::Array<int> rdofs;
+    mfem::DenseMatrix phys_pts;
+
     const int ne = m_mesh->GetNE();
     for(int e = 0; e < ne; ++e)
     {
-      conduit::Node& dom = m_iso_mdmesh.append();
-      add_structured_iso_domain<DIM>(dom, /*domain_id=*/e, npts_1d, *m_vf_h1, /*elem_id=*/e);
+      const int geom = m_mesh->GetElementBaseGeometry(e);
+      mfem::RefinedGeometry& RG =
+        *refiner.Refine(static_cast<mfem::Geometry::Type>(geom), ref_factor);
+
+      rfes.GetElementDofs(e, rdofs);
+      SLIC_ERROR_IF(rdofs.Size() != RG.RefPts.Size(),
+                    "Internal error: rfes dofs size != refined geometry points");
+
+      const mfem::FiniteElement* rfe = rfes.GetFE(e);
+      SLIC_ASSERT(rfe != nullptr);
+      m_mesh->GetElementTransformation(e)->Transform(rfe->GetNodes(), phys_pts);
+
+      const int* c2h_map = rfec.GetDofMap(static_cast<mfem::Geometry::Type>(geom), ref_factor);
+      SLIC_ASSERT(c2h_map != nullptr);
+
+      const int n1d = ref_factor + 1;
+      const int nn = (DIM == 2) ? (n1d * n1d) : (n1d * n1d * n1d);
+
+      std::vector<double> xs(nn);
+      std::vector<double> ys(nn);
+      std::vector<double> zs;
+      if constexpr(DIM == 3)
+      {
+        zs.resize(nn);
+      }
+      std::vector<double> vals(nn);
+
+      // cid is MFEM's "local Cartesian index" (lexicographic with direction 0 fastest),
+      // matching the ordering expected by Conduit for structured explicit coordinates.
+      for(int cid = 0; cid < nn; ++cid)
+      {
+        const int nidx = c2h_map[cid];  // refined-point index in rfe node ordering
+        const int vid = rdofs[nidx];    // refined vertex id (MFEM MakeRefined convention)
+
+        xs[cid] = phys_pts(0, nidx);
+        ys[cid] = phys_pts(1, nidx);
+        if constexpr(DIM == 3)
+        {
+          zs[cid] = phys_pts(2, nidx);
+        }
+
+        // Robustly map vertex -> H1(Q1) dof.
+        mfem::Array<int> vdofs;
+        m_lor_h1_fes->GetVertexDofs(vid, vdofs);
+        SLIC_ASSERT(vdofs.Size() == 1);
+        vals[cid] = (*m_vf_lor)(vdofs[0]);
+      }
+
+      conduit::Node& dom = m_lor_mdmesh.append();
+      dom.reset();
+      dom["state/domain_id"] = e;
+
+      dom["coordsets/coords/type"] = "explicit";
+      dom["coordsets/coords/values/x"].set(xs);
+      dom["coordsets/coords/values/y"].set(ys);
+      if constexpr(DIM == 3)
+      {
+        dom["coordsets/coords/values/z"].set(zs);
+      }
+
+      dom["topologies/mesh/type"] = "structured";
+      dom["topologies/mesh/coordset"] = "coords";
+      dom["topologies/mesh/elements/dims/i"] = ref_factor;
+      dom["topologies/mesh/elements/dims/j"] = ref_factor;
+      if constexpr(DIM == 3)
+      {
+        dom["topologies/mesh/elements/dims/k"] = ref_factor;
+      }
+
+      dom["fields/vf/association"] = "vertex";
+      dom["fields/vf/topology"] = "mesh";
+      dom["fields/vf/values"].set(vals);
     }
   }
 
   void run_marching_cubes()
   {
-    m_mc = std::make_unique<axom::quest::MarchingCubes>(m_in.policy,
-                                                       axom::policyToDefaultAllocatorID(m_in.policy),
-                                                       axom::quest::MarchingCubesDataParallelism::byPolicy);
-    m_mc->setMesh(m_iso_mdmesh, "mesh");
+    m_mc = std::make_unique<axom::quest::MarchingCubes>(
+      m_in.policy,
+      axom::policyToDefaultAllocatorID(m_in.policy),
+      axom::quest::MarchingCubesDataParallelism::byPolicy);
+    m_mc->setMesh(m_lor_mdmesh, "mesh");
     m_mc->setFunctionField("vf");
     m_mc->computeIsocontour(m_in.isovalue);
 
@@ -456,8 +617,6 @@ private:
 
   void build_contour_primitives()
   {
-    // Convert isoparametric contour vertices to physical space using the high-order element transformation.
-    // Also retain the isoparametric coords for later hit interpolation.
     m_primitives.clear();
     m_primitives.reserve(static_cast<std::size_t>(m_local_facets));
 
@@ -469,9 +628,12 @@ private:
 
     for(axom::IndexType f = 0; f < m_local_facets; ++f)
     {
-      const int elem_id = static_cast<int>(facet_dom_ids[f]);
-      mfem::ElementTransformation* T = m_mesh->GetElementTransformation(elem_id);
-      SLIC_ASSERT(T != nullptr);
+      const int dom_id = static_cast<int>(facet_dom_ids[f]);
+      int elem_id = dom_id;
+      if(dom_id >= 0 && dom_id < static_cast<int>(m_domain_to_ho_element.size()))
+      {
+        elem_id = m_domain_to_ho_element[static_cast<std::size_t>(dom_id)];
+      }
 
       ContourPrimitive prim;
       prim.primitive_id = static_cast<axom::IndexType>(m_primitives.size());
@@ -482,19 +644,7 @@ private:
         const axom::IndexType nid = facet_corners(f, c);
         for(int d = 0; d < DIM; ++d)
         {
-          prim.iso[c][d] = node_coords(nid, d);
-        }
-
-        mfem::IntegrationPoint ip;
-        ip.x = 2.0 * prim.iso[c][0] - 1.0;
-        ip.y = 2.0 * prim.iso[c][1] - 1.0;
-        ip.z = (DIM == 3) ? (2.0 * prim.iso[c][2] - 1.0) : 0.0;
-
-        mfem::Vector X(DIM);
-        T->Transform(ip, X);
-        for(int d = 0; d < DIM; ++d)
-        {
-          prim.phys[c][d] = X[d];
+          prim.phys[c][d] = node_coords(nid, d);
         }
       }
 
@@ -544,66 +694,12 @@ private:
     m_origin = point_from_vec_or_center<DIM>(m_in.origin, m_bbox);
   }
 
-  void generate_rays()
-  {
-    m_dirs.clear();
-    m_dirs.reserve(static_cast<std::size_t>(m_in.num_rays));
-
-    std::mt19937 gen(static_cast<std::mt19937::result_type>(m_in.seed));
-    for(int i = 0; i < m_in.num_rays; ++i)
-    {
-      m_dirs.push_back(random_unit_direction<DIM>(gen));
-    }
-  }
-
-  void write_csv_misses() const
-  {
-    // TODO: Implement ray queries. For now, emit all misses as a loader/CLI smoke test.
-    if(m_rank != 0)
-    {
-      return;
-    }
-
-    std::ofstream os(m_in.output);
-    SLIC_ERROR_IF(!os, axom::fmt::format("Failed to open output file '{}'", m_in.output));
-
-    os << "ray_id,hit,t,origin_x,origin_y,origin_z,dir_x,dir_y,dir_z,x,y,z,"
-          "element_rank,element_local_id,element_global_id,iso_x,iso_y,iso_z,primitive_id\n";
-
-    for(int i = 0; i < m_in.num_rays; ++i)
-    {
-      os << i << ",0,";
-      os << ",";  // t empty for miss
-
-      const double ox = m_origin[0];
-      const double oy = m_origin[1];
-      const double oz = (DIM == 3) ? m_origin[2] : 0.;
-      os << ox << "," << oy << "," << oz << ",";
-
-      const double dx = m_dirs[i][0];
-      const double dy = m_dirs[i][1];
-      const double dz = (DIM == 3) ? m_dirs[i][2] : 0.;
-      os << dx << "," << dy << "," << dz << ",";
-
-      // x,y,z empty for miss
-      os << ",,,";  // x,y,z
-
-      // element_rank,element_local_id,element_global_id
-      os << "-1,-1,-1,";
-
-      // iso_x,iso_y,iso_z empty for miss
-      os << ",,,";
-
-      // primitive_id
-      os << "-1\n";
-    }
-  }
-
 private:
   const Input& m_in;
   sidre::MFEMSidreDataCollection& m_dc;
   MPI_Comm m_comm;
   int m_rank {0};
+  bool m_initialized {false};
 
   mfem::Mesh* m_mesh {nullptr};
   mfem::GridFunction* m_vf {nullptr};
@@ -614,23 +710,114 @@ private:
   std::unique_ptr<mfem::ParFiniteElementSpace> m_h1_fes;
   std::unique_ptr<mfem::ParGridFunction> m_vf_h1;
 
-  conduit::Node m_iso_mdmesh;
+  std::unique_ptr<mfem::ParMesh> m_lor_mesh;
+  std::unique_ptr<mfem::H1_FECollection> m_lor_h1_fec;
+  std::unique_ptr<mfem::ParFiniteElementSpace> m_lor_h1_fes;
+  std::unique_ptr<mfem::ParGridFunction> m_vf_lor;
+
+  std::unique_ptr<mfem::L2_FECollection> m_lor_parent_id_fec;
+  std::unique_ptr<mfem::ParFiniteElementSpace> m_lor_parent_id_fes;
+  std::unique_ptr<mfem::ParGridFunction> m_lor_parent_id;
+
+  std::unique_ptr<mfem::L2_FECollection> m_lor_ref_coords_fec;
+  std::unique_ptr<mfem::ParFiniteElementSpace> m_lor_ref_coords_fes;
+  std::unique_ptr<mfem::ParGridFunction> m_lor_ref_coords;
+
+  conduit::Node m_lor_mdmesh;
   std::unique_ptr<axom::quest::MarchingCubes> m_mc;
   axom::IndexType m_local_facets {0};
   axom::IndexType m_global_facets {0};
+
+  std::vector<int> m_domain_to_ho_element;
 
   std::vector<ContourPrimitive> m_primitives;
 
   primal::BoundingBox<double, DIM> m_bbox;
   Point m_origin;
-  std::vector<Vector> m_dirs;
 };
 
 template <int DIM>
 int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc, MPI_Comm comm)
 {
-  ProbeHighOrderFieldQuery<DIM> query(in, dc, comm);
-  return query.run();
+  int rank = 0;
+  MPI_Comm_rank(comm, &rank);
+
+  ProbeHighOrderFieldQuery<DIM> pipeline(in, dc, comm);
+  pipeline.initialize();
+
+  // Generate deterministic replicated rays for now (query path is stubbed to misses).
+  std::vector<typename ProbeHighOrderFieldQuery<DIM>::Ray> rays;
+  rays.reserve(static_cast<std::size_t>(in.num_rays));
+  {
+    std::mt19937 gen(static_cast<std::mt19937::result_type>(in.seed));
+    const auto origin = pipeline.default_origin();
+    for(int i = 0; i < in.num_rays; ++i)
+    {
+      rays.emplace_back(origin, random_unit_direction<DIM>(gen));
+    }
+  }
+
+  const auto hits = pipeline.query(rays);
+
+  // Rank 0 writes results.
+  if(rank == 0)
+  {
+    std::ofstream os(in.output);
+    SLIC_ERROR_IF(!os, axom::fmt::format("Failed to open output file '{}'", in.output));
+
+    os << "ray_id,hit,t,origin_x,origin_y,origin_z,dir_x,dir_y,dir_z,x,y,z,"
+          "element_rank,element_local_id,element_global_id,iso_x,iso_y,iso_z,primitive_id\n";
+
+    for(int i = 0; i < in.num_rays; ++i)
+    {
+      const auto& ray = rays[i];
+      const auto& hit = hits[i];
+
+      os << i << ",";
+      os << (hit.hit ? 1 : 0) << ",";
+
+      if(hit.hit)
+      {
+        os << hit.t << ",";
+      }
+      else
+      {
+        os << ",";
+      }
+
+      const double ox = ray.origin()[0];
+      const double oy = ray.origin()[1];
+      const double oz = (DIM == 3) ? ray.origin()[2] : 0.;
+      os << ox << "," << oy << "," << oz << ",";
+
+      const double dx = ray.direction()[0];
+      const double dy = ray.direction()[1];
+      const double dz = (DIM == 3) ? ray.direction()[2] : 0.;
+      os << dx << "," << dy << "," << dz << ",";
+
+      if(hit.hit)
+      {
+        const double x = hit.position[0];
+        const double y = hit.position[1];
+        const double z = (DIM == 3) ? hit.position[2] : 0.;
+        os << x << "," << y << "," << z << ",";
+      }
+      else
+      {
+        os << ",,,";
+      }
+
+      // element_rank, element_local_id, element_global_id
+      os << hit.element_rank << "," << hit.element_local_id << ",-1,";
+
+      // iso_x, iso_y, iso_z (not yet computed)
+      os << ",,,";
+
+      os << hit.primitive_id << "\n";
+    }
+  }
+
+  return 0;
 }
 
 }  // namespace
@@ -642,7 +829,8 @@ int main(int argc, char** argv)
   axom::slic::SimpleLogger logger(axom::slic::message::Info);
 
   Input in;
-  axom::CLI::App app {"Ray intersection queries against high-order MFEM volume-fraction interfaces"};
+  axom::CLI::App app {
+    "Ray intersection queries against high-order MFEM volume-fraction interfaces"};
   in.parse(app);
   app.get_formatter()->column_width(40);
 
