@@ -41,9 +41,11 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace primal = axom::primal;
@@ -270,7 +272,8 @@ public:
   {
     load_and_validate();
     project_volume_fraction();
-    build_lor_mesh();
+    build_lor_mesh_from_ho();
+    build_lor_blueprint();
     run_marching_cubes();
     build_contour_primitives();
     compute_bbox_and_origin();
@@ -289,6 +292,24 @@ public:
   const Point& default_origin() const { return m_origin; }
 
 private:
+  static int find_axis_index(double x, const std::vector<double>& coords, double eps)
+  {
+    auto it = std::lower_bound(coords.begin(), coords.end(), x);
+    if(it != coords.end() && std::abs(*it - x) <= eps)
+    {
+      return static_cast<int>(std::distance(coords.begin(), it));
+    }
+    if(it != coords.begin())
+    {
+      auto it2 = std::prev(it);
+      if(std::abs(*it2 - x) <= eps)
+      {
+        return static_cast<int>(std::distance(coords.begin(), it2));
+      }
+    }
+    return -1;
+  }
+
   void load_and_validate()
   {
     m_mesh = m_dc.GetMesh();
@@ -352,7 +373,7 @@ private:
     m.RecoverFEMSolution(X, b, *m_vf_h1);
   }
 
-  void build_lor_mesh()
+  void build_lor_mesh_from_ho()
   {
     int ref_factor = m_in.lor_factor;
     if(ref_factor == 0)
@@ -496,98 +517,244 @@ private:
       // We allow ref_factor == 1 (one cell per direction); if MarchingCubes can't handle it,
       // we'll address that separately.
     }
+
+    m_lor_ref_factor = ref_factor;
+  }
+
+  void build_lor_blueprint()
+  {
+    // Build a single structured Blueprint domain per HO domain (here: per MPI rank),
+    // containing all corresponding LOR elements. This requires the LOR mesh to be
+    // logically structured (e.g. Cartesian quad/hex mesh).
+    SLIC_ERROR_IF(m_lor_mesh == nullptr, "Internal error: LOR mesh must be built before Blueprint");
+
     m_lor_mdmesh.reset();
-    m_domain_to_ho_element.clear();
+    m_bp_cell_to_ho_element.clear();
 
-    // Reconstruct each coarse element's LOR lattice using the same numbering MFEM uses
-    // internally in Mesh::MakeRefined_: a scalar H1 space of order lor_factor on the coarse mesh.
-    // Those H1 dofs are used as the vertex indices of the refined mesh, so we can use them to
-    // gather both coordinates and transferred LOR(Q1) field values at the LOR vertices.
-    const int q_type = mfem::BasisType::GetQuadrature1D(lor_ref_type);
-    mfem::GeometryRefiner refiner(q_type);
-
-    mfem::H1_FECollection rfec(ref_factor, DIM, lor_ref_type);
-    mfem::ParFiniteElementSpace rfes(m_pmesh, &rfec);
-
-    mfem::Array<int> rdofs;
-    mfem::DenseMatrix phys_pts;
-
-    const int ne = m_mesh->GetNE();
-    for(int e = 0; e < ne; ++e)
+    // Build axis coordinate grids from LOR mesh vertices (assumes axis-aligned structured mesh).
+    const int nv = m_lor_mesh->GetNV();
+    std::vector<double> xs_all;
+    std::vector<double> ys_all;
+    std::vector<double> zs_all;
+    xs_all.reserve(nv);
+    ys_all.reserve(nv);
+    if constexpr(DIM == 3)
     {
-      const int geom = m_mesh->GetElementBaseGeometry(e);
-      mfem::RefinedGeometry& RG =
-        *refiner.Refine(static_cast<mfem::Geometry::Type>(geom), ref_factor);
+      zs_all.reserve(nv);
+    }
 
-      rfes.GetElementDofs(e, rdofs);
-      SLIC_ERROR_IF(rdofs.Size() != RG.RefPts.Size(),
-                    "Internal error: rfes dofs size != refined geometry points");
-
-      const mfem::FiniteElement* rfe = rfes.GetFE(e);
-      SLIC_ASSERT(rfe != nullptr);
-      m_mesh->GetElementTransformation(e)->Transform(rfe->GetNodes(), phys_pts);
-
-      const int* c2h_map = rfec.GetDofMap(static_cast<mfem::Geometry::Type>(geom), ref_factor);
-      SLIC_ASSERT(c2h_map != nullptr);
-
-      const int n1d = ref_factor + 1;
-      const int nn = (DIM == 2) ? (n1d * n1d) : (n1d * n1d * n1d);
-
-      std::vector<double> xs(nn);
-      std::vector<double> ys(nn);
-      std::vector<double> zs;
+    for(int i = 0; i < nv; ++i)
+    {
+      const double* v = m_lor_mesh->GetVertex(i);
+      xs_all.push_back(v[0]);
+      ys_all.push_back(v[1]);
       if constexpr(DIM == 3)
       {
-        zs.resize(nn);
+        zs_all.push_back(v[2]);
       }
-      std::vector<double> vals(nn);
+    }
 
-      // cid is MFEM's "local Cartesian index" (lexicographic with direction 0 fastest),
-      // matching the ordering expected by Conduit for structured explicit coordinates.
-      for(int cid = 0; cid < nn; ++cid)
+    auto sort_unique = [](std::vector<double>& a, double eps) {
+      std::sort(a.begin(), a.end());
+      std::vector<double> out;
+      out.reserve(a.size());
+      for(double v : a)
       {
-        const int nidx = c2h_map[cid];  // refined-point index in rfe node ordering
-        const int vid = rdofs[nidx];    // refined vertex id (MFEM MakeRefined convention)
+        if(out.empty() || std::abs(v - out.back()) > eps)
+        {
+          out.push_back(v);
+        }
+      }
+      a.swap(out);
+    };
 
-        xs[cid] = phys_pts(0, nidx);
-        ys[cid] = phys_pts(1, nidx);
+    const auto x_minmax = std::minmax_element(xs_all.begin(), xs_all.end());
+    const auto y_minmax = std::minmax_element(ys_all.begin(), ys_all.end());
+    const double xr = std::max(1.0, std::abs(*x_minmax.second - *x_minmax.first));
+    const double yr = std::max(1.0, std::abs(*y_minmax.second - *y_minmax.first));
+    const double epsx = 1e-12 * xr;
+    const double epsy = 1e-12 * yr;
+    sort_unique(xs_all, epsx);
+    sort_unique(ys_all, epsy);
+    if constexpr(DIM == 3)
+    {
+      const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
+      const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
+      const double epsz = 1e-12 * zr;
+      sort_unique(zs_all, epsz);
+    }
+
+    const axom::IndexType ni_nodes = static_cast<axom::IndexType>(xs_all.size());
+    const axom::IndexType nj_nodes = static_cast<axom::IndexType>(ys_all.size());
+    const axom::IndexType nk_nodes = (DIM == 3) ? static_cast<axom::IndexType>(zs_all.size()) : 1;
+    SLIC_ERROR_IF(ni_nodes < 2 || nj_nodes < 2 || (DIM == 3 && nk_nodes < 2),
+                  "LOR mesh vertex coordinates do not form a structured grid");
+
+    const axom::IndexType ni = ni_nodes - 1;
+    const axom::IndexType nj = nj_nodes - 1;
+    const axom::IndexType nk = (DIM == 3) ? (nk_nodes - 1) : 1;
+
+    m_bp_cell_shape[0] = ni;
+    m_bp_cell_shape[1] = nj;
+    if constexpr(DIM == 3)
+    {
+      m_bp_cell_shape[2] = nk;
+    }
+
+    const axom::IndexType node_count = ni_nodes * nj_nodes * nk_nodes;
+    const axom::IndexType cell_count = ni * nj * nk;
+
+    SLIC_ERROR_IF(
+      cell_count != m_lor_mesh->GetNE(),
+      axom::fmt::format("LOR mesh is not a full structured block: bp_cells={} lor_NE={}",
+                        static_cast<long long>(cell_count),
+                        static_cast<long long>(m_lor_mesh->GetNE())));
+
+    std::vector<double> xvals(static_cast<std::size_t>(node_count), 0.);
+    std::vector<double> yvals(static_cast<std::size_t>(node_count), 0.);
+    std::vector<double> zvals;
+    if constexpr(DIM == 3)
+    {
+      zvals.assign(static_cast<std::size_t>(node_count), 0.);
+    }
+    std::vector<double> vfvals(static_cast<std::size_t>(node_count), 0.);
+    std::vector<char> filled(static_cast<std::size_t>(node_count), 0);
+
+    // Fill nodal arrays by mapping each MFEM vertex into the structured node lattice.
+    mfem::Array<int> vdofs;
+    for(int vid = 0; vid < nv; ++vid)
+    {
+      const double* v = m_lor_mesh->GetVertex(vid);
+      const int ii = find_axis_index(v[0], xs_all, epsx);
+      const int jj = find_axis_index(v[1], ys_all, epsy);
+      SLIC_ERROR_IF(ii < 0 || jj < 0, "Failed to map LOR vertex to structured (i,j) index");
+
+      int kk = 0;
+      double z = 0.;
+      if constexpr(DIM == 3)
+      {
+        const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
+        const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
+        const double epsz = 1e-12 * zr;
+        kk = find_axis_index(v[2], zs_all, epsz);
+        SLIC_ERROR_IF(kk < 0, "Failed to map LOR vertex to structured k index");
+        z = v[2];
+      }
+
+      const axom::IndexType node_id = static_cast<axom::IndexType>(ii) +
+        ni_nodes * (static_cast<axom::IndexType>(jj) + nj_nodes * static_cast<axom::IndexType>(kk));
+
+      m_lor_h1_fes->GetVertexDofs(vid, vdofs);
+      SLIC_ASSERT(vdofs.Size() == 1);
+      const double vf = (*m_vf_lor)(vdofs[0]);
+
+      const std::size_t nid = static_cast<std::size_t>(node_id);
+      xvals[nid] = v[0];
+      yvals[nid] = v[1];
+      if constexpr(DIM == 3)
+      {
+        zvals[nid] = z;
+      }
+      vfvals[nid] = vf;
+      filled[nid] = 1;
+    }
+
+    // Ensure every node is filled (structured block assumption).
+    for(std::size_t i = 0; i < filled.size(); ++i)
+    {
+      SLIC_ERROR_IF(filled[i] == 0, "Structured node lattice has missing vertices");
+    }
+
+    // Map Blueprint cell ids -> parent HO element ids, using LOR element ids.
+    m_bp_cell_to_ho_element.assign(static_cast<std::size_t>(cell_count), -1);
+    std::vector<int> cell_to_lor_elem(static_cast<std::size_t>(cell_count), -1);
+
+    mfem::Array<int> verts;
+    mfem::Array<int> elem_vdofs;
+    for(int e = 0; e < m_lor_mesh->GetNE(); ++e)
+    {
+      m_lor_mesh->GetElementVertices(e, verts);
+      const int ncorner = (DIM == 2) ? 4 : 8;
+      SLIC_ERROR_IF(verts.Size() != ncorner, "Unexpected LOR element corner count");
+
+      int imin = axom::numeric_limits<int>::max();
+      int jmin = axom::numeric_limits<int>::max();
+      int kmin = axom::numeric_limits<int>::max();
+
+      for(int c = 0; c < ncorner; ++c)
+      {
+        const double* v = m_lor_mesh->GetVertex(verts[c]);
+        const int ii = find_axis_index(v[0], xs_all, epsx);
+        const int jj = find_axis_index(v[1], ys_all, epsy);
+        SLIC_ERROR_IF(ii < 0 || jj < 0, "Failed to map LOR element vertex to (i,j)");
+        imin = std::min(imin, ii);
+        jmin = std::min(jmin, jj);
         if constexpr(DIM == 3)
         {
-          zs[cid] = phys_pts(2, nidx);
+          const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
+          const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
+          const double epsz = 1e-12 * zr;
+          const int kk = find_axis_index(v[2], zs_all, epsz);
+          SLIC_ERROR_IF(kk < 0, "Failed to map LOR element vertex to k");
+          kmin = std::min(kmin, kk);
         }
-
-        // Robustly map vertex -> H1(Q1) dof.
-        mfem::Array<int> vdofs;
-        m_lor_h1_fes->GetVertexDofs(vid, vdofs);
-        SLIC_ASSERT(vdofs.Size() == 1);
-        vals[cid] = (*m_vf_lor)(vdofs[0]);
       }
 
-      conduit::Node& dom = m_lor_mdmesh.append();
-      dom.reset();
-      dom["state/domain_id"] = e;
+      const axom::IndexType ci = static_cast<axom::IndexType>(imin);
+      const axom::IndexType cj = static_cast<axom::IndexType>(jmin);
+      const axom::IndexType ck = (DIM == 3) ? static_cast<axom::IndexType>(kmin) : 0;
 
-      dom["coordsets/coords/type"] = "explicit";
-      dom["coordsets/coords/values/x"].set(xs);
-      dom["coordsets/coords/values/y"].set(ys);
-      if constexpr(DIM == 3)
-      {
-        dom["coordsets/coords/values/z"].set(zs);
-      }
+      const axom::IndexType cell_id = ci + ni * (cj + nj * ck);
+      SLIC_ERROR_IF(cell_id < 0 || cell_id >= cell_count, "Computed cell id out of range");
+      const std::size_t cid = static_cast<std::size_t>(cell_id);
+      SLIC_ERROR_IF(cell_to_lor_elem[cid] != -1,
+                    "Multiple LOR elements mapped to same structured cell");
+      cell_to_lor_elem[cid] = e;
 
-      dom["topologies/mesh/type"] = "structured";
-      dom["topologies/mesh/coordset"] = "coords";
-      dom["topologies/mesh/elements/dims/i"] = ref_factor;
-      dom["topologies/mesh/elements/dims/j"] = ref_factor;
-      if constexpr(DIM == 3)
-      {
-        dom["topologies/mesh/elements/dims/k"] = ref_factor;
-      }
-
-      dom["fields/vf/association"] = "vertex";
-      dom["fields/vf/topology"] = "mesh";
-      dom["fields/vf/values"].set(vals);
+      // Parent HO element id from L2 P0 field.
+      m_lor_parent_id_fes->GetElementVDofs(e, elem_vdofs);
+      SLIC_ASSERT(elem_vdofs.Size() == 1);
+      const int ho_elem = static_cast<int>((*m_lor_parent_id)[elem_vdofs[0]] + 0.5);
+      m_bp_cell_to_ho_element[cid] = ho_elem;
     }
+
+    for(std::size_t cid = 0; cid < m_bp_cell_to_ho_element.size(); ++cid)
+    {
+      SLIC_ERROR_IF(cell_to_lor_elem[cid] < 0, "Structured cell lattice has missing LOR elements");
+    }
+
+    // Build one domain.
+    conduit::Node& dom = m_lor_mdmesh.append();
+    dom.reset();
+    dom["state/domain_id"] = m_rank;
+
+    dom["coordsets/coords/type"] = "explicit";
+    dom["coordsets/coords/values/x"].set(xvals);
+    dom["coordsets/coords/values/y"].set(yvals);
+    if constexpr(DIM == 3)
+    {
+      dom["coordsets/coords/values/z"].set(zvals);
+    }
+
+    dom["topologies/mesh/type"] = "structured";
+    dom["topologies/mesh/coordset"] = "coords";
+    dom["topologies/mesh/elements/dims/i"] = static_cast<long long>(ni);
+    dom["topologies/mesh/elements/dims/j"] = static_cast<long long>(nj);
+    if constexpr(DIM == 3)
+    {
+      dom["topologies/mesh/elements/dims/k"] = static_cast<long long>(nk);
+    }
+
+    dom["fields/vf/association"] = "vertex";
+    dom["fields/vf/topology"] = "mesh";
+    dom["fields/vf/values"].set(vfvals);
+
+    // Optional: expose parent HO element per structured cell for debugging/viz.
+    std::vector<long long> parent_elem_vals(m_bp_cell_to_ho_element.begin(),
+                                            m_bp_cell_to_ho_element.end());
+    dom["fields/parent_ho_element/association"] = "element";
+    dom["fields/parent_ho_element/topology"] = "mesh";
+    dom["fields/parent_ho_element/values"].set(parent_elem_vals);
   }
 
   void run_marching_cubes()
@@ -623,17 +790,19 @@ private:
     const auto facet_corners = m_mc->getContourFacetCorners();
     const auto node_coords = m_mc->getContourNodeCoords();
     const auto facet_dom_ids = m_mc->getContourFacetDomainIds();
+    const auto facet_parents = m_mc->getContourFacetParents();
 
     constexpr double deg_eps2 = 1e-28;
 
     for(axom::IndexType f = 0; f < m_local_facets; ++f)
     {
-      const int dom_id = static_cast<int>(facet_dom_ids[f]);
-      int elem_id = dom_id;
-      if(dom_id >= 0 && dom_id < static_cast<int>(m_domain_to_ho_element.size()))
-      {
-        elem_id = m_domain_to_ho_element[static_cast<std::size_t>(dom_id)];
-      }
+      AXOM_UNUSED_VAR(facet_dom_ids);
+
+      const axom::IndexType parent_cell = facet_parents[f];
+      SLIC_ERROR_IF(parent_cell < 0 ||
+                      parent_cell >= static_cast<axom::IndexType>(m_bp_cell_to_ho_element.size()),
+                    "Contour facet parent cell id out of range");
+      const int elem_id = m_bp_cell_to_ho_element[static_cast<std::size_t>(parent_cell)];
 
       ContourPrimitive prim;
       prim.primitive_id = static_cast<axom::IndexType>(m_primitives.size());
@@ -728,7 +897,9 @@ private:
   axom::IndexType m_local_facets {0};
   axom::IndexType m_global_facets {0};
 
-  std::vector<int> m_domain_to_ho_element;
+  int m_lor_ref_factor {1};
+  axom::StackArray<axom::IndexType, DIM> m_bp_cell_shape {};
+  std::vector<int> m_bp_cell_to_ho_element;
 
   std::vector<ContourPrimitive> m_primitives;
 
