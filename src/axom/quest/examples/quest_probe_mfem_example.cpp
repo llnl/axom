@@ -32,6 +32,11 @@
 
 #include "conduit.hpp"
 #include "conduit_blueprint.hpp"
+#include "conduit_relay_io_blueprint.hpp"
+#ifdef AXOM_USE_MPI
+  #include "conduit_blueprint_mpi.hpp"
+  #include "conduit_relay_mpi_io_blueprint.hpp"
+#endif
 
 #include "mfem.hpp"
 
@@ -56,6 +61,16 @@ using RuntimePolicy = axom::runtime_policy::Policy;
 
 namespace
 {
+void save_blueprint_mesh(const conduit::Node& mesh, const std::string& filename, MPI_Comm comm)
+{
+#ifdef AXOM_USE_MPI
+  conduit::relay::mpi::io::blueprint::save_mesh(mesh, filename, "hdf5", comm);
+#else
+  AXOM_UNUSED_VAR(comm);
+  conduit::relay::io::blueprint::save_mesh(mesh, filename, "hdf5");
+#endif
+}
+
 std::string vol_frac_field_name(const std::string& material)
 {
   return axom::fmt::format("vol_frac_{}", material);
@@ -275,6 +290,7 @@ public:
     build_lor_mesh_from_ho();
     build_lor_blueprint();
     run_marching_cubes();
+    write_viz_outputs();
     build_contour_primitives();
     compute_bbox_and_origin();
     m_initialized = true;
@@ -780,6 +796,132 @@ private:
     SLIC_INFO_ROOT(axom::fmt::format("MarchingCubes contour facets: local={}, global={}",
                                      m_local_facets,
                                      m_global_facets));
+  }
+
+  void write_viz_outputs()
+  {
+    if(m_in.viz_prefix.empty())
+    {
+      return;
+    }
+
+    // 1) Save the structured LOR mesh used as MarchingCubes input.
+    save_blueprint_mesh(m_lor_mdmesh, m_in.viz_prefix + "_lor_input", m_comm);
+
+    // 2) Save the physical MFEM LOR mesh + MFEM fields (including discontinuous L2 fields).
+    {
+      const axom::Path p(m_in.viz_prefix);
+      const std::string out_dir = p.dirName();
+      const std::string base = p.baseName();
+
+      // Important: SetComm() must be called before SetMesh() for parallel output.
+      sidre::MFEMSidreDataCollection dc(base + "_lor", nullptr, false);
+      dc.SetComm(m_comm);
+      dc.SetPrefixPath(out_dir);
+      dc.SetMesh(m_lor_mesh.get());
+      dc.RegisterField("vf", m_vf_lor.get());
+      dc.RegisterField("parent_ho_element", m_lor_parent_id.get());
+      dc.RegisterField("parent_ref_coords", m_lor_ref_coords.get());
+      dc.Save();
+    }
+
+    // 3) Save the marching-cubes contour mesh as a Blueprint unstructured mesh.
+    {
+      conduit::Node contour_mdmesh;
+      conduit::Node& dom = contour_mdmesh.append();
+      dom.reset();
+      dom["state/domain_id"] = m_rank;
+
+      const auto facet_corners = m_mc->getContourFacetCorners();
+      const auto node_coords = m_mc->getContourNodeCoords();
+      const auto facet_dom_ids = m_mc->getContourFacetDomainIds();
+      const auto facet_parents = m_mc->getContourFacetParents();
+
+      const axom::IndexType facet_count = m_mc->getContourFacetCount();
+      const axom::IndexType node_count = m_mc->getContourNodeCount();
+
+      std::vector<double> xs(static_cast<std::size_t>(node_count));
+      std::vector<double> ys(static_cast<std::size_t>(node_count));
+      std::vector<double> zs;
+      if constexpr(DIM == 3)
+      {
+        zs.resize(static_cast<std::size_t>(node_count));
+      }
+      for(axom::IndexType n = 0; n < node_count; ++n)
+      {
+        xs[static_cast<std::size_t>(n)] = node_coords(n, 0);
+        ys[static_cast<std::size_t>(n)] = node_coords(n, 1);
+        if constexpr(DIM == 3)
+        {
+          zs[static_cast<std::size_t>(n)] = node_coords(n, 2);
+        }
+      }
+
+      std::vector<long long> conn(static_cast<std::size_t>(facet_count * DIM));
+      for(axom::IndexType f = 0; f < facet_count; ++f)
+      {
+        for(int c = 0; c < DIM; ++c)
+        {
+          conn[static_cast<std::size_t>(f * DIM + c)] = static_cast<long long>(facet_corners(f, c));
+        }
+      }
+
+      dom["coordsets/coords/type"] = "explicit";
+      dom["coordsets/coords/values/x"].set(xs);
+      dom["coordsets/coords/values/y"].set(ys);
+      if constexpr(DIM == 3)
+      {
+        dom["coordsets/coords/values/z"].set(zs);
+      }
+
+      dom["topologies/mesh/type"] = "unstructured";
+      dom["topologies/mesh/coordset"] = "coords";
+      dom["topologies/mesh/elements/shape"] = (DIM == 2) ? "line" : "tri";
+      dom["topologies/mesh/elements/connectivity"].set(conn);
+
+      std::vector<long long> parent_cell(static_cast<std::size_t>(facet_count));
+      std::vector<long long> parent_domain(static_cast<std::size_t>(facet_count));
+      std::vector<long long> parent_ho_element(static_cast<std::size_t>(facet_count));
+      std::vector<long long> primitive_id(static_cast<std::size_t>(facet_count));
+      std::vector<long long> owning_rank(static_cast<std::size_t>(facet_count), m_rank);
+
+      for(axom::IndexType f = 0; f < facet_count; ++f)
+      {
+        const axom::IndexType pc = facet_parents[f];
+        parent_cell[static_cast<std::size_t>(f)] = static_cast<long long>(pc);
+        parent_domain[static_cast<std::size_t>(f)] = static_cast<long long>(facet_dom_ids[f]);
+        primitive_id[static_cast<std::size_t>(f)] = static_cast<long long>(f);
+
+        long long ho_elem = -1;
+        if(pc >= 0 && pc < static_cast<axom::IndexType>(m_bp_cell_to_ho_element.size()))
+        {
+          ho_elem = static_cast<long long>(m_bp_cell_to_ho_element[static_cast<std::size_t>(pc)]);
+        }
+        parent_ho_element[static_cast<std::size_t>(f)] = ho_elem;
+      }
+
+      dom["fields/parent_cell/association"] = "element";
+      dom["fields/parent_cell/topology"] = "mesh";
+      dom["fields/parent_cell/values"].set(parent_cell);
+
+      dom["fields/parent_domain/association"] = "element";
+      dom["fields/parent_domain/topology"] = "mesh";
+      dom["fields/parent_domain/values"].set(parent_domain);
+
+      dom["fields/parent_ho_element/association"] = "element";
+      dom["fields/parent_ho_element/topology"] = "mesh";
+      dom["fields/parent_ho_element/values"].set(parent_ho_element);
+
+      dom["fields/primitive_id/association"] = "element";
+      dom["fields/primitive_id/topology"] = "mesh";
+      dom["fields/primitive_id/values"].set(primitive_id);
+
+      dom["fields/owning_rank/association"] = "element";
+      dom["fields/owning_rank/topology"] = "mesh";
+      dom["fields/owning_rank/values"].set(owning_rank);
+
+      save_blueprint_mesh(contour_mdmesh, m_in.viz_prefix + "_contour", m_comm);
+    }
   }
 
   void build_contour_primitives()
