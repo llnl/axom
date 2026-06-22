@@ -348,45 +348,13 @@ private:
   {
     // Mass-project the (likely discontinuous) volume fraction into a continuous H1 space.
     const int order_l2 = m_pvf->FESpace()->GetFE(0)->GetOrder();
-    m_h1_fec = std::make_unique<mfem::H1_FECollection>(order_l2, DIM);
+    m_h1_fec = std::make_unique<mfem::H1_FECollection>(order_l2, DIM, mfem::BasisType::Positive);
     m_h1_fes = std::make_unique<mfem::ParFiniteElementSpace>(m_pmesh, m_h1_fec.get());
     m_vf_h1 = std::make_unique<mfem::ParGridFunction>(m_h1_fes.get());
 
     mfem::GridFunctionCoefficient vf_coeff(m_pvf);
 
-    // Assemble mass matrix
-    mfem::ParBilinearForm m(m_h1_fes.get());
-    m.AddDomainIntegrator(new mfem::MassIntegrator());
-    m.Assemble();
-    m.Finalize();
-
-    // Assemble RHS b_i = \int phi_i * vf_in
-    mfem::ParLinearForm b(m_h1_fes.get());
-    b.AddDomainIntegrator(new mfem::DomainLFIntegrator(vf_coeff));
-    b.Assemble();
-
-    // Reduce to the true-dof linear system
-    mfem::Array<int> empty_tdof_list;
-    mfem::OperatorPtr A;
-    mfem::Vector X, B;
-    m.FormLinearSystem(empty_tdof_list, *m_vf_h1, b, A, X, B);
-
-    // BoomerAMG preconditioner on the assembled mass matrix
-    mfem::HypreBoomerAMG amg(*A.As<mfem::HypreParMatrix>());
-    amg.SetPrintLevel(0);
-
-    // Solve M x = b (CG + AMG); mass matrix is symmetric positive definite
-    mfem::CGSolver cg(m_comm);
-    cg.SetOperator(*A);
-    cg.SetRelTol(1e-12);
-    cg.SetAbsTol(0.0);
-    cg.SetMaxIter(200);
-    cg.SetPrintLevel(0);
-    cg.SetPreconditioner(amg);
-    cg.Mult(B, X);
-
-    // Distribute the true-dof solution back into the ParGridFunction.
-    m.RecoverFEMSolution(X, b, *m_vf_h1);
+    m_vf_h1->ProjectDiscCoefficient(vf_coeff, mfem::GridFunction::AvgType::ARITHMETIC);
   }
 
   void build_lor_mesh_from_ho()
