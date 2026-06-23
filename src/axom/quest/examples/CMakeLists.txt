@@ -417,7 +417,7 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP AND AXOM_ENABLE_SIDRE AND AXOM_ENABLE_KLEE
     endforeach()
 endif()
 
-# Ray-interface probe on high-order MFEM example -------------------------------------------
+# Ray-interface probe on high-order MFEM mesh example ------------------------------
 if(AXOM_ENABLE_MPI AND MFEM_FOUND AND MFEM_USE_MPI
                    AND AXOM_ENABLE_SIDRE
                    AND CONDUIT_FOUND)

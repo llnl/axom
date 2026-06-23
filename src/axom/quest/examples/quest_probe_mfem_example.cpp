@@ -20,9 +20,7 @@
 #endif
 
 #include "axom/core.hpp"
-#include "axom/core/utilities/RAII.hpp"
 #include "axom/slic.hpp"
-#include "axom/slic/core/SimpleLogger.hpp"
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
 #include "axom/sidre.hpp"
@@ -87,7 +85,7 @@ struct Input
 {
   std::string input;
   std::string collection {"shaping"};
-  std::string protocol {"sidre_hdf5"};
+  std::string protocol {sidre::Group::getDefaultIOProtocol()};
 
   std::string material {"steel"};
   double isovalue {0.5};
@@ -133,8 +131,8 @@ struct Input
 
     app.add_option("--lor-factor", lor_factor)
       ->description(
-        "Low-order refinement factor per HO element per dimension (0 uses HO polynomial order; 1 "
-        "is one LOR cell per HO element)")
+        "Low-order refinement factor per HO element per dimension "
+        "(0 uses HO polynomial order; 1 is one LOR cell per HO element)")
       ->capture_default_str()
       ->check(axom::CLI::NonNegativeNumber);
 
@@ -275,12 +273,15 @@ public:
     std::array<Point, DIM> phys;
   };
 
-  ProbeHighOrderFieldQuery(const Input& in, sidre::MFEMSidreDataCollection& dc, MPI_Comm comm)
+  ProbeHighOrderFieldQuery(const Input& in, sidre::MFEMSidreDataCollection& dc)
     : m_in(in)
     , m_dc(dc)
-    , m_comm(comm)
+    , m_comm(dc.GetComm())
   {
-    MPI_Comm_rank(m_comm, &m_rank);
+    if(const auto* pmesh = as_par_mesh(m_dc.GetMesh()); pmesh != nullptr)
+    {
+      m_rank = pmesh->GetMyRank();
+    }
   }
 
   void initialize()
@@ -300,7 +301,7 @@ public:
   {
     SLIC_ERROR_IF(!m_initialized, "Must call initialize() before query().");
 
-    // TODO): Build BVH, do intersections, and MPI-reduce first hits.
+    // TODO: Build BVH, do intersections, and MPI-reduce first hits.
     std::vector<RayHit> hits(rays.size());
     return hits;
   }
@@ -1018,12 +1019,11 @@ private:
 };
 
 template <int DIM>
-int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc, MPI_Comm comm)
+int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
 {
   int rank = 0;
-  MPI_Comm_rank(comm, &rank);
 
-  ProbeHighOrderFieldQuery<DIM> pipeline(in, dc, comm);
+  ProbeHighOrderFieldQuery<DIM> pipeline(in, dc);
   pipeline.initialize();
 
   // Generate deterministic replicated rays for now (query path is stubbed to misses).
@@ -1106,8 +1106,8 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc, MPI_Comm comm)
 int main(int argc, char** argv)
 {
   axom::utilities::raii::MPIWrapper mpi_raii_wrapper(argc, argv);
-  axom::slic::setIsRoot(mpi_raii_wrapper.my_rank() == 0);
   axom::slic::SimpleLogger logger(axom::slic::message::Info);
+  axom::slic::setIsRoot(mpi_raii_wrapper.my_rank() == 0);
 
   Input in;
   axom::CLI::App app {
@@ -1137,15 +1137,15 @@ int main(int argc, char** argv)
     const int dim = mesh->Dimension();
     if(dim == 2)
     {
-      rc = run_dim<2>(in, dc, MPI_COMM_WORLD);
+      rc = run_dim<2>(in, dc);
     }
     else if(dim == 3)
     {
-      rc = run_dim<3>(in, dc, MPI_COMM_WORLD);
+      rc = run_dim<3>(in, dc);
     }
     else
     {
-      SLIC_ERROR_ROOT(axom::fmt::format("Unsupported mesh dimension {}", dim));
+      SLIC_WARNING_ROOT(axom::fmt::format("Unsupported mesh dimension {}", dim));
       rc = 2;
     }
   }
