@@ -6,13 +6,13 @@
 
 /*!
  * \file quest_probe_mfem_example.cpp
- * \brief Prototype ray intersection queries over material interfaces extracted from MFEMSidreDataCollection fields
+ * \brief Extracts material interfaces from an MFEMSidreDataCollection and probes them with rays
  */
 
 #include "axom/config.hpp"
 
 #if !defined(AXOM_USE_MFEM) || !defined(AXOM_USE_MPI) || !defined(AXOM_USE_SIDRE)
-  #error "quest_probe_mfem_example requires MFEM + MPI + Sidre support in Axom"
+  #error "quest_probe_mfem_example requires MFEM, MPI, and Sidre support in Axom"
 #endif
 
 #if !defined(AXOM_USE_CONDUIT)
@@ -24,6 +24,7 @@
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
 #include "axom/sidre.hpp"
+#include "axom/spin/BVH.hpp"
 
 #include "axom/fmt.hpp"
 #include "axom/CLI11.hpp"
@@ -45,13 +46,10 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
-#include <functional>
-#include <limits>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace primal = axom::primal;
@@ -93,6 +91,8 @@ struct Input
   std::string material {"steel"};
   double isovalue {0.5};
 
+  // A factor of 0 uses the projected H1 polynomial order.
+  // A positive factor N creates N LOR cells in each direction within every HO element.
   int lor_factor {0};
   std::string lor_basis {"closed_uniform"};  // Accepted values are "closed_uniform" and "gll".
 
@@ -105,7 +105,6 @@ struct Input
   std::string output {"probe_hits.csv"};
 
   std::string viz_prefix;
-  double viz_ray_length {-1.};
 
   void parse(axom::CLI::App& app)
   {
@@ -134,13 +133,13 @@ struct Input
     app.add_option("--lor-factor", lor_factor)
       ->description(
         "Low-order refinement factor per HO element and dimension. "
-        "Use 0 for the HO polynomial order (default); or N for a grid of N LOR cells per dimension "
-        "per HO element")
+        "Use 0 for the HO polynomial order. A positive N creates N local LOR cells in each "
+        "direction for each element")
       ->capture_default_str()
       ->check(axom::CLI::NonNegativeNumber);
 
     app.add_option("--lor-basis", lor_basis)
-      ->description("LOR refinement vertex placement: 'gll' (Gauss-Lobatto) or 'closed_uniform'")
+      ->description("LOR vertex placement. Use 'gll' for Gauss-Lobatto points or 'closed_uniform'")
       ->capture_default_str();
 
     app.add_option("--num-rays", num_rays)
@@ -149,7 +148,7 @@ struct Input
       ->check(axom::CLI::PositiveNumber);
 
     app.add_option("--seed", seed)
-      ->description("Random seed for deterministic ray direction generation")
+      ->description("Random seed used to generate repeatable ray directions")
       ->capture_default_str();
 
     app.add_option("--origin", origin)
@@ -194,11 +193,7 @@ struct Input
       ->capture_default_str();
 
     app.add_option("--viz-prefix", viz_prefix)
-      ->description("Optional prefix for Blueprint/Sidre visualization outputs");
-
-    app.add_option("--viz-ray-length", viz_ray_length)
-      ->description("Optional finite segment length for missed rays in viz outputs")
-      ->check(axom::CLI::PositiveNumber);
+      ->description("Prefix for optional Blueprint and Sidre visualization output");
   }
 };
 
@@ -218,6 +213,44 @@ primal::Point<double, DIM> point_from_vec_or_center(const std::vector<double>& i
     p[d] = (d < static_cast<int>(in.size())) ? in[d] : 0.;
   }
   return p;
+}
+
+template <int DIM>
+primal::BoundingBox<double, DIM> global_mesh_bounds(const mfem::Mesh& mesh, MPI_Comm comm)
+{
+  const double inf = axom::numeric_limits<double>::infinity();
+  std::array<double, DIM> local_min;
+  std::array<double, DIM> local_max;
+  local_min.fill(inf);
+  local_max.fill(-inf);
+
+  for(int i = 0; i < mesh.GetNV(); ++i)
+  {
+    const double* vertex = mesh.GetVertex(i);
+    for(int d = 0; d < DIM; ++d)
+    {
+      local_min[d] = std::min(local_min[d], vertex[d]);
+      local_max[d] = std::max(local_max[d], vertex[d]);
+    }
+  }
+
+  std::array<double, DIM> global_min;
+  std::array<double, DIM> global_max;
+  MPI_Allreduce(local_min.data(), global_min.data(), DIM, MPI_DOUBLE, MPI_MIN, comm);
+  MPI_Allreduce(local_max.data(), global_max.data(), DIM, MPI_DOUBLE, MPI_MAX, comm);
+
+  primal::Point<double, DIM> min_point;
+  primal::Point<double, DIM> max_point;
+  for(int d = 0; d < DIM; ++d)
+  {
+    min_point[d] = global_min[d];
+    max_point[d] = global_max[d];
+  }
+
+  primal::BoundingBox<double, DIM> bbox;
+  bbox.addPoint(min_point);
+  bbox.addPoint(max_point);
+  return bbox;
 }
 
 template <int DIM>
@@ -290,32 +323,14 @@ struct ContourMeshData
     axom::IndexType primitive_id {-1};
     int parent_ho_element {-1};
     int owning_rank {-1};
-    std::array<Point, DIM> phys;
+    axom::StackArray<Point, DIM> phys;
+    axom::StackArray<Point, DIM> iso;
+    bool iso_valid {false};
   };
   std::vector<Primitive> primitives;
 };
 
-RuntimePolicy effective_policy_or_seq(RuntimePolicy requested, const char* stage_name)
-{
-  bool is_gpu = false;
-#if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
-  is_gpu = is_gpu || (requested == RuntimePolicy::cuda);
-#endif
-#if defined(AXOM_RUNTIME_POLICY_USE_HIP)
-  is_gpu = is_gpu || (requested == RuntimePolicy::hip);
-#endif
-
-  if(is_gpu)
-  {
-    SLIC_WARNING_ROOT(
-      axom::fmt::format("Stage '{}' does not yet support GPU execution; using 'seq'", stage_name));
-    return RuntimePolicy::seq;
-  }
-
-  return requested;
-}
-
-/// Converts a high-order volume-fraction field to a continuous field on a linear refined mesh.
+/// Averages a high-order volume-fraction field onto a continuous linear refined mesh.
 template <int DIM>
 class HoL2ToLorH1Stage
 {
@@ -324,16 +339,12 @@ public:
     : m_in(in)
     , m_ho_dc(ho_dc)
     , m_comm(ho_dc.GetComm())
-  {
-    int rank = 0;
-    MPI_Comm_rank(m_comm, &rank);
-    m_rank = rank;
-  }
+  { }
 
   void execute()
   {
     load_and_validate_ho();
-    project_volume_fraction_l2_to_h1();
+    average_volume_fraction_l2_to_h1();
     build_lor_mesh_and_fields();
     populate_lor_dc();
     m_done = true;
@@ -345,8 +356,6 @@ public:
     SLIC_ASSERT(m_lor_dc != nullptr);
     return *m_lor_dc;
   }
-
-  const mfem::ParMesh* ho_mesh() const { return m_ho_pmesh; }
 
 private:
   void load_and_validate_ho()
@@ -369,11 +378,8 @@ private:
                   "Expected ParGridFunction but field is not a ParGridFunction");
   }
 
-  void project_volume_fraction_l2_to_h1()
+  void average_volume_fraction_l2_to_h1()
   {
-    const auto policy = effective_policy_or_seq(m_in.policy, "HO L2->H1 projection");
-    AXOM_UNUSED_VAR(policy);
-
     // Average the discontinuous volume fraction onto shared degrees of freedom in an H1 space.
     const int order_l2 = m_ho_pvf->FESpace()->GetFE(0)->GetOrder();
     m_ho_h1_fec = std::make_unique<mfem::H1_FECollection>(order_l2, DIM, mfem::BasisType::Positive);
@@ -518,8 +524,6 @@ private:
         }
       }
     }
-
-    m_lor_ref_factor = ref_factor;
   }
 
   void populate_lor_dc()
@@ -539,7 +543,6 @@ private:
   const Input& m_in;
   sidre::MFEMSidreDataCollection& m_ho_dc;
   MPI_Comm m_comm;
-  int m_rank {0};
   bool m_done {false};
 
   mfem::ParMesh* m_ho_pmesh {nullptr};
@@ -562,7 +565,6 @@ private:
   std::unique_ptr<mfem::ParFiniteElementSpace> m_lor_ref_coords_fes;
   std::unique_ptr<mfem::ParGridFunction> m_lor_ref_coords;
 
-  int m_lor_ref_factor {1};
   std::unique_ptr<sidre::MFEMSidreDataCollection> m_lor_dc;
 };
 
@@ -649,10 +651,11 @@ private:
     SLIC_ERROR_IF(m_lor_parent_id == nullptr,
                   "Expected ParGridFunction but 'parent_ho_element' is not a ParGridFunction");
 
-    if(auto* parent_ref = m_lor_dc.GetField("parent_ref_coords"); parent_ref != nullptr)
-    {
-      m_lor_parent_ref_coords = as_par_grid_function(parent_ref);
-    }
+    auto* parent_ref = m_lor_dc.GetField("parent_ref_coords");
+    SLIC_ERROR_IF(parent_ref == nullptr, "Missing field 'parent_ref_coords' in LOR DataCollection");
+    m_lor_parent_ref_coords = as_par_grid_function(parent_ref);
+    SLIC_ERROR_IF(m_lor_parent_ref_coords == nullptr,
+                  "Expected ParGridFunction but 'parent_ref_coords' is not a ParGridFunction");
 
     m_lor_h1_fes = dynamic_cast<mfem::ParFiniteElementSpace*>(m_lor_vf->FESpace());
     m_lor_parent_id_fes = dynamic_cast<mfem::ParFiniteElementSpace*>(m_lor_parent_id->FESpace());
@@ -666,8 +669,8 @@ private:
     m_bp_cell_to_ho_element.clear();
     m_bp_cell_to_lor_element.clear();
 
-    // MarchingCubes expects one structured Blueprint domain per MPI rank.
-    // This path therefore requires a full, axis-aligned quad or hex block on each rank.
+    // MarchingCubes reads one structured Blueprint domain from each MPI rank.
+    // Each rank's LOR mesh must be a full, axis-aligned quad or hex block.
     const int nv = m_lor_mesh->GetNV();
     std::vector<double> xs_all;
     std::vector<double> ys_all;
@@ -710,13 +713,14 @@ private:
     const double yr = std::max(1.0, std::abs(*y_minmax.second - *y_minmax.first));
     const double epsx = 1e-12 * xr;
     const double epsy = 1e-12 * yr;
+    double epsz = 0.;
     sort_unique(xs_all, epsx);
     sort_unique(ys_all, epsy);
     if constexpr(DIM == 3)
     {
       const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
       const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
-      const double epsz = 1e-12 * zr;
+      epsz = 1e-12 * zr;
       sort_unique(zs_all, epsz);
     }
 
@@ -742,7 +746,6 @@ private:
 
     m_ni_nodes = ni_nodes;
     m_nj_nodes = nj_nodes;
-    m_nk_nodes = nk_nodes;
 
     SLIC_ERROR_IF(
       cell_count != m_lor_mesh->GetNE(),
@@ -750,13 +753,6 @@ private:
                         static_cast<long long>(cell_count),
                         static_cast<long long>(m_lor_mesh->GetNE())));
 
-    std::vector<double> xvals(static_cast<std::size_t>(node_count), 0.);
-    std::vector<double> yvals(static_cast<std::size_t>(node_count), 0.);
-    std::vector<double> zvals;
-    if constexpr(DIM == 3)
-    {
-      zvals.assign(static_cast<std::size_t>(node_count), 0.);
-    }
     std::vector<double> vfvals(static_cast<std::size_t>(node_count), 0.);
     std::vector<char> filled(static_cast<std::size_t>(node_count), 0);
 
@@ -780,9 +776,6 @@ private:
       double z = 0.;
       if constexpr(DIM == 3)
       {
-        const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
-        const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
-        const double epsz = 1e-12 * zr;
         kk = find_axis_index(v[2], zs_all, epsz);
         SLIC_ERROR_IF(kk < 0, "Failed to map LOR vertex to structured k index");
         z = v[2];
@@ -796,12 +789,6 @@ private:
       const double vf = (*m_lor_vf)(vdofs[0]);
 
       const std::size_t nid = static_cast<std::size_t>(node_id);
-      xvals[nid] = v[0];
-      yvals[nid] = v[1];
-      if constexpr(DIM == 3)
-      {
-        zvals[nid] = z;
-      }
       vfvals[nid] = vf;
       filled[nid] = 1;
 
@@ -821,7 +808,6 @@ private:
 
     // Map Blueprint cell IDs to LOR elements and their parent HO elements.
     m_bp_cell_to_ho_element.assign(static_cast<std::size_t>(cell_count), -1);
-    std::vector<int> cell_to_lor_elem(static_cast<std::size_t>(cell_count), -1);
     m_bp_cell_to_lor_element.assign(static_cast<std::size_t>(cell_count), -1);
 
     mfem::Array<int> verts;
@@ -846,9 +832,6 @@ private:
         jmin = std::min(jmin, jj);
         if constexpr(DIM == 3)
         {
-          const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
-          const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
-          const double epsz = 1e-12 * zr;
           const int kk = find_axis_index(v[2], zs_all, epsz);
           SLIC_ERROR_IF(kk < 0, "Failed to map LOR element vertex to k");
           kmin = std::min(kmin, kk);
@@ -862,9 +845,8 @@ private:
       const axom::IndexType cell_id = ci + ni * (cj + nj * ck);
       SLIC_ERROR_IF(cell_id < 0 || cell_id >= cell_count, "Computed cell id out of range");
       const std::size_t cid = static_cast<std::size_t>(cell_id);
-      SLIC_ERROR_IF(cell_to_lor_elem[cid] != -1,
+      SLIC_ERROR_IF(m_bp_cell_to_lor_element[cid] != -1,
                     "Multiple LOR elements mapped to same structured cell");
-      cell_to_lor_elem[cid] = e;
 
       m_lor_parent_id_fes->GetElementVDofs(e, elem_vdofs);
       SLIC_ASSERT(elem_vdofs.Size() == 1);
@@ -875,7 +857,8 @@ private:
 
     for(std::size_t cid = 0; cid < m_bp_cell_to_ho_element.size(); ++cid)
     {
-      SLIC_ERROR_IF(cell_to_lor_elem[cid] < 0, "Structured cell lattice has missing LOR elements");
+      SLIC_ERROR_IF(m_bp_cell_to_lor_element[cid] < 0,
+                    "Structured cell lattice has missing LOR elements");
     }
 
     // Each MPI rank contributes one Blueprint domain.
@@ -884,11 +867,11 @@ private:
     dom["state/domain_id"] = m_rank;
 
     dom["coordsets/coords/type"] = "explicit";
-    dom["coordsets/coords/values/x"].set(xvals);
-    dom["coordsets/coords/values/y"].set(yvals);
+    dom["coordsets/coords/values/x"].set(m_lor_xvals);
+    dom["coordsets/coords/values/y"].set(m_lor_yvals);
     if constexpr(DIM == 3)
     {
-      dom["coordsets/coords/values/z"].set(zvals);
+      dom["coordsets/coords/values/z"].set(m_lor_zvals);
     }
 
     dom["topologies/mesh/type"] = "structured";
@@ -904,7 +887,7 @@ private:
     dom["fields/vf/topology"] = "mesh";
     dom["fields/vf/values"].set(vfvals);
 
-    // Keep parent IDs in the Blueprint mesh so contour facets can recover their provenance.
+    // Keep parent IDs in the Blueprint mesh so each contour facet can report its source element.
     std::vector<long long> parent_elem_vals(m_bp_cell_to_ho_element.begin(),
                                             m_bp_cell_to_ho_element.end());
     dom["fields/parent_ho_element/association"] = "element";
@@ -922,19 +905,19 @@ private:
     m_mc->setFunctionField("vf");
     m_mc->computeIsocontour(m_in.isovalue);
 
-    m_local_facets = m_mc->getContourFacetCount();
-    m_global_facets = m_local_facets;
+    const axom::IndexType local_facets = m_mc->getContourFacetCount();
+    axom::IndexType global_facets = local_facets;
 #ifdef AXOM_USE_MPI
     {
-      long long lf = static_cast<long long>(m_local_facets);
+      long long lf = static_cast<long long>(local_facets);
       long long gf = 0;
       MPI_Allreduce(&lf, &gf, 1, MPI_LONG_LONG, MPI_SUM, m_comm);
-      m_global_facets = static_cast<axom::IndexType>(gf);
+      global_facets = static_cast<axom::IndexType>(gf);
     }
 #endif
     SLIC_INFO_ROOT(axom::fmt::format("MarchingCubes contour facets: local={}, global={}",
-                                     m_local_facets,
-                                     m_global_facets));
+                                     local_facets,
+                                     global_facets));
   }
 
   void build_contour_blueprint_and_primitives()
@@ -998,20 +981,18 @@ private:
       parent_domain[static_cast<std::size_t>(f)] = static_cast<long long>(facet_dom_ids[f]);
       primitive_id[static_cast<std::size_t>(f)] = static_cast<long long>(f);
 
-      long long ho_elem = -1;
-      int lor_elem = -1;
-      if(pc >= 0 && pc < static_cast<axom::IndexType>(m_bp_cell_to_ho_element.size()))
-      {
-        const std::size_t cid = static_cast<std::size_t>(pc);
-        ho_elem = static_cast<long long>(m_bp_cell_to_ho_element[cid]);
-        lor_elem = m_bp_cell_to_lor_element[cid];
-      }
+      SLIC_ERROR_IF(pc < 0 || pc >= static_cast<axom::IndexType>(m_bp_cell_to_ho_element.size()),
+                    "Contour facet parent cell is out of range");
+      const std::size_t cid = static_cast<std::size_t>(pc);
+      const long long ho_elem = static_cast<long long>(m_bp_cell_to_ho_element[cid]);
+      const int lor_elem = m_bp_cell_to_lor_element[cid];
       parent_ho_element[static_cast<std::size_t>(f)] = ho_elem;
 
       typename ContourMeshData<DIM>::Primitive prim;
       prim.primitive_id = f;
       prim.parent_ho_element = static_cast<int>(ho_elem);
       prim.owning_rank = m_rank;
+      bool prim_iso_valid = true;
 
       for(int c = 0; c < DIM; ++c)
       {
@@ -1033,24 +1014,27 @@ private:
           prim.phys[c][d] = node_coords(nid, d);
         }
 
-        if(m_lor_parent_ref_coords != nullptr && lor_elem >= 0)
+        Point iso;
+        const bool have_iso = compute_iso_coord_from_parent_cell(pc, lor_elem, prim.phys[c], iso);
+        if(have_iso)
         {
-          Point iso;
-          bool ok = compute_iso_coord_from_parent_cell(pc, lor_elem, prim.phys[c], iso);
-          if(ok)
+          iso_x[out_nid] = iso[0];
+          iso_y[out_nid] = iso[1];
+          if constexpr(DIM == 3)
           {
-            iso_x[out_nid] = iso[0];
-            iso_y[out_nid] = iso[1];
-            if constexpr(DIM == 3)
-            {
-              iso_z[out_nid] = iso[2];
-            }
-            iso_valid[out_nid] = 1;
+            iso_z[out_nid] = iso[2];
           }
+          iso_valid[out_nid] = 1;
+          prim.iso[c] = iso;
+        }
+        else
+        {
+          prim_iso_valid = false;
         }
       }
+      prim.iso_valid = prim_iso_valid;
 
-      // Do not pass zero-length segments or zero-area triangles to stage 3.
+      // Do not pass zero-length segments or zero-area triangles to ContourBVHRayQueryStage.
       constexpr double deg_eps2 = 1e-28;
       bool degenerate = false;
       if constexpr(DIM == 2)
@@ -1073,7 +1057,7 @@ private:
       }
     }
 
-    SLIC_INFO_ROOT(axom::fmt::format("Nondegenerate contour facets available to stage 3: {}",
+    SLIC_INFO_ROOT(axom::fmt::format("Nondegenerate contour facets: {}",
                                      static_cast<long long>(m_out.primitives.size())));
 
     dom["coordsets/coords/type"] = "explicit";
@@ -1128,13 +1112,6 @@ private:
                                           const Point& phys,
                                           Point& iso) const
   {
-    if(parent_cell < 0 ||
-       parent_cell >= static_cast<axom::IndexType>(m_bp_cell_to_lor_element.size()) ||
-       m_lor_parent_ref_coords == nullptr)
-    {
-      return false;
-    }
-
     const axom::IndexType ni = m_bp_cell_shape[0];
     const axom::IndexType nj = m_bp_cell_shape[1];
 
@@ -1145,11 +1122,6 @@ private:
 
     const axom::IndexType ni_nodes = m_ni_nodes;
     const axom::IndexType nj_nodes = m_nj_nodes;
-    if constexpr(DIM == 3)
-    {
-      AXOM_UNUSED_VAR(m_nk_nodes);
-    }
-
     auto corner_phys = [&](int corner) -> Point {
       axom::IndexType ii = 0, jj = 0, kk = 0;
       if constexpr(DIM == 2)
@@ -1499,10 +1471,7 @@ private:
       dc.SetMesh(m_lor_mesh);
       dc.RegisterField("vf", m_lor_vf);
       dc.RegisterField("parent_ho_element", m_lor_parent_id);
-      if(m_lor_parent_ref_coords != nullptr)
-      {
-        dc.RegisterField("parent_ref_coords", m_lor_parent_ref_coords);
-      }
+      dc.RegisterField("parent_ref_coords", m_lor_parent_ref_coords);
       dc.Save();
     }
 
@@ -1526,8 +1495,6 @@ private:
 
   conduit::Node m_lor_mdmesh;
   std::unique_ptr<axom::quest::MarchingCubes> m_mc;
-  axom::IndexType m_local_facets {0};
-  axom::IndexType m_global_facets {0};
 
   axom::StackArray<axom::IndexType, DIM> m_bp_cell_shape {};
   std::vector<int> m_bp_cell_to_ho_element;
@@ -1535,7 +1502,6 @@ private:
 
   axom::IndexType m_ni_nodes {0};
   axom::IndexType m_nj_nodes {0};
-  axom::IndexType m_nk_nodes {0};
   std::vector<double> m_lor_xvals;
   std::vector<double> m_lor_yvals;
   std::vector<double> m_lor_zvals;
@@ -1543,59 +1509,226 @@ private:
   ContourMeshData<DIM> m_out;
 };
 
+/// Finds the nearest rank-local contour intersection for each ray.
 template <int DIM>
-/// Stub for rank-local contour queries. It currently returns one miss per ray.
 class ContourBVHRayQueryStage
 {
 public:
   using Point = primal::Point<double, DIM>;
-  using Vector = primal::Vector<double, DIM>;
   using Ray = primal::Ray<double, DIM>;
+  using Primitive = typename ContourMeshData<DIM>::Primitive;
 
   struct RayHit
   {
     bool hit {false};
     double t {axom::numeric_limits<double>::infinity()};
-    Point position;
+    Point position {};
+    Point iso {};
+    bool iso_valid {false};
     int element_rank {-1};
     int parent_ho_element {-1};
     axom::IndexType primitive_id {-1};
   };
 
-  explicit ContourBVHRayQueryStage(RuntimePolicy policy, MPI_Comm comm)
-    : m_policy(policy)
-    , m_comm(comm)
+  explicit ContourBVHRayQueryStage(RuntimePolicy policy) : m_policy(policy) { }
+
+  std::vector<RayHit> query(const std::vector<Primitive>& primitives,
+                            axom::ArrayView<const Ray> rays) const
   {
-    int rank = 0;
-    MPI_Comm_rank(comm, &rank);
-    m_rank = rank;
-  }
+    if(m_policy == RuntimePolicy::seq)
+    {
+      return query_impl<axom::SEQ_EXEC>(primitives, rays);
+    }
+#if defined(AXOM_RUNTIME_POLICY_USE_OPENMP)
+    if(m_policy == RuntimePolicy::omp)
+    {
+      return query_impl<axom::OMP_EXEC>(primitives, rays);
+    }
+#endif
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+    if(m_policy == RuntimePolicy::cuda)
+    {
+      return query_impl<axom::CUDA_EXEC<256>>(primitives, rays);
+    }
+#endif
+#if defined(AXOM_RUNTIME_POLICY_USE_HIP)
+    if(m_policy == RuntimePolicy::hip)
+    {
+      return query_impl<axom::HIP_EXEC<256>>(primitives, rays);
+    }
+#endif
 
-  void build(const std::vector<typename ContourMeshData<DIM>::Primitive>& prims)
-  {
-    AXOM_UNUSED_VAR(prims);
-    m_built = true;
-
-    const auto eff = effective_policy_or_seq(m_policy, "BVH + ray/triangle");
-    AXOM_UNUSED_VAR(eff);
-
-    // TODO: Build a rank-local spin::BVH over the contour segments or triangles.
-  }
-
-  std::vector<RayHit> query(const std::vector<Ray>& rays) const
-  {
-    SLIC_ERROR_IF(!m_built, "ContourBVHRayQueryStage must build() before query().");
-
-    // TODO: Traverse the BVH, test candidate facets, and reduce the closest hits across ranks.
-    std::vector<RayHit> hits(rays.size());
-    return hits;
+    SLIC_ERROR_ROOT(axom::fmt::format("Unsupported BVH + ray policy '{}'",
+                                      axom::runtime_policy::policyToName(m_policy)));
+    return {};
   }
 
 private:
+  using Box = primal::BoundingBox<double, DIM>;
+
+  static Box primitive_bounds(const Primitive& prim)
+  {
+    Box box;
+    for(int c = 0; c < DIM; ++c)
+    {
+      box.addPoint(prim.phys[c]);
+    }
+    return box;
+  }
+
+  AXOM_HOST_DEVICE static RayHit make_miss() { return RayHit {}; }
+
+  AXOM_HOST_DEVICE static bool is_better_hit(double t, const Primitive& prim, const RayHit& best)
+  {
+    if(!best.hit)
+    {
+      return true;
+    }
+    if(t < best.t)
+    {
+      return true;
+    }
+    if(t > best.t)
+    {
+      return false;
+    }
+    if(prim.owning_rank != best.element_rank)
+    {
+      return prim.owning_rank < best.element_rank;
+    }
+    return prim.primitive_id < best.primitive_id;
+  }
+
+  AXOM_HOST_DEVICE static bool intersect_primitive(const Primitive& prim,
+                                                   const Ray& ray,
+                                                   double& t,
+                                                   Point& iso,
+                                                   bool& iso_valid)
+  {
+    iso_valid = false;
+
+    if constexpr(DIM == 2)
+    {
+      const primal::Segment<double, 2> seg(prim.phys[0], prim.phys[1]);
+      double seg_param = 0.;
+      const bool hit = primal::intersect(ray, seg, t, seg_param);
+      if(hit && prim.iso_valid)
+      {
+        const double omu = 1. - seg_param;
+        for(int d = 0; d < DIM; ++d)
+        {
+          iso[d] = omu * prim.iso[0][d] + seg_param * prim.iso[1][d];
+        }
+        iso_valid = true;
+      }
+      return hit;
+    }
+    else
+    {
+      const primal::Triangle<double, 3> tri(prim.phys[0], prim.phys[1], prim.phys[2]);
+      primal::Point<double, 3> bary;
+      const bool hit = primal::intersect(tri, ray, t, bary);
+      if(hit && prim.iso_valid)
+      {
+        for(int d = 0; d < DIM; ++d)
+        {
+          iso[d] = bary[0] * prim.iso[0][d] + bary[1] * prim.iso[1][d] + bary[2] * prim.iso[2][d];
+        }
+        iso_valid = true;
+      }
+      return hit;
+    }
+  }
+
+  template <typename ExecSpace>
+  std::vector<RayHit> query_impl(const std::vector<Primitive>& host_primitives,
+                                 axom::ArrayView<const Ray> rays) const
+  {
+    const axom::IndexType nrays = rays.size();
+    if(nrays == 0)
+    {
+      return {};
+    }
+
+    if(host_primitives.empty())
+    {
+      return std::vector<RayHit>(static_cast<std::size_t>(nrays));
+    }
+
+    const int allocator_id = axom::execution_space<ExecSpace>::allocatorID();
+    const int host_allocator_id = axom::execution_space<axom::SEQ_EXEC>::allocatorID();
+    const axom::IndexType nprims = static_cast<axom::IndexType>(host_primitives.size());
+
+    axom::Array<Primitive> exec_primitives(
+      axom::ArrayView<const Primitive>(host_primitives.data(), nprims),
+      allocator_id);
+
+    std::vector<Box> host_boxes(static_cast<std::size_t>(nprims));
+    for(axom::IndexType i = 0; i < nprims; ++i)
+    {
+      host_boxes[static_cast<std::size_t>(i)] =
+        primitive_bounds(host_primitives[static_cast<std::size_t>(i)]);
+    }
+    axom::Array<Box> boxes(axom::ArrayView<const Box>(host_boxes.data(), nprims), allocator_id);
+
+    axom::spin::BVH<DIM, ExecSpace, double> bvh;
+    bvh.initialize(boxes.view(), nprims);
+
+    axom::Array<Ray> exec_rays(rays, allocator_id);
+    axom::Array<axom::IndexType> offsets(nrays, nrays, allocator_id);
+    axom::Array<axom::IndexType> counts(nrays, nrays, allocator_id);
+    axom::Array<axom::IndexType> candidates(0, 0, allocator_id);
+    bvh.findRays(offsets.view(), counts.view(), candidates, nrays, exec_rays.view());
+
+    axom::Array<RayHit> exec_hits(axom::ArrayOptions::Uninitialized {}, nrays, nrays, allocator_id);
+
+    const auto primitive_view = exec_primitives.view();
+    const auto ray_view = exec_rays.view();
+    const auto offset_view = offsets.view();
+    const auto count_view = counts.view();
+    const auto candidate_view = candidates.view();
+    const auto hit_view = exec_hits.view();
+    constexpr double ray_eps = 1e-12;
+
+    axom::for_all<ExecSpace>(nrays, [=] AXOM_HOST_DEVICE(axom::IndexType ray_id) {
+      RayHit best = ContourBVHRayQueryStage<DIM>::make_miss();
+      const Ray ray = ray_view[ray_id];
+      const axom::IndexType begin = offset_view[ray_id];
+      const axom::IndexType end = begin + count_view[ray_id];
+
+      for(axom::IndexType ci = begin; ci < end; ++ci)
+      {
+        const Primitive prim = primitive_view[candidate_view[ci]];
+        double t = 0.;
+        Point iso;
+        bool iso_valid = false;
+        if(ContourBVHRayQueryStage<DIM>::intersect_primitive(prim, ray, t, iso, iso_valid) &&
+           t > ray_eps && ContourBVHRayQueryStage<DIM>::is_better_hit(t, prim, best))
+        {
+          best.hit = true;
+          best.t = t;
+          best.position = ray.at(t);
+          best.iso = iso;
+          best.iso_valid = iso_valid;
+          best.element_rank = prim.owning_rank;
+          best.parent_ho_element = prim.parent_ho_element;
+          best.primitive_id = prim.primitive_id;
+        }
+      }
+
+      hit_view[ray_id] = best;
+    });
+
+    axom::Array<RayHit> host_hits(exec_hits, host_allocator_id);
+    std::vector<RayHit> hits(static_cast<std::size_t>(nrays));
+    for(axom::IndexType i = 0; i < nrays; ++i)
+    {
+      hits[static_cast<std::size_t>(i)] = host_hits[i];
+    }
+    return hits;
+  }
+
   RuntimePolicy m_policy {RuntimePolicy::seq};
-  MPI_Comm m_comm;
-  int m_rank {0};
-  bool m_built {false};
 };
 
 template <int DIM>
@@ -1603,6 +1736,9 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
 {
   int rank = 0;
   MPI_Comm_rank(dc.GetComm(), &rank);
+
+  SLIC_ERROR_IF(!in.origin.empty() && in.origin.size() != DIM,
+                axom::fmt::format("Expected {} values for --origin, got {}", DIM, in.origin.size()));
 
   HoL2ToLorH1Stage<DIM> stage1(in, dc);
   stage1.execute();
@@ -1612,24 +1748,13 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
   LorToContourStage<DIM> stage2(in, lor_dc);
   stage2.execute();
 
-  // Every rank generates the same rays. Stage 3 currently returns only misses.
+  // Every rank generates the same rays from the same seed.
   std::vector<typename ContourBVHRayQueryStage<DIM>::Ray> rays;
   rays.reserve(static_cast<std::size_t>(in.num_rays));
   {
     std::mt19937 gen(static_cast<std::mt19937::result_type>(in.seed));
-    primal::BoundingBox<double, DIM> bbox;
     const mfem::Mesh* mesh = dc.GetMesh();
-    const int nv = mesh->GetNV();
-    for(int i = 0; i < nv; ++i)
-    {
-      const double* v = mesh->GetVertex(i);
-      typename ContourBVHRayQueryStage<DIM>::Point p;
-      for(int d = 0; d < DIM; ++d)
-      {
-        p[d] = v[d];
-      }
-      bbox.addPoint(p);
-    }
+    const auto bbox = global_mesh_bounds<DIM>(*mesh, dc.GetComm());
     const auto origin = point_from_vec_or_center<DIM>(in.origin, bbox);
     for(int i = 0; i < in.num_rays; ++i)
     {
@@ -1637,9 +1762,11 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
     }
   }
 
-  ContourBVHRayQueryStage<DIM> stage3(in.policy, dc.GetComm());
-  stage3.build(stage2.output().primitives);
-  const auto hits = stage3.query(rays);
+  ContourBVHRayQueryStage<DIM> stage3(in.policy);
+  using Ray = typename ContourBVHRayQueryStage<DIM>::Ray;
+  const auto ray_view =
+    axom::ArrayView<const Ray>(rays.data(), static_cast<axom::IndexType>(rays.size()));
+  const auto hits = stage3.query(stage2.output().primitives, ray_view);
 
   // Rank 0 writes results.
   if(rank == 0)
@@ -1692,8 +1819,17 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
       // The CSV schema calls this element_local_id. It contains the parent HO element ID.
       os << hit.element_rank << "," << hit.parent_ho_element << ",-1,";
 
-      // Stage 3 does not compute HO reference coordinates yet.
-      os << ",,,";
+      if(hit.hit && hit.iso_valid)
+      {
+        const double ix = hit.iso[0];
+        const double iy = hit.iso[1];
+        const double iz = (DIM == 3) ? hit.iso[2] : 0.;
+        os << ix << "," << iy << "," << iz << ",";
+      }
+      else
+      {
+        os << ",,,";
+      }
 
       os << hit.primitive_id << "\n";
     }
@@ -1711,8 +1847,7 @@ int main(int argc, char** argv)
   axom::slic::setIsRoot(mpi_raii_wrapper.my_rank() == 0);
 
   Input in;
-  axom::CLI::App app {
-    "Ray intersection queries against high-order MFEM volume-fraction interfaces"};
+  axom::CLI::App app {"Probes high-order MFEM volume-fraction interfaces with rays"};
   in.parse(app);
   app.get_formatter()->column_width(40);
 
