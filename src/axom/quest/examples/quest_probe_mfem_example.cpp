@@ -60,6 +60,45 @@ using RuntimePolicy = axom::runtime_policy::Policy;
 
 namespace
 {
+enum class ReductionOperation
+{
+  Min,
+  Max,
+  Sum,
+  LogicalAnd
+};
+
+template <typename T>
+T allReduce(T value, ReductionOperation operation)
+{
+#ifdef AXOM_USE_MPI
+  MPI_Op mpiOperation = MPI_OP_NULL;
+  switch(operation)
+  {
+  case ReductionOperation::Min:
+    mpiOperation = MPI_MIN;
+    break;
+  case ReductionOperation::Max:
+    mpiOperation = MPI_MAX;
+    break;
+  case ReductionOperation::Sum:
+    mpiOperation = MPI_SUM;
+    break;
+  case ReductionOperation::LogicalAnd:
+    mpiOperation = MPI_LAND;
+    break;
+  }
+  SLIC_ASSERT(mpiOperation != MPI_OP_NULL);
+
+  T result {};
+  MPI_Allreduce(&value, &result, 1, axom::mpi_traits<T>::type, mpiOperation, MPI_COMM_WORLD);
+  return result;
+#else
+  AXOM_UNUSED_VAR(operation);
+  return value;
+#endif
+}
+
 void save_blueprint_mesh(const conduit::Node& mesh, const std::string& filename, MPI_Comm comm)
 {
 #ifdef AXOM_USE_MPI
@@ -105,6 +144,7 @@ struct Input
   std::string output {"probe_hits.csv"};
 
   std::string viz_prefix;
+  double viz_ray_length {0.};
 
   void parse(axom::CLI::App& app)
   {
@@ -194,6 +234,11 @@ struct Input
 
     app.add_option("--viz-prefix", viz_prefix)
       ->description("Prefix for optional Blueprint and Sidre visualization output");
+
+    app.add_option("--viz-ray-length", viz_ray_length)
+      ->description("Length used to draw rays that miss. Use 0 for the mesh bounding-box diagonal")
+      ->capture_default_str()
+      ->check(axom::CLI::NonNegativeNumber);
   }
 };
 
@@ -216,41 +261,23 @@ primal::Point<double, DIM> point_from_vec_or_center(const std::vector<double>& i
 }
 
 template <int DIM>
-primal::BoundingBox<double, DIM> global_mesh_bounds(const mfem::Mesh& mesh, MPI_Comm comm)
+primal::BoundingBox<double, DIM> global_mesh_bounds(const mfem::Mesh& mesh)
 {
-  const double inf = axom::numeric_limits<double>::infinity();
-  std::array<double, DIM> local_min;
-  std::array<double, DIM> local_max;
-  local_min.fill(inf);
-  local_max.fill(-inf);
-
+  primal::BoundingBox<double, DIM> local_bounds;
   for(int i = 0; i < mesh.GetNV(); ++i)
   {
-    const double* vertex = mesh.GetVertex(i);
-    for(int d = 0; d < DIM; ++d)
-    {
-      local_min[d] = std::min(local_min[d], vertex[d]);
-      local_max[d] = std::max(local_max[d], vertex[d]);
-    }
+    local_bounds.addPoint(primal::Point<double, DIM>(mesh.GetVertex(i)));
   }
 
-  std::array<double, DIM> global_min;
-  std::array<double, DIM> global_max;
-  MPI_Allreduce(local_min.data(), global_min.data(), DIM, MPI_DOUBLE, MPI_MIN, comm);
-  MPI_Allreduce(local_max.data(), global_max.data(), DIM, MPI_DOUBLE, MPI_MAX, comm);
-
-  primal::Point<double, DIM> min_point;
-  primal::Point<double, DIM> max_point;
+  auto min_point = local_bounds.getMin();
+  auto max_point = local_bounds.getMax();
   for(int d = 0; d < DIM; ++d)
   {
-    min_point[d] = global_min[d];
-    max_point[d] = global_max[d];
+    min_point[d] = allReduce(min_point[d], ReductionOperation::Min);
+    max_point[d] = allReduce(max_point[d], ReductionOperation::Max);
   }
 
-  primal::BoundingBox<double, DIM> bbox;
-  bbox.addPoint(min_point);
-  bbox.addPoint(max_point);
-  return bbox;
+  return primal::BoundingBox<double, DIM>(min_point, max_point);
 }
 
 template <int DIM>
@@ -906,15 +933,7 @@ private:
     m_mc->computeIsocontour(m_in.isovalue);
 
     const axom::IndexType local_facets = m_mc->getContourFacetCount();
-    axom::IndexType global_facets = local_facets;
-#ifdef AXOM_USE_MPI
-    {
-      long long lf = static_cast<long long>(local_facets);
-      long long gf = 0;
-      MPI_Allreduce(&lf, &gf, 1, MPI_LONG_LONG, MPI_SUM, m_comm);
-      global_facets = static_cast<axom::IndexType>(gf);
-    }
-#endif
+    const axom::IndexType global_facets = allReduce(local_facets, ReductionOperation::Sum);
     SLIC_INFO_ROOT(axom::fmt::format("MarchingCubes contour facets: local={}, global={}",
                                      local_facets,
                                      global_facets));
@@ -1732,6 +1751,206 @@ private:
 };
 
 template <int DIM>
+void write_query_viz_outputs(const Input& in,
+                             const primal::BoundingBox<double, DIM>& mesh_bounds,
+                             const std::vector<typename ContourBVHRayQueryStage<DIM>::Ray>& rays,
+                             const std::vector<typename ContourBVHRayQueryStage<DIM>::RayHit>& hits,
+                             MPI_Comm comm)
+{
+  if(in.viz_prefix.empty())
+  {
+    return;
+  }
+
+  SLIC_ASSERT(rays.size() == hits.size());
+
+  int rank = 0;
+  MPI_Comm_rank(comm, &rank);
+
+  using Point = typename ContourBVHRayQueryStage<DIM>::Point;
+  const double miss_length = in.viz_ray_length > 0. ? in.viz_ray_length : mesh_bounds.range().norm();
+  const double nan = axom::numeric_limits<double>::quiet_NaN();
+  const std::size_t ray_count = rays.size();
+
+  conduit::Node ray_mesh;
+  conduit::Node& ray_domain = ray_mesh.append();
+  ray_domain["state/domain_id"] = rank;
+
+  std::vector<double> ray_xs(2 * ray_count);
+  std::vector<double> ray_ys(2 * ray_count);
+  std::vector<double> ray_zs;
+  if constexpr(DIM == 3)
+  {
+    ray_zs.resize(2 * ray_count);
+  }
+  std::vector<long long> ray_conn(2 * ray_count);
+  std::vector<long long> ray_ids(ray_count);
+  std::vector<long long> ray_hit(ray_count);
+  std::vector<double> ray_t(ray_count, nan);
+  std::vector<double> ray_length(ray_count);
+
+  std::size_t hit_count = 0;
+  for(std::size_t i = 0; i < ray_count; ++i)
+  {
+    const auto& ray = rays[i];
+    const auto& hit = hits[i];
+    const double length = hit.hit ? hit.t : miss_length;
+    const Point end = ray.at(length);
+    const std::size_t first = 2 * i;
+
+    ray_xs[first] = ray.origin()[0];
+    ray_ys[first] = ray.origin()[1];
+    ray_xs[first + 1] = end[0];
+    ray_ys[first + 1] = end[1];
+    if constexpr(DIM == 3)
+    {
+      ray_zs[first] = ray.origin()[2];
+      ray_zs[first + 1] = end[2];
+    }
+
+    ray_conn[first] = static_cast<long long>(first);
+    ray_conn[first + 1] = static_cast<long long>(first + 1);
+    ray_ids[i] = static_cast<long long>(i);
+    ray_hit[i] = hit.hit ? 1 : 0;
+    ray_length[i] = length;
+    if(hit.hit)
+    {
+      ray_t[i] = hit.t;
+      ++hit_count;
+    }
+  }
+
+  ray_domain["coordsets/coords/type"] = "explicit";
+  ray_domain["coordsets/coords/values/x"].set(ray_xs);
+  ray_domain["coordsets/coords/values/y"].set(ray_ys);
+  if constexpr(DIM == 3)
+  {
+    ray_domain["coordsets/coords/values/z"].set(ray_zs);
+  }
+  ray_domain["topologies/mesh/type"] = "unstructured";
+  ray_domain["topologies/mesh/coordset"] = "coords";
+  ray_domain["topologies/mesh/elements/shape"] = "line";
+  ray_domain["topologies/mesh/elements/connectivity"].set(ray_conn);
+
+  ray_domain["fields/ray_id/association"] = "element";
+  ray_domain["fields/ray_id/topology"] = "mesh";
+  ray_domain["fields/ray_id/values"].set(ray_ids);
+  ray_domain["fields/hit/association"] = "element";
+  ray_domain["fields/hit/topology"] = "mesh";
+  ray_domain["fields/hit/values"].set(ray_hit);
+  ray_domain["fields/t/association"] = "element";
+  ray_domain["fields/t/topology"] = "mesh";
+  ray_domain["fields/t/values"].set(ray_t);
+  ray_domain["fields/length/association"] = "element";
+  ray_domain["fields/length/topology"] = "mesh";
+  ray_domain["fields/length/values"].set(ray_length);
+
+  conduit::Node hit_mesh;
+  conduit::Node& hit_domain = hit_mesh.append();
+  hit_domain["state/domain_id"] = rank;
+
+  std::vector<double> hit_xs;
+  std::vector<double> hit_ys;
+  std::vector<double> hit_zs;
+  std::vector<double> iso_x;
+  std::vector<double> iso_y;
+  std::vector<double> iso_z;
+  std::vector<double> hit_t;
+  std::vector<long long> hit_conn;
+  std::vector<long long> hit_ray_ids;
+  std::vector<long long> element_rank;
+  std::vector<long long> parent_ho_element;
+  std::vector<long long> primitive_id;
+  std::vector<long long> iso_valid;
+
+  hit_xs.reserve(hit_count);
+  hit_ys.reserve(hit_count);
+  hit_zs.reserve(hit_count);
+  iso_x.reserve(hit_count);
+  iso_y.reserve(hit_count);
+  iso_z.reserve(hit_count);
+  hit_t.reserve(hit_count);
+  hit_conn.reserve(hit_count);
+  hit_ray_ids.reserve(hit_count);
+  element_rank.reserve(hit_count);
+  parent_ho_element.reserve(hit_count);
+  primitive_id.reserve(hit_count);
+  iso_valid.reserve(hit_count);
+
+  for(std::size_t i = 0; i < ray_count; ++i)
+  {
+    const auto& hit = hits[i];
+    if(!hit.hit)
+    {
+      continue;
+    }
+
+    hit_xs.push_back(hit.position[0]);
+    hit_ys.push_back(hit.position[1]);
+    if constexpr(DIM == 3)
+    {
+      hit_zs.push_back(hit.position[2]);
+    }
+    iso_x.push_back(hit.iso_valid ? hit.iso[0] : nan);
+    iso_y.push_back(hit.iso_valid ? hit.iso[1] : nan);
+    if constexpr(DIM == 3)
+    {
+      iso_z.push_back(hit.iso_valid ? hit.iso[2] : nan);
+    }
+    hit_t.push_back(hit.t);
+    hit_conn.push_back(static_cast<long long>(hit_conn.size()));
+    hit_ray_ids.push_back(static_cast<long long>(i));
+    element_rank.push_back(hit.element_rank);
+    parent_ho_element.push_back(hit.parent_ho_element);
+    primitive_id.push_back(static_cast<long long>(hit.primitive_id));
+    iso_valid.push_back(hit.iso_valid ? 1 : 0);
+  }
+
+  hit_domain["coordsets/coords/type"] = "explicit";
+  hit_domain["coordsets/coords/values/x"].set(hit_xs);
+  hit_domain["coordsets/coords/values/y"].set(hit_ys);
+  if constexpr(DIM == 3)
+  {
+    hit_domain["coordsets/coords/values/z"].set(hit_zs);
+  }
+  hit_domain["topologies/mesh/type"] = "unstructured";
+  hit_domain["topologies/mesh/coordset"] = "coords";
+  hit_domain["topologies/mesh/elements/shape"] = "point";
+  hit_domain["topologies/mesh/elements/connectivity"].set(hit_conn);
+
+  hit_domain["fields/ray_id/association"] = "element";
+  hit_domain["fields/ray_id/topology"] = "mesh";
+  hit_domain["fields/ray_id/values"].set(hit_ray_ids);
+  hit_domain["fields/t/association"] = "element";
+  hit_domain["fields/t/topology"] = "mesh";
+  hit_domain["fields/t/values"].set(hit_t);
+  hit_domain["fields/element_rank/association"] = "element";
+  hit_domain["fields/element_rank/topology"] = "mesh";
+  hit_domain["fields/element_rank/values"].set(element_rank);
+  hit_domain["fields/parent_ho_element/association"] = "element";
+  hit_domain["fields/parent_ho_element/topology"] = "mesh";
+  hit_domain["fields/parent_ho_element/values"].set(parent_ho_element);
+  hit_domain["fields/primitive_id/association"] = "element";
+  hit_domain["fields/primitive_id/topology"] = "mesh";
+  hit_domain["fields/primitive_id/values"].set(primitive_id);
+  hit_domain["fields/iso_coord/association"] = "vertex";
+  hit_domain["fields/iso_coord/topology"] = "mesh";
+  hit_domain["fields/iso_coord/values/x"].set(iso_x);
+  hit_domain["fields/iso_coord/values/y"].set(iso_y);
+  if constexpr(DIM == 3)
+  {
+    hit_domain["fields/iso_coord/values/z"].set(iso_z);
+  }
+  hit_domain["fields/iso_valid/association"] = "vertex";
+  hit_domain["fields/iso_valid/topology"] = "mesh";
+  hit_domain["fields/iso_valid/values"].set(iso_valid);
+
+  // Queries are rank-local. Each domain has all rays but only its own intersections.
+  save_blueprint_mesh(ray_mesh, in.viz_prefix + "_rays", comm);
+  save_blueprint_mesh(hit_mesh, in.viz_prefix + "_hits", comm);
+}
+
+template <int DIM>
 int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
 {
   int rank = 0;
@@ -1748,14 +1967,15 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
   LorToContourStage<DIM> stage2(in, lor_dc);
   stage2.execute();
 
-  // Every rank generates the same rays from the same seed.
+  const mfem::Mesh* mesh = dc.GetMesh();
+  const auto mesh_bounds = global_mesh_bounds<DIM>(*mesh);
+
+  // Every rank generates the same rays from the same seed and global origin.
   std::vector<typename ContourBVHRayQueryStage<DIM>::Ray> rays;
   rays.reserve(static_cast<std::size_t>(in.num_rays));
   {
     std::mt19937 gen(static_cast<std::mt19937::result_type>(in.seed));
-    const mfem::Mesh* mesh = dc.GetMesh();
-    const auto bbox = global_mesh_bounds<DIM>(*mesh, dc.GetComm());
-    const auto origin = point_from_vec_or_center<DIM>(in.origin, bbox);
+    const auto origin = point_from_vec_or_center<DIM>(in.origin, mesh_bounds);
     for(int i = 0; i < in.num_rays; ++i)
     {
       rays.emplace_back(origin, random_unit_direction<DIM>(gen));
@@ -1767,6 +1987,8 @@ int run_dim(const Input& in, sidre::MFEMSidreDataCollection& dc)
   const auto ray_view =
     axom::ArrayView<const Ray>(rays.data(), static_cast<axom::IndexType>(rays.size()));
   const auto hits = stage3.query(stage2.output().primitives, ray_view);
+
+  write_query_viz_outputs<DIM>(in, mesh_bounds, rays, hits, dc.GetComm());
 
   // Rank 0 writes results.
   if(rank == 0)
