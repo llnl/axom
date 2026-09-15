@@ -629,33 +629,6 @@ public:
   }
 
 private:
-  static axom::IndexType structured_node_id(axom::IndexType i,
-                                            axom::IndexType j,
-                                            axom::IndexType k,
-                                            axom::IndexType ni_nodes,
-                                            axom::IndexType nj_nodes)
-  {
-    return i + ni_nodes * (j + nj_nodes * k);
-  }
-
-  static int find_axis_index(double x, const std::vector<double>& coords, double eps)
-  {
-    auto it = std::lower_bound(coords.begin(), coords.end(), x);
-    if(it != coords.end() && std::abs(*it - x) <= eps)
-    {
-      return static_cast<int>(std::distance(coords.begin(), it));
-    }
-    if(it != coords.begin())
-    {
-      auto it2 = std::prev(it);
-      if(std::abs(*it2 - x) <= eps)
-      {
-        return static_cast<int>(std::distance(coords.begin(), it2));
-      }
-    }
-    return -1;
-  }
-
   void load_and_validate_lor()
   {
     auto* mesh = m_lor_dc.GetMesh();
@@ -694,225 +667,82 @@ private:
   {
     m_lor_mdmesh.reset();
     m_bp_cell_to_ho_element.clear();
-    m_bp_cell_to_lor_element.clear();
+    const int vertex_count = m_lor_mesh->GetNV();
+    const int element_count = m_lor_mesh->GetNE();
+    const int corners_per_element = (DIM == 2) ? 4 : 8;
 
-    // MarchingCubes reads one structured Blueprint domain from each MPI rank.
-    // Each rank's LOR mesh must be a full, axis-aligned quad or hex block.
-    const int nv = m_lor_mesh->GetNV();
-    std::vector<double> xs_all;
-    std::vector<double> ys_all;
-    std::vector<double> zs_all;
-    xs_all.reserve(nv);
-    ys_all.reserve(nv);
+    std::vector<double> x_values(static_cast<std::size_t>(vertex_count));
+    std::vector<double> y_values(static_cast<std::size_t>(vertex_count));
+    std::vector<double> z_values;
     if constexpr(DIM == 3)
     {
-      zs_all.reserve(nv);
+      z_values.resize(static_cast<std::size_t>(vertex_count));
     }
+    std::vector<double> vf_values(static_cast<std::size_t>(vertex_count));
 
-    for(int i = 0; i < nv; ++i)
-    {
-      const double* v = m_lor_mesh->GetVertex(i);
-      xs_all.push_back(v[0]);
-      ys_all.push_back(v[1]);
-      if constexpr(DIM == 3)
-      {
-        zs_all.push_back(v[2]);
-      }
-    }
-
-    auto sort_unique = [](std::vector<double>& a, double eps) {
-      std::sort(a.begin(), a.end());
-      std::vector<double> out;
-      out.reserve(a.size());
-      for(double v : a)
-      {
-        if(out.empty() || std::abs(v - out.back()) > eps)
-        {
-          out.push_back(v);
-        }
-      }
-      a.swap(out);
-    };
-
-    const auto x_minmax = std::minmax_element(xs_all.begin(), xs_all.end());
-    const auto y_minmax = std::minmax_element(ys_all.begin(), ys_all.end());
-    const double xr = std::max(1.0, std::abs(*x_minmax.second - *x_minmax.first));
-    const double yr = std::max(1.0, std::abs(*y_minmax.second - *y_minmax.first));
-    const double epsx = 1e-12 * xr;
-    const double epsy = 1e-12 * yr;
-    double epsz = 0.;
-    sort_unique(xs_all, epsx);
-    sort_unique(ys_all, epsy);
-    if constexpr(DIM == 3)
-    {
-      const auto z_minmax = std::minmax_element(zs_all.begin(), zs_all.end());
-      const double zr = std::max(1.0, std::abs(*z_minmax.second - *z_minmax.first));
-      epsz = 1e-12 * zr;
-      sort_unique(zs_all, epsz);
-    }
-
-    const axom::IndexType ni_nodes = static_cast<axom::IndexType>(xs_all.size());
-    const axom::IndexType nj_nodes = static_cast<axom::IndexType>(ys_all.size());
-    const axom::IndexType nk_nodes = (DIM == 3) ? static_cast<axom::IndexType>(zs_all.size()) : 1;
-    SLIC_ERROR_IF(ni_nodes < 2 || nj_nodes < 2 || (DIM == 3 && nk_nodes < 2),
-                  "LOR mesh vertex coordinates do not form a structured grid");
-
-    const axom::IndexType ni = ni_nodes - 1;
-    const axom::IndexType nj = nj_nodes - 1;
-    const axom::IndexType nk = (DIM == 3) ? (nk_nodes - 1) : 1;
-
-    m_bp_cell_shape[0] = ni;
-    m_bp_cell_shape[1] = nj;
-    if constexpr(DIM == 3)
-    {
-      m_bp_cell_shape[2] = nk;
-    }
-
-    const axom::IndexType node_count = ni_nodes * nj_nodes * nk_nodes;
-    const axom::IndexType cell_count = ni * nj * nk;
-
-    m_ni_nodes = ni_nodes;
-    m_nj_nodes = nj_nodes;
-
-    SLIC_ERROR_IF(
-      cell_count != m_lor_mesh->GetNE(),
-      axom::fmt::format("LOR mesh is not a full structured block: bp_cells={} lor_NE={}",
-                        static_cast<long long>(cell_count),
-                        static_cast<long long>(m_lor_mesh->GetNE())));
-
-    std::vector<double> vfvals(static_cast<std::size_t>(node_count), 0.);
-    std::vector<char> filled(static_cast<std::size_t>(node_count), 0);
-
-    m_lor_xvals.assign(static_cast<std::size_t>(node_count), 0.);
-    m_lor_yvals.assign(static_cast<std::size_t>(node_count), 0.);
-    if constexpr(DIM == 3)
-    {
-      m_lor_zvals.assign(static_cast<std::size_t>(node_count), 0.);
-    }
-
-    // Map each MFEM vertex into the structured node lattice.
     mfem::Array<int> vdofs;
-    for(int vid = 0; vid < nv; ++vid)
+    for(int vertex = 0; vertex < vertex_count; ++vertex)
     {
-      const double* v = m_lor_mesh->GetVertex(vid);
-      const int ii = find_axis_index(v[0], xs_all, epsx);
-      const int jj = find_axis_index(v[1], ys_all, epsy);
-      SLIC_ERROR_IF(ii < 0 || jj < 0, "Failed to map LOR vertex to structured (i,j) index");
-
-      int kk = 0;
-      double z = 0.;
+      const double* coords = m_lor_mesh->GetVertex(vertex);
+      const std::size_t vertex_idx = static_cast<std::size_t>(vertex);
+      x_values[vertex_idx] = coords[0];
+      y_values[vertex_idx] = coords[1];
       if constexpr(DIM == 3)
       {
-        kk = find_axis_index(v[2], zs_all, epsz);
-        SLIC_ERROR_IF(kk < 0, "Failed to map LOR vertex to structured k index");
-        z = v[2];
+        z_values[vertex_idx] = coords[2];
       }
 
-      const axom::IndexType node_id = static_cast<axom::IndexType>(ii) +
-        ni_nodes * (static_cast<axom::IndexType>(jj) + nj_nodes * static_cast<axom::IndexType>(kk));
-
-      m_lor_h1_fes->GetVertexDofs(vid, vdofs);
+      m_lor_h1_fes->GetVertexDofs(vertex, vdofs);
       SLIC_ASSERT(vdofs.Size() == 1);
-      const double vf = (*m_lor_vf)(vdofs[0]);
-
-      const std::size_t nid = static_cast<std::size_t>(node_id);
-      vfvals[nid] = vf;
-      filled[nid] = 1;
-
-      m_lor_xvals[nid] = v[0];
-      m_lor_yvals[nid] = v[1];
-      if constexpr(DIM == 3)
-      {
-        m_lor_zvals[nid] = z;
-      }
+      vf_values[vertex_idx] = (*m_lor_vf)(vdofs[0]);
     }
 
-    // A missing node means the local mesh is not a full structured block.
-    for(std::size_t i = 0; i < filled.size(); ++i)
-    {
-      SLIC_ERROR_IF(filled[i] == 0, "Structured node lattice has missing vertices");
-    }
-
-    // Map Blueprint cell IDs to LOR elements and their parent HO elements.
-    m_bp_cell_to_ho_element.assign(static_cast<std::size_t>(cell_count), -1);
-    m_bp_cell_to_lor_element.assign(static_cast<std::size_t>(cell_count), -1);
-
+    std::vector<long long> connectivity;
+    connectivity.reserve(static_cast<std::size_t>(element_count * corners_per_element));
+    m_bp_cell_to_ho_element.resize(static_cast<std::size_t>(element_count));
     mfem::Array<int> verts;
     mfem::Array<int> elem_vdofs;
-    for(int e = 0; e < m_lor_mesh->GetNE(); ++e)
+    for(int element = 0; element < element_count; ++element)
     {
-      m_lor_mesh->GetElementVertices(e, verts);
-      const int ncorner = (DIM == 2) ? 4 : 8;
-      SLIC_ERROR_IF(verts.Size() != ncorner, "Unexpected LOR element corner count");
-
-      int imin = axom::numeric_limits<int>::max();
-      int jmin = axom::numeric_limits<int>::max();
-      int kmin = axom::numeric_limits<int>::max();
-
-      for(int c = 0; c < ncorner; ++c)
+      m_lor_mesh->GetElementVertices(element, verts);
+      SLIC_ERROR_IF(verts.Size() != corners_per_element,
+                    axom::fmt::format("LOR element {} has {} corners; expected {} for a {}",
+                                      element,
+                                      verts.Size(),
+                                      corners_per_element,
+                                      (DIM == 2) ? "quad" : "hex"));
+      for(int corner = 0; corner < corners_per_element; ++corner)
       {
-        const double* v = m_lor_mesh->GetVertex(verts[c]);
-        const int ii = find_axis_index(v[0], xs_all, epsx);
-        const int jj = find_axis_index(v[1], ys_all, epsy);
-        SLIC_ERROR_IF(ii < 0 || jj < 0, "Failed to map LOR element vertex to (i,j)");
-        imin = std::min(imin, ii);
-        jmin = std::min(jmin, jj);
-        if constexpr(DIM == 3)
-        {
-          const int kk = find_axis_index(v[2], zs_all, epsz);
-          SLIC_ERROR_IF(kk < 0, "Failed to map LOR element vertex to k");
-          kmin = std::min(kmin, kk);
-        }
+        connectivity.push_back(static_cast<long long>(verts[corner]));
       }
 
-      const axom::IndexType ci = static_cast<axom::IndexType>(imin);
-      const axom::IndexType cj = static_cast<axom::IndexType>(jmin);
-      const axom::IndexType ck = (DIM == 3) ? static_cast<axom::IndexType>(kmin) : 0;
-
-      const axom::IndexType cell_id = ci + ni * (cj + nj * ck);
-      SLIC_ERROR_IF(cell_id < 0 || cell_id >= cell_count, "Computed cell id out of range");
-      const std::size_t cid = static_cast<std::size_t>(cell_id);
-      SLIC_ERROR_IF(m_bp_cell_to_lor_element[cid] != -1,
-                    "Multiple LOR elements mapped to same structured cell");
-
-      m_lor_parent_id_fes->GetElementVDofs(e, elem_vdofs);
+      m_lor_parent_id_fes->GetElementVDofs(element, elem_vdofs);
       SLIC_ASSERT(elem_vdofs.Size() == 1);
       const int ho_elem = static_cast<int>((*m_lor_parent_id)[elem_vdofs[0]] + 0.5);
-      m_bp_cell_to_ho_element[cid] = ho_elem;
-      m_bp_cell_to_lor_element[cid] = e;
+      m_bp_cell_to_ho_element[static_cast<std::size_t>(element)] = ho_elem;
     }
 
-    for(std::size_t cid = 0; cid < m_bp_cell_to_ho_element.size(); ++cid)
-    {
-      SLIC_ERROR_IF(m_bp_cell_to_lor_element[cid] < 0,
-                    "Structured cell lattice has missing LOR elements");
-    }
-
-    // Each MPI rank contributes one Blueprint domain.
+    // Each rank contributes its local LOR elements as one unstructured Blueprint domain.
     conduit::Node& dom = m_lor_mdmesh.append();
     dom.reset();
     dom["state/domain_id"] = m_rank;
 
     dom["coordsets/coords/type"] = "explicit";
-    dom["coordsets/coords/values/x"].set(m_lor_xvals);
-    dom["coordsets/coords/values/y"].set(m_lor_yvals);
+    dom["coordsets/coords/values/x"].set(x_values);
+    dom["coordsets/coords/values/y"].set(y_values);
     if constexpr(DIM == 3)
     {
-      dom["coordsets/coords/values/z"].set(m_lor_zvals);
+      dom["coordsets/coords/values/z"].set(z_values);
     }
 
-    dom["topologies/mesh/type"] = "structured";
+    dom["topologies/mesh/type"] = "unstructured";
     dom["topologies/mesh/coordset"] = "coords";
-    dom["topologies/mesh/elements/dims/i"] = static_cast<long long>(ni);
-    dom["topologies/mesh/elements/dims/j"] = static_cast<long long>(nj);
-    if constexpr(DIM == 3)
-    {
-      dom["topologies/mesh/elements/dims/k"] = static_cast<long long>(nk);
-    }
+    dom["topologies/mesh/elements/shape"] = (DIM == 2) ? "quad" : "hex";
+    dom["topologies/mesh/elements/connectivity"].set(connectivity);
 
     dom["fields/vf/association"] = "vertex";
     dom["fields/vf/topology"] = "mesh";
-    dom["fields/vf/values"].set(vfvals);
+    dom["fields/vf/values"].set(vf_values);
 
     // Keep parent IDs in the Blueprint mesh so each contour facet can report its source element.
     std::vector<long long> parent_elem_vals(m_bp_cell_to_ho_element.begin(),
@@ -928,6 +758,7 @@ private:
       m_in.policy,
       axom::policyToDefaultAllocatorID(m_in.policy),
       axom::quest::MarchingCubesDataParallelism::byPolicy);
+    m_mc->setUseBumpBackend(true);
     m_mc->setMesh(m_lor_mdmesh, "mesh");
     m_mc->setFunctionField("vf");
     m_mc->computeIsocontour(m_in.isovalue);
@@ -1004,7 +835,7 @@ private:
                     "Contour facet parent cell is out of range");
       const std::size_t cid = static_cast<std::size_t>(pc);
       const long long ho_elem = static_cast<long long>(m_bp_cell_to_ho_element[cid]);
-      const int lor_elem = m_bp_cell_to_lor_element[cid];
+      const int lor_elem = static_cast<int>(pc);
       parent_ho_element[static_cast<std::size_t>(f)] = ho_elem;
 
       typename ContourMeshData<DIM>::Primitive prim;
@@ -1034,7 +865,7 @@ private:
         }
 
         Point iso;
-        const bool have_iso = compute_iso_coord_from_parent_cell(pc, lor_elem, prim.phys[c], iso);
+        const bool have_iso = compute_iso_coord_from_parent_cell(lor_elem, prim.phys[c], iso);
         if(have_iso)
         {
           iso_x[out_nid] = iso[0];
@@ -1126,114 +957,8 @@ private:
     dom["fields/iso_valid/values"].set(iso_valid);
   }
 
-  bool compute_iso_coord_from_parent_cell(axom::IndexType parent_cell,
-                                          int lor_elem,
-                                          const Point& phys,
-                                          Point& iso) const
+  bool compute_iso_coord_from_parent_cell(int lor_elem, const Point& phys, Point& iso) const
   {
-    const axom::IndexType ni = m_bp_cell_shape[0];
-    const axom::IndexType nj = m_bp_cell_shape[1];
-
-    const axom::IndexType ci = parent_cell % ni;
-    const axom::IndexType tmp = parent_cell / ni;
-    const axom::IndexType cj = tmp % nj;
-    const axom::IndexType ck = (DIM == 3) ? (tmp / nj) : 0;
-
-    const axom::IndexType ni_nodes = m_ni_nodes;
-    const axom::IndexType nj_nodes = m_nj_nodes;
-    auto corner_phys = [&](int corner) -> Point {
-      axom::IndexType ii = 0, jj = 0, kk = 0;
-      if constexpr(DIM == 2)
-      {
-        switch(corner)
-        {
-        case 0:
-          ii = ci;
-          jj = cj;
-          break;
-        case 1:
-          ii = ci + 1;
-          jj = cj;
-          break;
-        case 2:
-          ii = ci + 1;
-          jj = cj + 1;
-          break;
-        case 3:
-          ii = ci;
-          jj = cj + 1;
-          break;
-        default:
-          ii = ci;
-          jj = cj;
-          break;
-        }
-        kk = 0;
-      }
-      else
-      {
-        switch(corner)
-        {
-        case 0:
-          ii = ci;
-          jj = cj;
-          kk = ck;
-          break;
-        case 1:
-          ii = ci + 1;
-          jj = cj;
-          kk = ck;
-          break;
-        case 2:
-          ii = ci + 1;
-          jj = cj + 1;
-          kk = ck;
-          break;
-        case 3:
-          ii = ci;
-          jj = cj + 1;
-          kk = ck;
-          break;
-        case 4:
-          ii = ci;
-          jj = cj;
-          kk = ck + 1;
-          break;
-        case 5:
-          ii = ci + 1;
-          jj = cj;
-          kk = ck + 1;
-          break;
-        case 6:
-          ii = ci + 1;
-          jj = cj + 1;
-          kk = ck + 1;
-          break;
-        case 7:
-          ii = ci;
-          jj = cj + 1;
-          kk = ck + 1;
-          break;
-        default:
-          ii = ci;
-          jj = cj;
-          kk = ck;
-          break;
-        }
-      }
-
-      const axom::IndexType nid = structured_node_id(ii, jj, kk, ni_nodes, nj_nodes);
-      Point p;
-      const std::size_t idx = static_cast<std::size_t>(nid);
-      p[0] = m_lor_xvals[idx];
-      p[1] = m_lor_yvals[idx];
-      if constexpr(DIM == 3)
-      {
-        p[2] = m_lor_zvals[idx];
-      }
-      return p;
-    };
-
     const int ncorner = (DIM == 2) ? 4 : 8;
     std::array<Point, 8> cell_corners {
       Point {},
@@ -1245,9 +970,16 @@ private:
       Point {},
       Point {},
     };
+    mfem::Array<int> vertices;
+    m_lor_mesh->GetElementVertices(lor_elem, vertices);
+    SLIC_ERROR_IF(vertices.Size() != ncorner, "Unexpected LOR element corner count");
     for(int c = 0; c < ncorner; ++c)
     {
-      cell_corners[c] = corner_phys(c);
+      const double* coords = m_lor_mesh->GetVertex(vertices[c]);
+      for(int d = 0; d < DIM; ++d)
+      {
+        cell_corners[c][d] = coords[d];
+      }
     }
 
     // Read the LOR corners in the parent HO element's reference coordinates.
@@ -1335,133 +1067,17 @@ private:
     {
       diag2 = std::max(diag2, (cell_corners[c] - cell_corners[0]).squared_norm());
     }
-    const double eps2 = 1e-24 * std::max(diag2, 1e-30);
+    // Bump's welded output coordinates can differ from the source edge by a few
+    // single-precision ulps even when the Blueprint input uses doubles.
+    const double eps2 = 1e-12 * std::max(diag2, 1e-30);
     if(!(best_d2 <= eps2))
     {
       return false;
     }
 
-    // Number the LOR cell corners in the unit reference cell.
-    auto corner_ref = [&](int c) -> Point {
-      Point r;
-      if constexpr(DIM == 2)
-      {
-        switch(c)
-        {
-        case 0:
-          r[0] = 0.;
-          r[1] = 0.;
-          break;
-        case 1:
-          r[0] = 1.;
-          r[1] = 0.;
-          break;
-        case 2:
-          r[0] = 1.;
-          r[1] = 1.;
-          break;
-        case 3:
-          r[0] = 0.;
-          r[1] = 1.;
-          break;
-        default:
-          r[0] = 0.;
-          r[1] = 0.;
-          break;
-        }
-      }
-      else
-      {
-        switch(c)
-        {
-        case 0:
-          r[0] = 0.;
-          r[1] = 0.;
-          r[2] = 0.;
-          break;
-        case 1:
-          r[0] = 1.;
-          r[1] = 0.;
-          r[2] = 0.;
-          break;
-        case 2:
-          r[0] = 1.;
-          r[1] = 1.;
-          r[2] = 0.;
-          break;
-        case 3:
-          r[0] = 0.;
-          r[1] = 1.;
-          r[2] = 0.;
-          break;
-        case 4:
-          r[0] = 0.;
-          r[1] = 0.;
-          r[2] = 1.;
-          break;
-        case 5:
-          r[0] = 1.;
-          r[1] = 0.;
-          r[2] = 1.;
-          break;
-        case 6:
-          r[0] = 1.;
-          r[1] = 1.;
-          r[2] = 1.;
-          break;
-        case 7:
-          r[0] = 0.;
-          r[1] = 1.;
-          r[2] = 1.;
-          break;
-        default:
-          r[0] = 0.;
-          r[1] = 0.;
-          r[2] = 0.;
-          break;
-        }
-      }
-      return r;
-    };
-
-    const Point ra = corner_ref(best_a);
-    const Point rb = corner_ref(best_b);
-    const Point r = ra + best_t * (rb - ra);
-
-    // Interpolate the parent HO coordinates from the LOR cell corners.
-    if constexpr(DIM == 2)
+    for(int d = 0; d < DIM; ++d)
     {
-      const double u = r[0];
-      const double v = r[1];
-      const double w0 = (1. - u) * (1. - v);
-      const double w1 = u * (1. - v);
-      const double w2 = u * v;
-      const double w3 = (1. - u) * v;
-      for(int d = 0; d < DIM; ++d)
-      {
-        iso[d] = w0 * iso_corner[0][d] + w1 * iso_corner[1][d] + w2 * iso_corner[2][d] +
-          w3 * iso_corner[3][d];
-      }
-    }
-    else
-    {
-      const double u = r[0];
-      const double v = r[1];
-      const double w = r[2];
-      const double w000 = (1. - u) * (1. - v) * (1. - w);
-      const double w100 = u * (1. - v) * (1. - w);
-      const double w110 = u * v * (1. - w);
-      const double w010 = (1. - u) * v * (1. - w);
-      const double w001 = (1. - u) * (1. - v) * w;
-      const double w101 = u * (1. - v) * w;
-      const double w111 = u * v * w;
-      const double w011 = (1. - u) * v * w;
-      for(int d = 0; d < DIM; ++d)
-      {
-        iso[d] = w000 * iso_corner[0][d] + w100 * iso_corner[1][d] + w110 * iso_corner[2][d] +
-          w010 * iso_corner[3][d] + w001 * iso_corner[4][d] + w101 * iso_corner[5][d] +
-          w111 * iso_corner[6][d] + w011 * iso_corner[7][d];
-      }
+      iso[d] = iso_corner[best_a][d] + best_t * (iso_corner[best_b][d] - iso_corner[best_a][d]);
     }
 
     return true;
@@ -1474,7 +1090,7 @@ private:
       return;
     }
 
-    // Save the structured Blueprint mesh passed to MarchingCubes.
+    // Save the unstructured Blueprint mesh passed to MarchingCubes.
     save_blueprint_mesh(m_lor_mdmesh, m_in.viz_prefix + "_lor_input", m_comm);
 
     {
@@ -1515,15 +1131,7 @@ private:
   conduit::Node m_lor_mdmesh;
   std::unique_ptr<axom::quest::MarchingCubes> m_mc;
 
-  axom::StackArray<axom::IndexType, DIM> m_bp_cell_shape {};
   std::vector<int> m_bp_cell_to_ho_element;
-  std::vector<int> m_bp_cell_to_lor_element;
-
-  axom::IndexType m_ni_nodes {0};
-  axom::IndexType m_nj_nodes {0};
-  std::vector<double> m_lor_xvals;
-  std::vector<double> m_lor_yvals;
-  std::vector<double> m_lor_zvals;
 
   ContourMeshData<DIM> m_out;
 };
