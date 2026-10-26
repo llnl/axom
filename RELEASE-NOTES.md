@@ -68,6 +68,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   including layouts that specify only one of those keys.
 - Spin: Replaces `LinearBVHTraverser::reduce_tree()` with `reduce_leaves()` and passes the original primitive ID to its leaf action.
 - Build: Stop exporting CMake targets for external projects (mfem, scr, c2c, hdf5, lua, opencascade)
+- Spin: Speeds up `Hilbertizer` encoding and decoding with finite state machine tables.
 
 ### Fixed
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
