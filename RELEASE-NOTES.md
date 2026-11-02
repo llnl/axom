@@ -52,6 +52,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
   a Conduit mesh blueprint.
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
+- Spin: Adds a `BucketedLinearBVH` policy to `spin::BVH` which allows multiple primitives in the same leaf node.
 
 ### Removed
 - Slam removes the duplicate set aliases introduced in v0.15.0.
