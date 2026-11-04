@@ -21,6 +21,8 @@ runs = {
   "build-rzwhippet-toss_4_x86_64_ib-llvm@19.1.3-release" : {"policies":["seq", "omp"], "launch":srun},
   "build-rzwhippet-toss_4_x86_64_ib-gcc@13.3.1-release" : {"policies":["seq", "omp"], "launch":srun},
   "build-rzwhippet-toss_4_x86_64_ib-intel-oneapi-compilers@2025.2.0-release" : {"policies":["seq", "omp"], "launch":srun},
+  "build-rzvector-toss_4_x86_64_ib-gcc@13.3.1_cuda-release" : {"policies":["seq", "omp", "cuda"], "launch":srun},
+  "build-rzvector-toss_4_x86_64_ib-llvm@19.1.3_cuda-release" : {"policies":["seq", "omp", "cuda"], "launch":srun},
   "build-rzvernal-toss_4_x86_64_ib_cray-cce@21.0.0_hip-release" : {"policies":["seq", "hip"], "launch":srun},
   "build-rzvernal-toss_4_x86_64_ib_cray-llvm-amdgpu@6.4.3_hip-release" : {"policies":["seq", "hip"], "launch":srun},
   "build-rzvernal-toss_4_x86_64_ib_cray-llvm-amdgpu@7.2.1_hip-release" : {"policies":["seq", "hip"], "launch":srun},
@@ -238,7 +240,7 @@ def lineProps(name):
   #magenta = "#ff00ff"
   #purple = "#8811aa"
   hostColor = {"rzwhippet" : red, "rzvernal" : green, "rzadams" : blue,
-               "dane" : red, "matrix" : green, "tioga": orange, "tuolumne" : blue}
+               "dane" : red, "matrix" : green, "tioga": orange, "tuolumne" : blue, "rzvector" : green}
   policyStyle = {"seq" : "-", "omp": ":", "cuda" : "--", "hip" : "--"}
   policyMark = {"seq" : "o", "omp": "s", "cuda" : "^", "hip" : "^"}
   color = "b"
@@ -552,9 +554,11 @@ def get_params():
 
   if params["driver"] == "mir_concentric_circles":
     params["extra_arguments"] = ["--numcircles", "5"]
+    if args.cleanmesh is not None:
+      params["extra_arguments"].extend(["--cleanmesh", args.cleanmesh])
   elif params["driver"] == "mir_heavily_mixed":
     # Lower the default number of materials / refinement
-    params["extra_arguments"] = ["--materials", "20", "--refinement", "20"]
+    params["extra_arguments"] = ["--materials", "12", "--refinement", "20"]
     if args.cleanmesh is not None:
       params["extra_arguments"].extend(["--cleanmesh", args.cleanmesh])
   else:
