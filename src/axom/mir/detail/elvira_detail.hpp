@@ -598,17 +598,6 @@ public:
     n_coordset["values/z"].set(conduit::DataType(utils::cpp2conduit<CoordType>::id, numCoordValues));
     m_view.m_z = utils::make_array_view<CoordType>(n_coordset["values/z"]);
 
-    {
-      const auto dev_x = m_view.m_x;
-      const auto dev_y = m_view.m_y;
-      const auto dev_z = m_view.m_z;
-      axom::for_all<ExecSpace>(numCoordValues, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-        dev_x[index] = CoordType(0);
-        dev_y[index] = CoordType(0);
-        dev_z[index] = CoordType(0);
-      });
-    }
-
     // elements (zone definitions)
     constexpr ConnectivityType UnusedValue = axom::numeric_limits<ConnectivityType>::is_signed
       ? -1
@@ -622,12 +611,6 @@ public:
       n_conn.set_allocator(conduitAllocatorId);
       n_conn.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, numConnValues));
       m_view.m_connectivity = utils::make_array_view<ConnectivityType>(n_conn);
-      {
-        const auto dev_connectivity = m_view.m_connectivity;
-        axom::for_all<ExecSpace>(numConnValues, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-          dev_connectivity[index] = UnusedValue;
-        });
-      }
       conduit::Node& n_sizes = n_topology["elements/sizes"];
       n_sizes.set_allocator(conduitAllocatorId);
       n_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, numFragments));
@@ -648,12 +631,6 @@ public:
       const auto seConnSize = numFragments * m_view.m_maxFacesPerFragment * m_view.m_maxPointsPerFace;
       n_se_conn.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, seConnSize));
       m_view.m_subelement_connectivity = utils::make_array_view<ConnectivityType>(n_se_conn);
-      {
-        const auto dev_subelement_connectivity = m_view.m_subelement_connectivity;
-        axom::for_all<ExecSpace>(seConnSize, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-          dev_subelement_connectivity[index] = UnusedValue;
-        });
-      }
       conduit::Node& n_se_sizes = n_topology["subelements/sizes"];
       n_se_sizes.set_allocator(conduitAllocatorId);
       n_se_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
@@ -665,16 +642,6 @@ public:
       n_se_offsets.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
                                          numFragments * m_view.m_maxFacesPerFragment));
       m_view.m_subelement_offsets = utils::make_array_view<ConnectivityType>(n_se_offsets);
-
-      {
-        const auto dev_subelement_sizes = m_view.m_subelement_sizes;
-        const auto dev_subelement_offsets = m_view.m_subelement_offsets;
-        axom::for_all<ExecSpace>(numFragments * m_view.m_maxFacesPerFragment,
-                                 [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-                                   dev_subelement_sizes[index] = ConnectivityType {0};
-                                   dev_subelement_offsets[index] = UnusedValue;
-                                 });
-      }
     }
 
     // Make new fields.
@@ -734,12 +701,6 @@ public:
     n_mat_sizes.set_allocator(conduitAllocatorId);
     n_mat_sizes.set(conduit::DataType(utils::cpp2conduit<MaterialID>::id, numFragments));
     m_view.m_mat_sizes = utils::make_array_view<MaterialID>(n_mat_sizes);
-    {
-      const auto dev_mat_sizes = m_view.m_mat_sizes;
-      axom::for_all<ExecSpace>(numFragments, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-        dev_mat_sizes[index] = MaterialID(0);
-      });
-    }
 
     conduit::Node& n_mat_offsets = n_matset["offsets"];
     n_mat_offsets.set_allocator(conduitAllocatorId);
@@ -772,6 +733,9 @@ public:
                   double planeOffset,
                   const double* planeNormal) const
     {
+      constexpr ConnectivityType UnusedValue = axom::numeric_limits<ConnectivityType>::is_signed
+        ? static_cast<ConnectivityType>(-1)
+        : axom::numeric_limits<ConnectivityType>::max();
       const int nverts = shape.numVertices();
       SLIC_ASSERT(nverts <= m_maxPointsPerFragment);
 
@@ -797,6 +761,13 @@ public:
           m_x[destIndex] = pt[0];
           m_y[destIndex] = pt[1];
           m_z[destIndex] = pt[2];
+        }
+        for(axom::IndexType i = nverts; i < m_maxPointsPerFragment; i++)
+        {
+          const auto destIndex = coordOffset + i;
+          m_x[destIndex] = CoordType(0);
+          m_y[destIndex] = CoordType(0);
+          m_z[destIndex] = CoordType(0);
         }
 
         // Get pointers to where this shape's faces should be stored in the subelement data.
@@ -862,6 +833,16 @@ public:
         {
           const auto idx = static_cast<ConnectivityType>(connOffset + i);
           m_connectivity[idx] = idx;
+        }
+        for(axom::IndexType i = numFaces; i < m_maxFacesPerFragment; i++)
+        {
+          m_connectivity[connOffset + i] = UnusedValue;
+          subelement_sizes[i] = ConnectivityType {0};
+          subelement_offsets[i] = UnusedValue;
+        }
+        for(axom::IndexType i = index; i < m_maxFacesPerFragment * m_maxPointsPerFace; i++)
+        {
+          subelement_connectivity[i] = UnusedValue;
         }
         m_sizes[fragmentOffset] = static_cast<ConnectivityType>(numFaces);
         m_offsets[fragmentOffset] = connOffset;

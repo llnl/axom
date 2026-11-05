@@ -28,7 +28,7 @@ runs = {
   "build-rzvernal-toss_4_x86_64_ib_cray-llvm-amdgpu@7.2.1_hip-release" : {"policies":["seq", "hip"], "launch":srun},
   "build-rzadams-toss_4_x86_64_ib_cray-cce@21.0.0_hip-release" :{"policies":["seq", "hip"], "launch":flux_run},
   "build-rzadams-toss_4_x86_64_ib_cray-llvm-amdgpu@6.4.3_hip-release" :{"policies":["seq", "hip"], "launch":flux_run},
-  "build-rzadams-toss_4_x86_64_ib_cray-llvm-amdgpu@7.2.1_hip-release" :{"policies":["seq", "hip"], "launch":flux_run},
+  "build-rzadams-toss_4_x86_64_ib_cray-llvm-amdgpu@7.2.1_hip-release" :{"policies":["seq", "omp", "hip"], "launch":flux_run},
   "build-tioga-toss_4_x86_64_ib_cray-cce@21.0.0_hip-release" :{"policies":["seq", "hip"], "launch":flux_run},
   "build-tioga-toss_4_x86_64_ib_cray-llvm-amdgpu@6.4.3_hip-release" :{"policies":["seq", "hip"], "launch":flux_run},
   "build-tioga-toss_4_x86_64_ib_cray-llvm-amdgpu@7.2.1_hip-release" :{"policies":["seq", "hip"], "launch":flux_run}

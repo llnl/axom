@@ -684,24 +684,40 @@ protected:
     AXOM_ANNOTATE_BEGIN("stencil");
     const auto numFragmentsStencil = numFragments * StencilSize;
 
-    axom::Array<double> fragmentVFStencil(numFragmentsStencil, numFragmentsStencil, getAllocatorID());
+    axom::Array<double> fragmentVFStencil(axom::ArrayOptions::Uninitialized {},
+                                          numFragmentsStencil,
+                                          numFragmentsStencil,
+                                          getAllocatorID());
     auto fragmentVFStencilView = fragmentVFStencil.view();
 
     // Sorted material ids / vfs for each zone.
-    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
-    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
+    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
+    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
     auto sortedMaterialIdsView = sortedMaterialIds.view();
     auto sortedMaterialVfsView = sortedMaterialVfs.view();
 
     // Coordinate stencil data for each zone.
     const auto nzonesStencil = nzones * StencilSize;
-    axom::Array<double> xcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> ycStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> zcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
+    axom::Array<double> xcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> ycStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> zcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
     auto xcStencilView = xcStencil.view();
     auto ycStencilView = ycStencil.view();
     auto zcStencilView = zcStencil.view();
