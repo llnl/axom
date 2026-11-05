@@ -651,6 +651,14 @@ protected:
 #endif
     AXOM_ANNOTATE_END("offsets");
 
+    [[maybe_unused]] axom::Array<axom::IndexType> zoneCoordOffsets, zoneFaceOffsets,
+      zoneSubelementConnOffsets;
+    [[maybe_unused]] axom::Array<axom::IndexType> zoneMaxPointsPerFace, zoneMaxFacesPerFragment,
+      zoneMaxPointsPerFragment;
+    [[maybe_unused]] axom::IndexType totalCoordValues = 0;
+    [[maybe_unused]] axom::IndexType totalFaceValues = 0;
+    [[maybe_unused]] axom::IndexType totalSubelementConnValues = 0;
+
     //--------------------------------------------------------------------------
     // NOTE: This makes zone centers for all zones. That's okay since we use
     //       these values in making stencils.
@@ -886,14 +894,106 @@ protected:
 
     // Make the builder that will set up the Blueprint output.
     Builder build;
-    build.allocate(numFragments,
-                   maxCuts,
-                   n_newCoordset,
-                   n_newTopo,
-                   n_newFields,
-                   n_newMatset,
-                   n_options,
-                   getAllocatorID());
+    if constexpr(NDIMS == 3)
+    {
+      axom::Array<axom::IndexType> zoneCoordCounts(axom::ArrayOptions::Uninitialized {},
+                                                   nzones,
+                                                   nzones,
+                                                   getAllocatorID());
+      axom::Array<axom::IndexType> zoneFaceCounts(axom::ArrayOptions::Uninitialized {},
+                                                  nzones,
+                                                  nzones,
+                                                  getAllocatorID());
+      axom::Array<axom::IndexType> zoneSubelementConnCounts(axom::ArrayOptions::Uninitialized {},
+                                                            nzones,
+                                                            nzones,
+                                                            getAllocatorID());
+      zoneCoordOffsets =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+      zoneFaceOffsets =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+      zoneSubelementConnOffsets =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+      zoneMaxPointsPerFace =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+      zoneMaxFacesPerFragment =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+      zoneMaxPointsPerFragment =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, getAllocatorID());
+
+      auto zoneCoordCountsView = zoneCoordCounts.view();
+      auto zoneFaceCountsView = zoneFaceCounts.view();
+      auto zoneSubelementConnCountsView = zoneSubelementConnCounts.view();
+      auto zoneCoordOffsetsView = zoneCoordOffsets.view();
+      auto zoneFaceOffsetsView = zoneFaceOffsets.view();
+      auto zoneSubelementConnOffsetsView = zoneSubelementConnOffsets.view();
+      auto zoneMaxPointsPerFaceView = zoneMaxPointsPerFace.view();
+      auto zoneMaxFacesPerFragmentView = zoneMaxFacesPerFragment.view();
+      auto zoneMaxPointsPerFragmentView = zoneMaxPointsPerFragment.view();
+
+      axom::ReduceSum<ExecSpace, axom::IndexType> coord_reduce(0);
+      axom::ReduceSum<ExecSpace, axom::IndexType> face_reduce(0);
+      axom::ReduceSum<ExecSpace, axom::IndexType> subelement_conn_reduce(0);
+      axom::for_all<ExecSpace>(nzones, [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
+        const auto cuts = matCountView[szIndex] - 1;
+        const auto max_points_per_face = axom::IndexType {6} + cuts;
+        const auto max_faces_per_fragment = axom::IndexType {6} + cuts;
+        const auto max_points_per_fragment = axom::IndexType {8} + cuts * axom::IndexType {2};
+        const auto zone_fragments = matCountView[szIndex];
+        const auto zone_coord_count = zone_fragments * max_points_per_fragment;
+        const auto zone_face_count = zone_fragments * max_faces_per_fragment;
+        const auto zone_subelement_conn_count = zone_face_count * max_points_per_face;
+
+        zoneMaxPointsPerFaceView[szIndex] = max_points_per_face;
+        zoneMaxFacesPerFragmentView[szIndex] = max_faces_per_fragment;
+        zoneMaxPointsPerFragmentView[szIndex] = max_points_per_fragment;
+        zoneCoordCountsView[szIndex] = zone_coord_count;
+        zoneFaceCountsView[szIndex] = zone_face_count;
+        zoneSubelementConnCountsView[szIndex] = zone_subelement_conn_count;
+
+        coord_reduce += zone_coord_count;
+        face_reduce += zone_face_count;
+        subelement_conn_reduce += zone_subelement_conn_count;
+      });
+      reportErrors(__LINE__);
+
+      totalCoordValues = coord_reduce.get();
+      totalFaceValues = face_reduce.get();
+      totalSubelementConnValues = subelement_conn_reduce.get();
+
+      axom::exclusive_scan<ExecSpace>(zoneCoordCountsView, zoneCoordOffsetsView);
+      axom::exclusive_scan<ExecSpace>(zoneFaceCountsView, zoneFaceOffsetsView);
+      axom::exclusive_scan<ExecSpace>(zoneSubelementConnCountsView, zoneSubelementConnOffsetsView);
+      reportErrors(__LINE__);
+
+      build.allocate(numFragments,
+                     totalCoordValues,
+                     totalFaceValues,
+                     totalSubelementConnValues,
+                     zoneCoordOffsetsView,
+                     zoneFaceOffsetsView,
+                     zoneSubelementConnOffsetsView,
+                     zoneMaxPointsPerFaceView,
+                     zoneMaxFacesPerFragmentView,
+                     zoneMaxPointsPerFragmentView,
+                     n_newCoordset,
+                     n_newTopo,
+                     n_newFields,
+                     n_newMatset,
+                     n_options,
+                     getAllocatorID());
+    }
+    else
+    {
+      build.allocate(numFragments,
+                     maxCuts,
+                     n_newCoordset,
+                     n_newTopo,
+                     n_newFields,
+                     n_newMatset,
+                     n_options,
+                     getAllocatorID());
+    }
     if(n_matset.has_path("material_map"))
     {
       n_newMatset["material_map"].set(n_matset["material_map"]);
@@ -1061,7 +1161,23 @@ protected:
         planeOffset = P.getOffset();
 
         // Emit clippedShape as material matId
-        buildView.addShape(zoneIndex, fragmentIndex, clippedShape, matId, pt, planeOffset, normalPtr);
+        if constexpr(NDIMS == 3)
+        {
+          buildView.addShape(
+            szIndex,
+            zoneIndex,
+            fragmentIndex,
+            m,
+            clippedShape,
+            matId,
+            pt,
+            planeOffset,
+            normalPtr);
+        }
+        else
+        {
+          buildView.addShape(zoneIndex, fragmentIndex, clippedShape, matId, pt, planeOffset, normalPtr);
+        }
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
         // Examine clippedShape's bounding box. It should NEVER be larger than the
@@ -1108,7 +1224,23 @@ protected:
       {
         lastNormal[d] = -normal[d];
       }
-      buildView.addShape(zoneIndex, fragmentIndex, remaining, matId, pt, -planeOffset, lastNormal);
+      if constexpr(NDIMS == 3)
+      {
+        buildView.addShape(
+          szIndex,
+          zoneIndex,
+          fragmentIndex,
+          matCount - 1,
+          remaining,
+          matId,
+          pt,
+          -planeOffset,
+          lastNormal);
+      }
+      else
+      {
+        buildView.addShape(zoneIndex, fragmentIndex, remaining, matId, pt, -planeOffset, lastNormal);
+      }
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
       // Examine remaining's bounding box. It should NEVER be larger than the
