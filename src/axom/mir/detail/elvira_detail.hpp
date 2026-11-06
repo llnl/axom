@@ -223,13 +223,6 @@ AXOM_HOST_DEVICE inline ClipResultType clipToVolume(const ShapeType& shape,
 }
 
 /*!
- * \brief Base template for building a new Conduit mesh.
- */
-template <typename ExecSpace, typename CoordsetView, typename TopologyView, typename MatsetView, typename Shape, int NDIMS>
-struct TopologyBuilder
-{ };
-
-/*!
  * \brief Encodes the indices needed to write a fragment into the builder output.
  *
  * \tparam NDIMS The topological dimension of the fragment being emitted.
@@ -326,7 +319,7 @@ AXOM_HOST_DEVICE inline FragmentLocation<3> makeFragmentLocation<3>(axom::IndexT
  * \tparam NDIMS The topological dimension of the output being built.
  */
 template <typename ExecSpace, int NDIMS>
-struct BuilderState
+struct BuilderLayout
 {
   /*!
    * \brief Populate dimension-specific allocation state.
@@ -345,7 +338,7 @@ struct BuilderState
 };
 
 /*!
- * \brief Specialization of BuilderState for 3D ELVIRA output allocation.
+ * \brief Specialization of BuilderLayout for 3D ELVIRA output allocation.
  *
  * Stores per-zone maxima and scanned offsets that let each mixed zone write
  * into a zone-specific slice of the shared output geometry arrays.
@@ -353,7 +346,7 @@ struct BuilderState
  * \tparam ExecSpace The execution space where the builder sizing data is created.
  */
 template <typename ExecSpace>
-struct BuilderState<ExecSpace, 3>
+struct BuilderLayout<ExecSpace, 3>
 {
   axom::Array<axom::IndexType> zoneCoordOffsets {};
   axom::Array<axom::IndexType> zoneFaceOffsets {};
@@ -450,6 +443,14 @@ struct BuilderState<ExecSpace, 3>
   }
 };
 
+
+/*!
+ * \brief Base template for building a new Conduit mesh.
+ */
+template <typename ExecSpace, typename CoordsetView, typename TopologyView, typename MatsetView, typename Shape, int NDIMS>
+struct TopologyBuilder
+{ };
+
 /*!
  * \brief Template specialization for making a new 2D Conduit polygon mesh.
  *
@@ -488,7 +489,7 @@ public:
    */
   void allocate(axom::IndexType numFragments,
                 axom::IndexType maxCuts,
-                BuilderState<ExecSpace, 2>& AXOM_UNUSED_PARAM(builderState),
+                BuilderLayout<ExecSpace, 2>& AXOM_UNUSED_PARAM(builderLayout),
                 conduit::Node& n_coordset,
                 conduit::Node& n_topology,
                 conduit::Node& n_fields,
@@ -773,8 +774,8 @@ public:
    *                     This is the total number of fragments in all zones.
    * \param maxCuts The max number of cuts that will happen in any zone. This is
    *        unused in the 3D specialization because the per-zone sizing data is
-   *        provided in \a builderState.
-   * \param builderState Dimension-specific sizing data used to allocate the output.
+   *        provided in \a builderLayout.
+   * \param builderLayout Dimension-specific sizing data used to allocate the output.
    * \param[out] n_coordset The Conduit node in which to build the new coordset.
    * \param[out] n_topology The Conduit node in which to build the new topology.
    * \param[out] n_fields The Conduit node in which to build the new fields.
@@ -788,7 +789,7 @@ public:
    */
   void allocate(axom::IndexType numFragments,
                 axom::IndexType AXOM_UNUSED_PARAM(maxCuts),
-                BuilderState<ExecSpace, 3>& builderState,
+                BuilderLayout<ExecSpace, 3>& builderLayout,
                 conduit::Node& n_coordset,
                 conduit::Node& n_topology,
                 conduit::Node& n_fields,
@@ -804,16 +805,16 @@ public:
     const std::string originalElementsField(opts.originalElementsField());
     m_view.m_makePlane = opts.plane();
     m_view.m_makePointMesh = opts.pointmesh();
-    m_view.m_zoneCoordOffsets = builderState.zoneCoordOffsets.view();
-    m_view.m_zoneFaceOffsets = builderState.zoneFaceOffsets.view();
-    m_view.m_zoneSubelementConnOffsets = builderState.zoneSubelementConnOffsets.view();
-    m_view.m_zoneMaxPointsPerFace = builderState.zoneMaxPointsPerFace.view();
-    m_view.m_zoneMaxFacesPerFragment = builderState.zoneMaxFacesPerFragment.view();
-    m_view.m_zoneMaxPointsPerFragment = builderState.zoneMaxPointsPerFragment.view();
+    m_view.m_zoneCoordOffsets = builderLayout.zoneCoordOffsets.view();
+    m_view.m_zoneFaceOffsets = builderLayout.zoneFaceOffsets.view();
+    m_view.m_zoneSubelementConnOffsets = builderLayout.zoneSubelementConnOffsets.view();
+    m_view.m_zoneMaxPointsPerFace = builderLayout.zoneMaxPointsPerFace.view();
+    m_view.m_zoneMaxFacesPerFragment = builderLayout.zoneMaxFacesPerFragment.view();
+    m_view.m_zoneMaxPointsPerFragment = builderLayout.zoneMaxPointsPerFragment.view();
 
     // Set up coordset and allocate data arrays.
     const auto numCoordValues =
-      m_view.m_makePointMesh ? numFragments : builderState.totalCoordValues;
+      m_view.m_makePointMesh ? numFragments : builderLayout.totalCoordValues;
     n_coordset["type"] = "explicit";
     n_coordset["values/x"].set_allocator(conduitAllocatorId);
     n_coordset["values/x"].set(conduit::DataType(utils::cpp2conduit<CoordType>::id, numCoordValues));
@@ -828,7 +829,7 @@ public:
     // elements (zone definitions)
     {
       const auto numConnValues =
-        m_view.m_makePointMesh ? numFragments : builderState.totalFaceValues;
+        m_view.m_makePointMesh ? numFragments : builderLayout.totalFaceValues;
       n_topology["type"] = "unstructured";
       n_topology["elements/shape"] = m_view.m_makePointMesh ? "point" : "polyhedral";
       conduit::Node& n_conn = n_topology["elements/connectivity"];
@@ -852,19 +853,19 @@ public:
       n_topology["subelements/shape"] = "polygonal";
       conduit::Node& n_se_conn = n_topology["subelements/connectivity"];
       n_se_conn.set_allocator(conduitAllocatorId);
-      const auto seConnSize = builderState.totalSubelementConnValues;
+      const auto seConnSize = builderLayout.totalSubelementConnValues;
       n_se_conn.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, seConnSize));
       m_view.m_subelement_connectivity = utils::make_array_view<ConnectivityType>(n_se_conn);
       conduit::Node& n_se_sizes = n_topology["subelements/sizes"];
       n_se_sizes.set_allocator(conduitAllocatorId);
       n_se_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                       builderState.totalFaceValues));
+                                       builderLayout.totalFaceValues));
       m_view.m_subelement_sizes = utils::make_array_view<ConnectivityType>(n_se_sizes);
 
       conduit::Node& n_se_offsets = n_topology["subelements/offsets"];
       n_se_offsets.set_allocator(conduitAllocatorId);
       n_se_offsets.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                         builderState.totalFaceValues));
+                                         builderLayout.totalFaceValues));
       m_view.m_subelement_offsets = utils::make_array_view<ConnectivityType>(n_se_offsets);
     }
 

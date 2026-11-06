@@ -106,7 +106,7 @@ protected:
   using Builder =
     detail::TopologyBuilder<ExecSpace, CoordsetView, TopologyView, MatsetView, ClipResultType, NDIMS>;
   using BuilderView = typename Builder::View;
-  using BuilderStateType = detail::BuilderState<ExecSpace, NDIMS>;
+  using BuilderLayoutType = detail::BuilderLayout<ExecSpace, NDIMS>;
 
 public:
   /*!
@@ -886,14 +886,14 @@ protected:
     zcStencil.clear();
 
     // Make the builder that will set up the Blueprint output.
-    BuilderStateType builderState;
-    builderState.populate(matCountView, nzones, getAllocatorID());
+    BuilderLayoutType builderLayout;
+    builderLayout.populate(matCountView, nzones, getAllocatorID());
     reportErrors(__LINE__);
 
     Builder build;
     build.allocate(numFragments,
                    maxCuts,
-                   builderState,
+                   builderLayout,
                    n_newCoordset,
                    n_newTopo,
                    n_newFields,
