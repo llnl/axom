@@ -231,11 +231,18 @@ struct TopologyBuilder
 
 /*!
  * \brief Encodes the indices needed to write a fragment into the builder output.
+ *
+ * \tparam NDIMS The topological dimension of the fragment being emitted.
  */
 template <int NDIMS>
 struct FragmentLocation
 { };
 
+/*!
+ * \brief Specialization of FragmentLocation for 2D fragments.
+ *
+ * Stores the original zone id and the fragment's element offset in the output.
+ */
 template <>
 struct FragmentLocation<2>
 {
@@ -243,6 +250,12 @@ struct FragmentLocation<2>
   axom::IndexType fragmentOffset {};
 };
 
+/*!
+ * \brief Specialization of FragmentLocation for 3D fragments.
+ *
+ * Stores the sorted mixed-zone index plus the fragment's global and zone-local
+ * offsets in the output arrays.
+ */
 template <>
 struct FragmentLocation<3>
 {
@@ -252,12 +265,32 @@ struct FragmentLocation<3>
   axom::IndexType localFragmentIndex {};
 };
 
+/*!
+ * \brief Create a FragmentLocation for the given dimension.
+ *
+ * \tparam NDIMS The topological dimension of the fragment being emitted.
+ *
+ * \param szIndex The index of the mixed zone in the sorted mixed-zone list.
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ * \param localFragmentIndex The fragment's local index within the current zone.
+ *
+ * \return A dimension-appropriate FragmentLocation.
+ */
 template <int NDIMS>
 AXOM_HOST_DEVICE inline FragmentLocation<NDIMS> makeFragmentLocation(axom::IndexType szIndex,
                                                                      axom::IndexType zoneIndex,
                                                                      axom::IndexType fragmentOffset,
                                                                      axom::IndexType localFragmentIndex);
 
+/*!
+ * \brief Create a 2D FragmentLocation.
+ *
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ *
+ * \return A 2D FragmentLocation.
+ */
 template <>
 AXOM_HOST_DEVICE inline FragmentLocation<2> makeFragmentLocation<2>(axom::IndexType AXOM_UNUSED_PARAM(szIndex),
                                                                     axom::IndexType zoneIndex,
@@ -267,6 +300,16 @@ AXOM_HOST_DEVICE inline FragmentLocation<2> makeFragmentLocation<2>(axom::IndexT
   return {zoneIndex, fragmentOffset};
 }
 
+/*!
+ * \brief Create a 3D FragmentLocation.
+ *
+ * \param szIndex The index of the mixed zone in the sorted mixed-zone list.
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ * \param localFragmentIndex The fragment's local index within the current zone.
+ *
+ * \return A 3D FragmentLocation.
+ */
 template <>
 AXOM_HOST_DEVICE inline FragmentLocation<3> makeFragmentLocation<3>(axom::IndexType szIndex,
                                                                     axom::IndexType zoneIndex,
@@ -278,16 +321,37 @@ AXOM_HOST_DEVICE inline FragmentLocation<3> makeFragmentLocation<3>(axom::IndexT
 
 /*!
  * \brief Holds any dimension-specific state needed to size the builder allocation.
+ *
+ * \tparam ExecSpace The execution space where the builder sizing data is created.
+ * \tparam NDIMS The topological dimension of the output being built.
  */
 template <typename ExecSpace, int NDIMS>
 struct BuilderState
 {
+  /*!
+   * \brief Populate dimension-specific allocation state.
+   *
+   * The primary template does nothing because some dimensions do not require
+   * additional allocation state beyond the existing `maxCuts` sizing.
+   *
+   * \param matCountView The material count for each mixed zone.
+   * \param nzones The number of mixed zones.
+   * \param allocator_id The allocator used for any temporary or persistent arrays.
+   */
   void populate(axom::ArrayView<axom::IndexType> AXOM_UNUSED_PARAM(matCountView),
                 axom::IndexType AXOM_UNUSED_PARAM(nzones),
                 int AXOM_UNUSED_PARAM(allocator_id))
   { }
 };
 
+/*!
+ * \brief Specialization of BuilderState for 3D ELVIRA output allocation.
+ *
+ * Stores per-zone maxima and scanned offsets that let each mixed zone write
+ * into a zone-specific slice of the shared output geometry arrays.
+ *
+ * \tparam ExecSpace The execution space where the builder sizing data is created.
+ */
 template <typename ExecSpace>
 struct BuilderState<ExecSpace, 3>
 {
@@ -302,6 +366,16 @@ struct BuilderState<ExecSpace, 3>
   axom::IndexType totalFaceValues {0};
   axom::IndexType totalSubelementConnValues {0};
 
+  /*!
+   * \brief Populate the 3D allocation state from per-zone material counts.
+   *
+   * Computes per-zone worst-case storage requirements, saves the per-zone
+   * maxima, and exclusive-scans the per-zone totals into disjoint output slices.
+   *
+   * \param matCountView The material count for each mixed zone.
+   * \param nzones The number of mixed zones.
+   * \param allocator_id The allocator used for any temporary or persistent arrays.
+   */
   void populate(axom::ArrayView<axom::IndexType> matCountView,
                 axom::IndexType nzones,
                 int allocator_id)
