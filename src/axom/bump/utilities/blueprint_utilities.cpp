@@ -42,6 +42,27 @@ std::vector<std::string> coordsetAxes(const conduit::Node& n_input)
   return axes;
 }
 
+size_t estimateNodeBytes(const conduit::Node& n_input)
+{
+  if(n_input.number_of_children() > 0)
+  {
+    size_t total_bytes = 0;
+    for(conduit::index_t i = 0; i < n_input.number_of_children(); i++)
+    {
+      total_bytes += estimateNodeBytes(n_input.child(i));
+    }
+    return total_bytes;
+  }
+
+  const auto dtype = n_input.dtype();
+  if(dtype.is_empty())
+  {
+    return 0;
+  }
+
+  return static_cast<size_t>(dtype.number_of_elements()) * static_cast<size_t>(dtype.element_bytes());
+}
+
 namespace
 {
 

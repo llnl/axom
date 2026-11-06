@@ -30,6 +30,18 @@ namespace utilities
 std::vector<std::string> coordsetAxes(const conduit::Node& n_input);
 
 /*!
+ * \brief Estimate the number of bytes stored in a Conduit tree's leaf arrays.
+ *
+ * Object and list nodes contribute the sum of their children. Leaf nodes
+ * contribute `number_of_elements() * element_bytes()`.
+ *
+ * \param n_input A Conduit node to measure.
+ *
+ * \return The total number of bytes represented by the node's leaf arrays.
+ */
+size_t estimateNodeBytes(const conduit::Node& n_input);
+
+/*!
  * \brief Validate a vertex field's indexing layout against its topology.
  *
  * \param[in] n_topology The Conduit node containing the topology.
