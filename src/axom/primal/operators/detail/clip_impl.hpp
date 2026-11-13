@@ -875,7 +875,7 @@ AXOM_HOST_DEVICE Polyhedron<T, NDIMS> clipTetrahedron(const Tetrahedron<T, NDIMS
  * \brief Add a new vertex to a polygon if the polygon is empty or the point is
  *        sufficiently different from the polygon start/end points.
  *
- * \param poly The polygon to which the point would be added.
+ * \param polygon The polygon to which the point would be added.
  * \param pt The point to add.
  * \param typed_eps The tolerance value use to compare points.
  */
@@ -902,13 +902,16 @@ AXOM_HOST_DEVICE void clipPolygonAddVertex(PolygonType& polygon, const PointType
 }
 
 /*!
- * \brief Clips a 2D subject polygon against a clipping plane in 2D, storing
- *        their geometric intersection in an output polygon.
+ * \brief Clips a subject polygon against a plane in the same dimension,
+ *        retaining the positive half-space in an output polygon.
  *
- * \param inputList The input polygon to be clipped.
- * \param plane The plane being used for clipping.
- * \param eps The tolerance used for intersection.
- * \param outputList The clipped polygon.
+ * \tparam PolygonType The polygon type, with 2D or 3D coordinates.
+ * \tparam PlaneType A plane with the same coordinate type and dimension.
+ * \param [in] inputList The input polygon to be clipped.
+ * \param [in] plane The plane being used for clipping.
+ * \param [in] eps The tolerance used for intersection.
+ * \param [out] outputList The clipped polygon.
+ * \pre The input and output polygons are distinct objects.
  */
 AXOM_SUPPRESS_HD_WARN
 template <typename PolygonType, typename PlaneType>
@@ -918,8 +921,8 @@ AXOM_HOST_DEVICE void clipPolygonPlaneSimple(const PolygonType& inputList,
                                              PolygonType& outputList)
 {
   using T = typename PolygonType::PointType::CoordType;
-  using SegmentType = Segment<T, 2>;
-  using PointType = Point<T, 2>;
+  using PointType = typename PolygonType::PointType;
+  using SegmentType = Segment<T, PointType::DIMENSION>;
 
   outputList.clear();
 

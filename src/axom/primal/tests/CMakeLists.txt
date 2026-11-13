@@ -48,6 +48,8 @@ set( primal_tests
     primal_squared_distance.cpp
     primal_surface_intersect.cpp
     primal_tetrahedron.cpp
+    primal_tet_intersection_volume.cpp
+    primal_tet_intersection_volume_perf.cpp
     primal_trimming_curves.cpp
     primal_octahedron.cpp
     primal_triangle.cpp

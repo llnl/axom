@@ -58,6 +58,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 ### Deprecated
 
 ### Changed
+- Primal: `intersection_volume()` for two tetrahedra clips individual faces instead of
+  constructing a fixed-capacity `Polyhedron` and its neighbor connectivity. The geometry-producing
+  `clip()` overload is unchanged.
 - Removed `AXOM_LAMBDA` macros and migrated call sites to `[=] AXOM_HOST_DEVICE(...)` or `[=] AXOM_HOST(...)`.
 - Mir: The `axom::mir::ElviraAlgorithm` can now accept an integer "cleanmesh" option via its `conduit::Node` options that can turn off the algorithm phase for cleaning up the 3D mesh output so it can skip merging vertices and mesh faces.
 - Mir: The `axom::mir::ElviraAlgorithm` now allocates less memory for the output mesh.
