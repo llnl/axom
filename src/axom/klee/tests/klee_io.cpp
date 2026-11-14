@@ -580,6 +580,56 @@ TEST(IOTest, readShapeSet_luaUnavailableDiagnostic)
 #endif
 
 #ifdef AXOM_USE_LUA
+TEST(IOTest, readShapeSet_scopesSlicErrorsToInputReading)
+{
+  axom::slic::ScopedAbortToThrow callerAbort;
+  auto* const logger = axom::slic::Logger::getActiveLogger();
+  const auto abortFunction = axom::slic::getAbortFunction();
+  const auto abortOnWarning = axom::slic::isAbortOnWarningsEnabled();
+  const auto logLevel = axom::slic::getLoggingMsgLevel();
+
+  for(bool abortOnError : {false, true})
+  {
+    axom::slic::setAbortOnError(abortOnError);
+    EXPECT_NO_THROW(readShapeSetFromString("dimensions = 2; shapes = {}", InputFormat::Lua));
+    const auto streamCount = logger->getNumStreamsAtMsgLevel(axom::slic::message::Error);
+
+    // Both Lua execution and return conversion failures must stop input reading,
+    // even when the caller normally allows SLIC errors to continue.
+    for(const char* callback : {"error('scoped callback failure')", "return {}"})
+    {
+      const auto fields = std::string {"rotate = function() "} + callback + " end, axis = {0, 0, 1}";
+      try
+      {
+        readShapeSetFromString(makeLuaRotationCallbackInput(fields), InputFormat::Lua);
+        FAIL() << "Expected KleeError";
+      }
+      catch(const KleeError& error)
+      {
+        ASSERT_EQ(1u, error.getErrors().size());
+        EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+        EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+        EXPECT_THAT(error.what(), HasSubstr("[Inlet] Lua function call failed"));
+      }
+      EXPECT_EQ(logger, axom::slic::Logger::getActiveLogger());
+      EXPECT_EQ(abortOnError, axom::slic::isAbortOnErrorsEnabled());
+      EXPECT_EQ(abortOnWarning, axom::slic::isAbortOnWarningsEnabled());
+      EXPECT_EQ(abortFunction, axom::slic::getAbortFunction());
+      EXPECT_EQ(logLevel, axom::slic::getLoggingMsgLevel());
+      EXPECT_EQ(streamCount, logger->getNumStreamsAtMsgLevel(axom::slic::message::Error));
+
+      if(abortOnError)
+      {
+        EXPECT_THROW(SLIC_ERROR("outside Klee input"), axom::slic::SlicAbortException);
+      }
+      else
+      {
+        EXPECT_NO_THROW(SLIC_ERROR("outside Klee input"));
+      }
+    }
+  }
+}
+
 TEST(IOTest, readShapeSet_explicitLuaOverridesFileExtension)
 {
   axom::utilities::filesystem::TempFile input {"explicitLua", "yaml"};
@@ -591,6 +641,25 @@ TEST(IOTest, readShapeSet_explicitLuaOverridesFileExtension)
   auto shapeSet = klee::readShapeSet(input.getPath(), InputFormat::Lua, options);
   EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
   EXPECT_EQ(input.getPath(), shapeSet.getPath());
+}
+
+TEST(IOTest, readShapeSet_luaFileCallbackErrorIncludesContext)
+{
+  axom::utilities::filesystem::TempFile input {"callbackError", "lua"};
+  input.write(makeLuaRotationCallbackInput(
+    "rotate = function() error('file callback failure') end, axis = {0, 0, 1}"));
+  try
+  {
+    klee::readShapeSet(input.getPath());
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+    EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+    EXPECT_THAT(error.what(), HasSubstr("file callback failure"));
+  }
 }
 
 TEST(IOTest, readShapeSet_inferredLuaAcceptsInitializationOptions)

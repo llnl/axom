@@ -52,6 +52,9 @@ struct LuaInputOptions
 /**
  * Read a ShapeSet from an input stream.
  *
+ * SLIC errors raised while reading input are converted to KleeError.
+ * The caller's logging and abort policies apply outside the read.
+ *
  * \param stream the stream from which to read the ShapeSet
  * \note This overload reads YAML for backward compatibility.
  * \return the ShapeSet read from the stream

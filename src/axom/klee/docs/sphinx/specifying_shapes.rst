@@ -269,6 +269,12 @@ Klee validates user-provided YAML and Lua input files while reading them.
 When validation fails, Klee reports the problem by throwing an exception,
 usually :code:`axom::klee::KleeError`.
 
+While :code:`readShapeSet` is active, a SLIC error-stream callback converts
+:code:`SLIC_ERROR` diagnostics into :code:`KleeError`, including Lua execution
+and return-type errors reported by Inlet. It is inactive outside input reading
+and does not change the caller's SLIC abort settings. Warnings continue to follow
+the caller's logging policy.
+
 Using exceptions lets Klee return detailed feedback at the point where the invalid input is detected, 
 including the input path reported by Inlet.
 

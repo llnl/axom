@@ -15,6 +15,7 @@
 #include "axom/core/utilities/FileUtilities.hpp"
 #include "axom/core/utilities/StringUtilities.hpp"
 #include "axom/inlet.hpp"
+#include "axom/slic.hpp"
 #ifdef AXOM_USE_LUA
   #include "axom/inlet/LuaReader.hpp"
   #include "axom/sol.hpp"
@@ -36,6 +37,62 @@ namespace klee
 {
 namespace
 {
+
+// The logger owns the stream; its callback is active only on the thread reading input.
+thread_local const Path* activeInputPath = nullptr;
+
+class InputErrorStream : public slic::LogStream
+{
+public:
+  void append(slic::message::Level,
+              const std::string& message,
+              const std::string&,
+              const std::string&,
+              int,
+              bool,
+              bool) override
+  {
+    if(activeInputPath != nullptr)
+    {
+      throw KleeError({*activeInputPath, message});
+    }
+  }
+};
+
+/// Convert SLIC errors to KleeError during a read, without changing abort policies.
+class ScopedInputErrors
+{
+public:
+  explicit ScopedInputErrors(Path path) : m_path(std::move(path)), m_previousPath(activeInputPath)
+  {
+    slic::ensureInitialized();
+    auto* logger = slic::Logger::getActiveLogger();
+    bool hasInputErrorStream = false;
+    for(int i = 0; i < logger->getNumStreamsAtMsgLevel(slic::message::Error); ++i)
+    {
+      if(dynamic_cast<InputErrorStream*>(logger->getStream(slic::message::Error, i)))
+      {
+        hasInputErrorStream = true;
+        break;
+      }
+    }
+    if(!hasInputErrorStream)
+    {
+      logger->addStreamToMsgLevel(new InputErrorStream, slic::message::Error);
+    }
+    activeInputPath = &m_path;
+  }
+
+  ~ScopedInputErrors() { activeInputPath = m_previousPath; }
+
+  ScopedInputErrors(const ScopedInputErrors&) = delete;
+  ScopedInputErrors& operator=(const ScopedInputErrors&) = delete;
+
+private:
+  Path m_path;
+  const Path* m_previousPath;
+};
+
 bool isLuaKeyword(const std::string& name);
 bool isLuaIdentifier(const std::string& name);
 
@@ -677,6 +734,7 @@ ShapeSet readShapeSet(std::istream& stream, InputFormat format)
 
 ShapeSet readShapeSet(std::istream& stream, InputFormat format, const LuaInputOptions& options)
 {
+  ScopedInputErrors inputErrors {Path {"<stream>"}};
   std::string contents {std::istreambuf_iterator<char>(stream), {}};
 
   std::unordered_set<std::string> allowedGlobals;
@@ -705,6 +763,7 @@ ShapeSet readShapeSet(const std::string& filePath, const LuaInputOptions& option
 
 ShapeSet readShapeSet(const std::string& filePath, InputFormat format, const LuaInputOptions& options)
 {
+  ScopedInputErrors inputErrors {Path {filePath}};
   std::unordered_set<std::string> allowedGlobals;
   auto reader = createReader(format, options, allowedGlobals);
   parseOrThrow([&]() { return reader->parseFile(filePath); },

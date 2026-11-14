@@ -49,13 +49,7 @@ std::string childName(const inlet::Container& container, const std::string& name
 /// Return whether the input supplied a callback for this field.
 bool hasCallback(const inlet::Container& container, char const* fieldName)
 {
-  return container.containsFunctionValueAlternative(fieldName);
-}
-
-/// Return whether the field has a concrete value or a callback.
-bool containsFieldOrCallback(const inlet::Container& container, char const* fieldName)
-{
-  return container.contains(fieldName) || hasCallback(container, fieldName);
+  return container.contains(fieldName) && container[fieldName].type() == inlet::InletType::Function;
 }
 
 /// Return the field's full input path.
@@ -91,56 +85,21 @@ std::string fieldMessage(const inlet::Container& container,
   return axom::fmt::format("Error evaluating callback for '{}' in {}: {}", fieldName, owner, message);
 }
 
-/// Invoke a callback, wrapping InletError with the field path and owner in a KleeError.
+/// Read either form, adding the field path and owner to callback failures.
 template <typename Result>
-Result invokeCallback(const inlet::Container& container,
-                      char const* fieldName,
-                      const std::string& ownerLabel)
+Result evaluateField(const inlet::Container& container,
+                     char const* fieldName,
+                     const std::string& ownerLabel)
 {
   try
   {
-    return container.getFunctionValueAlternative(fieldName).call<Result>();
+    return container[fieldName].evaluate<Result>();
   }
-  catch(const inlet::InletError& ex)
+  catch(const KleeError& ex)
   {
     throw KleeError(
       {fieldPath(container, fieldName), fieldMessage(container, fieldName, ownerLabel, ex.what())});
   }
-}
-
-/// Read a scalar value or call its function alternative.
-double getScalar(const inlet::Container& container, char const* fieldName, const std::string& ownerLabel)
-{
-  if(hasCallback(container, fieldName))
-  {
-    return invokeCallback<inlet::FunctionType::Double>(container, fieldName, ownerLabel);
-  }
-  return container[fieldName].get<double>();
-}
-
-/// Read a string value or call its function alternative.
-std::string getString(const inlet::Container& container,
-                      char const* fieldName,
-                      const std::string& ownerLabel)
-{
-  if(hasCallback(container, fieldName))
-  {
-    return invokeCallback<inlet::FunctionType::String>(container, fieldName, ownerLabel);
-  }
-  return container[fieldName].get<std::string>();
-}
-
-/// Read vector components from a concrete value or callback, without checking the dimension.
-std::vector<double> readDoubleVector(const inlet::Container& container,
-                                     char const* fieldName,
-                                     const std::string& ownerLabel)
-{
-  if(hasCallback(container, fieldName))
-  {
-    const auto value = invokeCallback<inlet::FunctionType::Vector>(container, fieldName, ownerLabel);
-    return {value.vec.data(), value.vec.data() + value.dim};
-  }
-  return container[fieldName].get<std::vector<double>>();
 }
 
 /// Throw KleeError if the vector does not have \a expectedDims components.
@@ -171,7 +130,7 @@ T toArrayLike(const inlet::Container& parent,
               Dimensions expectedDims,
               const std::string& ownerLabel)
 {
-  auto values = readDoubleVector(parent, fieldName, ownerLabel);
+  auto values = evaluateField<std::vector<double>>(parent, fieldName, ownerLabel);
   checkVectorSize(values, parent, fieldName, expectedDims, ownerLabel);
   return T {values.data(), static_cast<int>(expectedDims)};
 }
@@ -184,7 +143,7 @@ T toArrayLike(const inlet::Container& parent,
               const T& defaultValue,
               const std::string& ownerLabel)
 {
-  if(containsFieldOrCallback(parent, fieldName))
+  if(parent.contains(fieldName))
   {
     return toArrayLike<T>(parent, fieldName, expectedDims, ownerLabel);
   }
@@ -253,11 +212,6 @@ std::unordered_set<std::string> getChildNames(const inlet::Container& container)
     }
   }
 
-  for(const auto& name : container.getFunctionValueAlternativeNames())
-  {
-    allChildren.insert(name);
-  }
-
   return allChildren;
 }
 
@@ -299,7 +253,7 @@ void verifyObjectFields(const inlet::Container& containerToTest,
 
   for(auto& requiredField : requiredFields)
   {
-    if(!containsFieldOrCallback(containerToTest, requiredField.c_str()))
+    if(!containerToTest.contains(requiredField))
     {
       throw KleeError(
         {containerToTest.name(),
@@ -360,7 +314,7 @@ OpPtr parseRotate(const inlet::Container& opContainer,
   case Dimensions::Two:
   {
     verifyObjectFields(opContainer, "rotate", FieldSet {}, {"center"});
-    auto angle = getScalar(opContainer, "rotate", ownerLabel);
+    auto angle = evaluateField<double>(opContainer, "rotate", ownerLabel);
     auto center = getPoint(opContainer, "center", Dimensions::Two, Point3D {0, 0, 0}, ownerLabel);
     Vector3D axis {0, 0, 1};
     return std::make_shared<Rotation>(angle, center, axis, startProperties);
@@ -369,7 +323,7 @@ OpPtr parseRotate(const inlet::Container& opContainer,
   case Dimensions::Three:
   {
     verifyObjectFields(opContainer, "rotate", {"axis"}, {"center"});
-    auto angle = getScalar(opContainer, "rotate", ownerLabel);
+    auto angle = evaluateField<double>(opContainer, "rotate", ownerLabel);
     auto center = getPoint(opContainer, "center", Dimensions::Three, Point3D {0, 0, 0}, ownerLabel);
     auto axis = getVector(opContainer, "axis", Dimensions::Three, ownerLabel);
     if(axis.is_zero())
@@ -442,7 +396,7 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
                                             const primal::Vector3D& defaultNormal,
                                             const std::string& ownerLabel)
 {
-  double axisIntercept = getScalar(sliceContainer, planeName, ownerLabel);
+  double axisIntercept = evaluateField<double>(sliceContainer, planeName, ownerLabel);
 
   primal::Point3D defaultOrigin;
   int nonZeroIndex = -1;
@@ -455,7 +409,7 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
     }
   }
 
-  if(!containsFieldOrCallback(sliceContainer, "origin"))
+  if(!sliceContainer.contains("origin"))
   {
     return defaultOrigin;
   }
@@ -483,7 +437,7 @@ primal::Vector3D getPerpendicularSliceNormal(const inlet::Container& sliceContai
                                              const primal::Vector3D& defaultNormal,
                                              const std::string& ownerLabel)
 {
-  if(!containsFieldOrCallback(sliceContainer, "normal"))
+  if(!sliceContainer.contains("normal"))
   {
     return defaultNormal;
   }
@@ -547,15 +501,15 @@ OpPtr parseSlice(const inlet::Container& opContainer,
   }
   verifyObjectFields(opContainer, "slice", FieldSet {}, FieldSet {});
   auto& sliceContainer = *opContainer.getChildContainers().at(opContainer.name() + "/slice").get();
-  if(containsFieldOrCallback(sliceContainer, "x"))
+  if(sliceContainer.contains("x"))
   {
     return readPerpendicularSlice(sliceContainer, "x", {1, 0, 0}, {0, 0, 1}, startProperties, ownerLabel);
   }
-  else if(containsFieldOrCallback(sliceContainer, "y"))
+  else if(sliceContainer.contains("y"))
   {
     return readPerpendicularSlice(sliceContainer, "y", {0, 1, 0}, {1, 0, 0}, startProperties, ownerLabel);
   }
-  else if(containsFieldOrCallback(sliceContainer, "z"))
+  else if(sliceContainer.contains("z"))
   {
     return readPerpendicularSlice(sliceContainer, "z", {0, 0, 1}, {0, 1, 0}, startProperties, ownerLabel);
   }
@@ -582,7 +536,7 @@ OpPtr parseScale(const inlet::Container& opContainer,
                  const std::string& ownerLabel)
 {
   verifyObjectFields(opContainer, "scale", FieldSet {}, FieldSet {"center"});
-  auto factors = readDoubleVector(opContainer, "scale", ownerLabel);
+  auto factors = evaluateField<std::vector<double>>(opContainer, "scale", ownerLabel);
 
   const bool isUniform = factors.size() == 1;
   if(!isUniform)
@@ -595,7 +549,7 @@ OpPtr parseScale(const inlet::Container& opContainer,
   }
 
   Point3D center {0., 0., 0.};
-  if(containsFieldOrCallback(opContainer, "center"))
+  if(opContainer.contains("center"))
   {
     center =
       getPoint(opContainer, "center", startProperties.dimensions, Point3D {0, 0, 0}, ownerLabel);
@@ -623,7 +577,7 @@ OpPtr parseConvertUnits(const inlet::Container& opContainer,
                         const std::string& ownerLabel)
 {
   verifyObjectFields(opContainer, "convert_units_to", FieldSet {}, FieldSet {});
-  const auto unitName = getString(opContainer, "convert_units_to", ownerLabel);
+  const auto unitName = evaluateField<std::string>(opContainer, "convert_units_to", ownerLabel);
   const auto path = fieldPath(opContainer, "convert_units_to");
   LengthUnit endUnits;
   try
@@ -657,7 +611,7 @@ OpPtr parseRef(const inlet::Container& opContainer,
                const std::string& ownerLabel)
 {
   verifyObjectFields(opContainer, "ref", FieldSet {}, FieldSet {});
-  const auto operatorName = getString(opContainer, "ref", ownerLabel);
+  const auto operatorName = evaluateField<std::string>(opContainer, "ref", ownerLabel);
   auto opIter = namedOperators.find(operatorName);
   if(opIter == namedOperators.end())
   {
@@ -721,7 +675,7 @@ OpPtr convertOperator(SingleOperatorData const& data,
 
   for(auto& entry : parsers)
   {
-    if(containsFieldOrCallback(*data.m_container, entry.first.c_str()))
+    if(data.m_container->contains(entry.first))
     {
       return entry.second(*data.m_container, startProperties, ownerLabel);
     }
@@ -761,49 +715,30 @@ inlet::Container& GeometryOperatorData::defineSchema(inlet::Container& parent,
 {
   auto& opContainer = parent.addStructArray(fieldName, description).strict();
 
-  // A callback alternative must be declared before the concrete field it may
-  // stand in for, so each pair is declared together.
-  const auto addCallback = [enableLuaCallbacks](inlet::Container& container,
-                                                const char* name,
-                                                inlet::FunctionTag returnType) {
+  // Both scalar fields and arrays declare callbacks through the value's schema.
+  const auto allowCallback = [enableLuaCallbacks](auto& entry) {
     if(enableLuaCallbacks)
     {
-      container.addFunctionAsValueAlternative(name, returnType, {});
+      entry.orFunction();
     }
   };
 
-  addCallback(opContainer, "translate", inlet::FunctionTag::Vector);
-  opContainer.addDoubleArray("translate");
-
-  addCallback(opContainer, "rotate", inlet::FunctionTag::Double);
-  opContainer.addDouble("rotate");
-  addCallback(opContainer, "center", inlet::FunctionTag::Vector);
-  opContainer.addDoubleArray("center");
-  addCallback(opContainer, "axis", inlet::FunctionTag::Vector);
-  opContainer.addDoubleArray("axis");
-
-  addCallback(opContainer, "scale", inlet::FunctionTag::Vector);
-  opContainer.addDoubleArray("scale");
-
-  addCallback(opContainer, "convert_units_to", inlet::FunctionTag::String);
-  opContainer.addString("convert_units_to");
+  allowCallback(opContainer.addDoubleArray("translate"));
+  allowCallback(opContainer.addDouble("rotate"));
+  allowCallback(opContainer.addDoubleArray("center"));
+  allowCallback(opContainer.addDoubleArray("axis"));
+  allowCallback(opContainer.addDoubleArray("scale"));
+  allowCallback(opContainer.addString("convert_units_to"));
 
   auto& slice = opContainer.addStruct("slice");
-  addCallback(slice, "x", inlet::FunctionTag::Double);
-  slice.addDouble("x");
-  addCallback(slice, "y", inlet::FunctionTag::Double);
-  slice.addDouble("y");
-  addCallback(slice, "z", inlet::FunctionTag::Double);
-  slice.addDouble("z");
-  addCallback(slice, "origin", inlet::FunctionTag::Vector);
-  slice.addDoubleArray("origin");
-  addCallback(slice, "normal", inlet::FunctionTag::Vector);
-  slice.addDoubleArray("normal");
-  addCallback(slice, "up", inlet::FunctionTag::Vector);
-  slice.addDoubleArray("up");
+  allowCallback(slice.addDouble("x"));
+  allowCallback(slice.addDouble("y"));
+  allowCallback(slice.addDouble("z"));
+  allowCallback(slice.addDoubleArray("origin"));
+  allowCallback(slice.addDoubleArray("normal"));
+  allowCallback(slice.addDoubleArray("up"));
 
-  addCallback(opContainer, "ref", inlet::FunctionTag::String);
-  opContainer.addString("ref");
+  allowCallback(opContainer.addString("ref"));
   return opContainer;
 }
 
