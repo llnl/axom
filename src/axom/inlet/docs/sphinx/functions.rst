@@ -1,10 +1,10 @@
 ##################
-Function callbacks
+Function Callbacks
 ##################
 
 Inlet can read functions from input formats such as Lua into a C++ ``std::function``.
 
-Defining and storing
+Defining And Storing
 --------------------
 
 Call ``addFunction`` on an Inlet or Container object to declare an input function.
@@ -38,14 +38,13 @@ Use ``inlet::FunctionTag`` to specify the return and argument types:
 Pass one tag for the return type and a vector of tags for up to two arguments.
 Leave the argument list empty for a function with no arguments.
 
-.. note::  ``InletVector`` supports both 2D and 3D vectors. Its ``dim`` member records
-   the vector's dimension.
-
+.. note::  ``InletVector`` stores up to three components, and its ``dim`` member records
+   the vector's dimension. In Lua, ``Vector.new`` creates 2D or 3D vectors.
 
 A Lua callback with a ``Vector`` return type may return ``Vector.new(...)`` or a Lua
 table with one to three numeric components. Table keys must be contiguous integers
 starting at one. When converting a callback's return value to a vector,
-Inlet throws ``InletError`` if the table has gaps, named entries, or non-numeric components.
+Inlet reports a SLIC error if the table has gaps, named entries, or non-numeric components.
 
 In Lua, the following operations on the ``Vector`` type are supported (for ``Vector`` s ``u``, ``v``, and ``w``):
 
@@ -62,54 +61,61 @@ In Lua, the following operations on the ``Vector`` type are supported (for ``Vec
 #. Dimension retrieval: ``d = u.dim``
 #. Component retrieval: ``d = u.x``, ``d = u.y``, ``d = u.z``
 
-Functions as value alternatives
--------------------------------
+Values or Functions
+-------------------
 
-Some schemas accept either a concrete value or a function that computes it.
-Declare the function alternative before the concrete entry, using the same input name:
+Some entries accept a value or a function at the same input path.
+Call ``orFunction`` on the entry to allow both forms:
 
 .. literalinclude:: ../../examples/functions.cpp
-   :start-after: _inlet_function_value_alternative_schema_start
-   :end-before: _inlet_function_value_alternative_schema_end
+   :start-after: _inlet_or_function_schema_start
+   :end-before: _inlet_or_function_schema_end
    :language: C++
    :dedent: 2
 
-Inlet reads entries as you declare them, so declaring the alternative afterwards is an error.
-Paths are relative to each ``Container``, with slashes separating nested names.
-The declarations may use different parent or child Containers if they resolve to the
-same input path. The example accepts either Lua input:
+For ``addDouble``, the function returns ``Double``, for ``addString``, it returns ``String``,
+and for ``addDoubleArray``, it returns ``Vector``.
+Declare function arguments with ``FunctionTag`` values, as for ``addFunction``.
+Other entry types do not support ``orFunction``.
+
+The example accepts either of the following Lua inputs:
 
 .. code-block:: Lua
 
+  -- a value
   scale = 2.0
 
-  -- or
-  scale = function() return 3.0 end
+  -- or a function
+  scale = function(t) return 2.0 * t end
 
-After verification, check for a function before retrieving the value:
+Use ``evaluate`` for either form. When a function was supplied in the input,
+it evaluates it with the given arguments, and when a value was supplied, it ignores the arguments:
 
 .. literalinclude:: ../../examples/functions.cpp
-   :start-after: _inlet_function_value_alternative_access_start
-   :end-before: _inlet_function_value_alternative_access_end
+   :start-after: _inlet_or_function_access_start
+   :end-before: _inlet_or_function_access_end
    :language: C++
    :dedent: 2
 
-For the shared input name, ``contains`` reports a concrete value, including a default.
-``containsFunctionValueAlternative`` reports a supplied function. Check the function first
-because a concrete default can exist alongside it. Either supplied form counts as
-user-provided input, and strict Containers recognize both. Other input types fail verification.
+``evaluate`` passes numeric arguments as ``double`` and character strings as ``std::string``.
+For an array of doubles, use ``evaluate<std::vector<double>>``.
+Its function may return one to three components.
 
-``addFunctionAsValueAlternative`` returns a ``Verifiable<Function>``.
-Calling ``required()`` on it requires a function. Calling ``required()`` on the concrete
-entry requires a concrete value. Neither form satisfies the other's requirement.
-To accept either form but require one, leave both entries optional and register a
-root Container verifier that checks for either form.
+To tell which form the input supplied, check ``type()``, which reports ``InletType::Function``
+for a function. Reading a supplied function with ``get`` is an error.
 
-Your application must call the function and validate its result. Inlet does not call it
-automatically or apply the concrete entry's constraints, such as a range, to its result.
+.. literalinclude:: ../../examples/functions.cpp
+   :start-after: _inlet_or_function_type_start
+   :end-before: _inlet_or_function_type_end
+   :language: C++
+   :dedent: 2
 
-Generated Sphinx and JSON Schema documentation show only the concrete entry,
-so document the function form in your application's Lua interface.
+Both forms make the entry present and user-provided. They also satisfy ``required`` and
+``strict`` Containers. A Field's default applies only when the input supplies neither form.
+Field constraints such as ``range`` apply only to a value because Inlet does not call
+the function during ``verify()``. Readers that cannot supply functions,
+such as the YAML and JSON readers, read only the value.
+In a collection of structs, each element may use either form.
 
 Accessing
 ---------
@@ -155,13 +161,8 @@ Inlet reports errors according to when they occur:
    * - Missing required input, wrong types, or failed verifiers
      - ``verify()`` and ``VerificationError``
    * - Lua execution errors or callback results that cannot convert to the declared type
-     - ``axom::inlet::InletError``, derived from ``std::runtime_error``
+     - SLIC errors, which include Lua's error message for execution errors
 
 Inlet does not evaluate callbacks during ``verify()`` unless a custom verifier calls them.
 Successful verification does not guarantee that a later callback invocation will succeed.
-If a callback throws ``InletError`` inside a custom verifier, the exception propagates
-out of ``verify()`` unless the verifier catches it.
-
-Applications can catch ``InletError`` to report where the callback failed. For example,
-Klee wraps it in a ``KleeError`` that identifies the owning shape or named operator,
-the operator location, and the callback field.
+A callback that fails inside a custom verifier reports its SLIC error during ``verify()``.

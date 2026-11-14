@@ -13,9 +13,9 @@
  */
 
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <memory>
-#include <stdexcept>
 #include <unordered_set>
 
 #include "axom/inlet/LuaReader.hpp"
@@ -392,19 +392,18 @@ namespace detail
  * \tparam Args The argument types of the function
  *
  * \return A checkable version of the function's result
- * \throws InletError if the Lua function reports an execution error
+ * \note Logs a SLIC error if the Lua function reports an execution error
  *****************************************************************************
  */
 template <typename... Args>
 axom::sol::protected_function_result callWith(const axom::sol::protected_function& func,
                                               Args&&... args)
 {
-  // Throw if invalid so callers can report callback failures after schema verification.
   auto tentative_result = func(std::forward<Args>(args)...);
   if(!tentative_result.valid())
   {
     axom::sol::error err = tentative_result;
-    throw InletError(fmt::format("[Inlet] Lua function call failed: {0}", err.what()));
+    SLIC_ERROR(fmt::format("[Inlet] Lua function call failed: {0}", err.what()));
   }
   return tentative_result;
 }
@@ -418,23 +417,34 @@ axom::sol::protected_function_result callWith(const axom::sol::protected_functio
  * \tparam Ret The return type of the function
  *
  * \return The function's result
- * \throws InletError if the result cannot be converted to \a Ret
  *****************************************************************************
  */
 template <typename Ret>
 Ret extractResult(axom::sol::protected_function_result&& res)
 {
   axom::sol::optional<Ret> option = res;
-  if(!option)
-  {
-    throw InletError("[Inlet] Lua function call failed, return types possibly incorrect");
-  }
+  SLIC_ERROR_IF(!option, "[Inlet] Lua function call failed, return types possibly incorrect");
   return option.value();
 }
 
 template <>
 FunctionType::Void extractResult<FunctionType::Void>(axom::sol::protected_function_result&&)
 { }
+
+/*!
+ *****************************************************************************
+ * \brief Reports an invalid vector returned by a Lua function
+ *
+ * \param [in] message The error message
+ *
+ * \return A default vector, used only when SLIC is configured not to abort
+ *****************************************************************************
+ */
+FunctionType::Vector invalidVectorResult(const char* message)
+{
+  SLIC_ERROR(message);
+  return FunctionType::Vector {};
+}
 
 template <>
 FunctionType::Vector extractResult<FunctionType::Vector>(axom::sol::protected_function_result&& res)
@@ -458,19 +468,21 @@ FunctionType::Vector extractResult<FunctionType::Vector>(axom::sol::protected_fu
     {
       if(entry.first.get_type() != axom::sol::type::number)
       {
-        throw InletError("[Inlet] Lua vector function return must only contain numeric indices");
+        return invalidVectorResult(
+          "[Inlet] Lua vector function return must only contain numeric indices");
       }
 
+      // Check the range before converting, so out-of-range keys never reach int
       const double numeric_index = entry.first.as<double>();
-      const int index = entry.first.as<int>();
-      if(static_cast<double>(index) != numeric_index || index < 1 || index > 3)
+      if(!(numeric_index >= 1. && numeric_index <= 3.) || numeric_index != std::floor(numeric_index))
       {
-        throw InletError(
+        return invalidVectorResult(
           "[Inlet] Lua vector function return indices must be integers between 1 and 3");
       }
+      const int index = static_cast<int>(numeric_index);
       if(entry.second.get_type() != axom::sol::type::number)
       {
-        throw InletError("[Inlet] Lua vector function return components must be numeric");
+        return invalidVectorResult("[Inlet] Lua vector function return components must be numeric");
       }
 
       values[index - 1] = entry.second.as<double>();
@@ -478,18 +490,17 @@ FunctionType::Vector extractResult<FunctionType::Vector>(axom::sol::protected_fu
       ++count;
     }
 
-    if(count < 1 || count > 3)
+    // Indices are unique and in [1, 3], so count cannot exceed 3
+    if(count == 0)
     {
-      throw InletError(
-        fmt::format("[Inlet] Lua vector function returned a table with {0} entries; "
-                    "expected 1 to 3 numeric entries",
-                    count));
+      return invalidVectorResult(
+        "[Inlet] Lua vector function returned an empty table; expected 1 to 3 numeric entries");
     }
     for(int i = 0; i < count; ++i)
     {
       if(!seen[i])
       {
-        throw InletError(
+        return invalidVectorResult(
           "[Inlet] Lua vector function return indices must be contiguous starting at 1");
       }
     }
@@ -497,8 +508,23 @@ FunctionType::Vector extractResult<FunctionType::Vector>(axom::sol::protected_fu
     return FunctionType::Vector {values.data(), count};
   }
 
-  throw InletError("[Inlet] Lua function call failed, return types possibly incorrect");
+  return invalidVectorResult("[Inlet] Lua function call failed, return types possibly incorrect");
 }
+
+/*!
+ *****************************************************************************
+ * \brief A Lua function together with shared ownership of its Lua state
+ *
+ * \note Members are destroyed in reverse declaration order, so \a func
+ * releases its registry reference while \a lua_state is still alive.
+ * The order of a lambda's captures, by contrast, is unspecified.
+ *****************************************************************************
+ */
+struct LuaCallable
+{
+  std::shared_ptr<axom::sol::state> lua_state;
+  axom::sol::protected_function func;
+};
 
 /*!
  *****************************************************************************
@@ -522,10 +548,11 @@ std::function<Ret(typename detail::inlet_function_arg_type<Args>::type...)> buil
   std::shared_ptr<axom::sol::state> lua_state)
 {
   // Keep the Lua state alive for the lifetime of callbacks returned to callers.
-  return [lua_state(std::move(lua_state)),
-          func(std::move(func))](typename detail::inlet_function_arg_type<Args>::type... args) {
-    SLIC_ASSERT(lua_state);
-    return extractResult<Ret>(callWith(func, args...));
+  // A single capture makes the destruction order explicit: LuaCallable releases
+  // the function's reference before the state it refers to can be closed.
+  return [callable = LuaCallable {std::move(lua_state), std::move(func)}](
+           typename detail::inlet_function_arg_type<Args>::type... args) {
+    return extractResult<Ret>(callWith(callable.func, args...));
   };
 }
 
@@ -607,6 +634,28 @@ ReaderResult checkedGet(const axom::sol::object& object, Value& val)
   if(object.template is<Value>())
   {
     val = object.template as<Value>();
+    return ReaderResult::Success;
+  }
+  return ReaderResult::WrongType;
+}
+
+/*!
+ *****************************************************************************
+ * \brief Reads a Lua number as an int, truncating toward zero
+ *
+ * Sol's \a as<int>() rounds a non-integral number to the nearest integer.
+ * Truncation matches the C++ conversion used by ConduitReader::getValue,
+ * so the same input yields the same int from each reader.
+ *
+ * \note Numeric strings are not converted and report ReaderResult::WrongType
+ *****************************************************************************
+ */
+template <>
+ReaderResult checkedGet<int>(const axom::sol::object& object, int& val)
+{
+  if(object.get_type() == axom::sol::type::number)
+  {
+    val = static_cast<int>(object.as<double>());
     return ReaderResult::Success;
   }
   return ReaderResult::WrongType;

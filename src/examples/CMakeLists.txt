@@ -160,7 +160,8 @@ if(AXOM_ENABLE_TUTORIALS AND AXOM_ENABLE_KLEE AND AXOM_ENABLE_QUEST)
             examples/axom/shaping_tutorial
     )
 
-    foreach(_lesson lesson_00 lesson_01 lesson_02 lesson_03 lesson_04)
+    set(_lessons lesson_00 lesson_01 lesson_02 lesson_03 lesson_04)
+    foreach(_lesson ${_lessons})
         install(DIRECTORY shaping_tutorial/${_lesson}
                 DESTINATION examples/axom/shaping_tutorial)
     endforeach()
@@ -177,7 +178,7 @@ if(AXOM_ENABLE_TUTORIALS AND AXOM_ENABLE_KLEE AND AXOM_ENABLE_QUEST)
                   lesson_02:validated_inlet_metadata.cpp
                   lesson_02:improved_inlet_metadata.cpp
                   lesson_03:klee_operators_and_validation.cpp)
-    if(LUA_FOUND AND MFEM_FOUND)
+    if(MFEM_FOUND)
         blt_list_append(TO _examples ELEMENTS lesson_04:quest_sampling_shaper.cpp)
     endif()
 
@@ -198,6 +199,17 @@ if(AXOM_ENABLE_TUTORIALS AND AXOM_ENABLE_KLEE AND AXOM_ENABLE_QUEST)
                      COMMAND shaping_tutorial_lesson_03_klee_operators_and_validation
                              ${CMAKE_CURRENT_SOURCE_DIR}/shaping_tutorial/lesson_03/ice_cream.yaml)
 
+        if(MFEM_FOUND)
+            set(_lesson_04_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaping_tutorial/lesson_04")
+            set(_testname shaping_tutorial_lesson_04_quest_sampling_shaper_yaml)
+            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
+            blt_add_test(NAME    ${_testname}
+                         COMMAND shaping_tutorial_lesson_04_quest_sampling_shaper
+                                 -m ${_lesson_04_dir}/circle_input.yaml
+                                 -k ${_lesson_04_dir}/circles.yaml
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_testname})
+        endif()
+
         if(LUA_FOUND)
             blt_add_test(NAME    shaping_tutorial_lesson_03_klee_operators_and_validation_lua
                          COMMAND shaping_tutorial_lesson_03_klee_operators_and_validation
@@ -212,22 +224,13 @@ if(AXOM_ENABLE_TUTORIALS AND AXOM_ENABLE_KLEE AND AXOM_ENABLE_QUEST)
             if(MFEM_FOUND)
                 set(_lesson_04_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaping_tutorial/lesson_04")
 
-                set(_lesson_04_yaml_test shaping_tutorial_lesson_04_quest_sampling_shaper_yaml)
                 set(_lesson_04_lua_callbacks_test shaping_tutorial_lesson_04_quest_sampling_shaper_lua_callbacks)
                 set(_lesson_04_lua_initialization_test shaping_tutorial_lesson_04_quest_sampling_shaper_lua_initialization)
                 foreach(_testname
-                        ${_lesson_04_yaml_test}
                         ${_lesson_04_lua_callbacks_test}
                         ${_lesson_04_lua_initialization_test})
                     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
                 endforeach()
-
-                blt_add_test(NAME    ${_lesson_04_yaml_test}
-                             COMMAND shaping_tutorial_lesson_04_quest_sampling_shaper
-                                     -m ${_lesson_04_dir}/circle_input.lua
-                                     -k ${_lesson_04_dir}/circles.yaml
-                             WORKING_DIRECTORY
-                                     ${CMAKE_CURRENT_BINARY_DIR}/${_lesson_04_yaml_test})
 
                 blt_add_test(NAME    ${_lesson_04_lua_callbacks_test}
                              COMMAND shaping_tutorial_lesson_04_quest_sampling_shaper

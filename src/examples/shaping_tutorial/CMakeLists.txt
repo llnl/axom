@@ -115,25 +115,34 @@ if(ENABLE_TESTS)
                            ../lesson_03/ice_cream_initialization.lua)
     endif()
 
+    if(AXOM_USE_MFEM)
+      file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_yaml_test)
+      blt_add_test(NAME    lesson_04_quest_sampling_shaper_yaml
+                   COMMAND lesson_04_quest_sampling_shaper
+                           -m ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circle_input.yaml
+                           -k ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circles.yaml -v
+                   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_yaml_test)
+
+      if(AXOM_USE_LUA)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_lua_test)
+        blt_add_test(NAME    lesson_04_quest_sampling_shaper_lua
+                     COMMAND lesson_04_quest_sampling_shaper
+                             -m ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circle_input.lua
+                             -k ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circles.yaml -v
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_lua_test)
+      endif()
+    endif()
+
     if(AXOM_USE_LUA AND AXOM_USE_MFEM)
       set(_lesson_04_dir "${CMAKE_CURRENT_SOURCE_DIR}/lesson_04")
-      set(_lesson_04_yaml_test lesson_04_quest_sampling_shaper)
       set(_lesson_04_lua_callbacks_test lesson_04_quest_sampling_shaper_lua_callbacks)
       set(_lesson_04_lua_initialization_test lesson_04_quest_sampling_shaper_lua_initialization)
 
       foreach(_testname
-              ${_lesson_04_yaml_test}
               ${_lesson_04_lua_callbacks_test}
               ${_lesson_04_lua_initialization_test})
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
       endforeach()
-
-      blt_add_test(NAME    ${_lesson_04_yaml_test}
-                   COMMAND lesson_04_quest_sampling_shaper
-                           -m ${_lesson_04_dir}/circle_input.lua
-                           -k ${_lesson_04_dir}/circles.yaml -v
-                   WORKING_DIRECTORY
-                           ${CMAKE_CURRENT_BINARY_DIR}/${_lesson_04_yaml_test})
 
       blt_add_test(NAME    ${_lesson_04_lua_callbacks_test}
                    COMMAND lesson_04_quest_sampling_shaper

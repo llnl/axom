@@ -42,7 +42,7 @@ Below is a table that lists supported features:
      - 
 
 ***********************
-Extra Lua functionality
+Extra Lua Functionality
 ***********************
 
 Derive from ``LuaReader`` to access its Lua state through the protected

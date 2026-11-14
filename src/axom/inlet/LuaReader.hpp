@@ -192,6 +192,9 @@ private:
    *****************************************************************************
    * \brief Resolve an input path to its Lua object.
    *
+   * Each numeric path component is looked up as an integer key first,
+   * then as a string key if no integer key exists.
+   *
    * \param [in] id The path to resolve
    *
    * \return The object at \a id, or an invalid object if the path was not found
