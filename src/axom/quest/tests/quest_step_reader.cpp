@@ -1667,6 +1667,58 @@ TEST(quest_step_reader, stored_periodic_cone_fixtures)
   }
 }
 
+TEST(quest_step_reader, stored_full_period_trim_fixtures)
+{
+  // Each fixture contains two faces, taken from ABC models 8173 and 7873.
+  // STEP import places each full-period trim's start about 1e-10 from the seam.
+  // Open Cascade's conversion throws on the first face of each file and crashes on the second.
+  struct TestCase
+  {
+    const char* filename;
+    bool periodic_u;
+    bool edges_on_surface;
+  };
+  // Each cylindrical face has a rim edge 8.8e-4 mm from the cylinder, beyond its
+  // tolerance of 8.7e-4 mm. Skip the edge-distance check for these faces.
+  for(const auto& test_case : {TestCase {"full_period_spline_trim.step", false, true},
+                               TestCase {"full_period_cylinder_trim.step", true, false}})
+  {
+    SCOPED_TRACE(test_case.filename);
+    const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename);
+    ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
+    // The models are in metres. Keep that unit for the reference, as STEPReader does.
+    STEPControl_Reader reference;
+    ASSERT_EQ(reference.ReadFile(path.c_str()), IFSelect_RetDone) << path;
+    reference.SetSystemLengthUnit(1000.);
+    ASSERT_GT(reference.TransferRoots(), 0) << path;
+    TopExp_Explorer face_exp(reference.OneShape(), TopAbs_FACE);
+
+    quest::STEPReader reader;
+    reader.setFileName(path);
+    const auto messages = readWithDiagnostics(reader, true);
+    expectNoUVDiagnostics(messages);
+    EXPECT_EQ(reader.getFileUnits(), "m");
+    ASSERT_EQ(reader.numPatches(), 2);
+    for(int i = 0; i < 2; ++i, face_exp.Next())
+    {
+      SCOPED_TRACE(i);
+      ASSERT_TRUE(face_exp.More());
+      const auto source_face = TopoDS::Face(face_exp.Current());
+      const auto wrapper =
+        Handle(Geom_RectangularTrimmedSurface)::DownCast(BRep_Tool::Surface(source_face));
+      ASSERT_FALSE(wrapper.IsNull());
+      EXPECT_EQ(reader.patchWasOriginallyPeriodic_u(i), test_case.periodic_u);
+      EXPECT_EQ(reader.patchWasOriginallyPeriodic_v(i), !test_case.periodic_u);
+      EXPECT_TRUE(reader.getPatchArray()[i].isValidNURBS());
+      ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, i, 5));
+      if(test_case.edges_on_surface)
+      {
+        expectSingleWireTrimGeometry(reader, i, source_face);
+      }
+    }
+  }
+}
+
 TEST(quest_step_reader, stored_uv_diagnostic_fixtures)
 {
   constexpr double eps = 1e-12;

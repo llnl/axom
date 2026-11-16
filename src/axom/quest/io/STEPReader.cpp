@@ -462,6 +462,76 @@ bool lostPeriodicity(const opencascade::handle<Geom_Surface>& source,
                     : source->IsVPeriodic() && spline->IsVClosed() && !spline->IsVPeriodic();
 }
 
+/// True when \a trimmed spans one period of its basis, from seam to seam,
+/// in every periodic direction.
+bool spansFullPeriods(const opencascade::handle<Geom_RectangularTrimmedSurface>& trimmed)
+{
+  if(trimmed.IsNull())
+  {
+    return false;
+  }
+  const auto basis = trimmed->BasisSurface();
+  const bool uPeriodic = basis->IsUPeriodic(), vPeriodic = basis->IsVPeriodic();
+  double u0, u1, v0, v1, seamU, seamV, unused;
+  trimmed->Bounds(u0, u1, v0, v1);
+  basis->Bounds(seamU, unused, seamV, unused);
+  const auto spansPeriod = [](double first, double last, double seam, double period) {
+    return std::abs(first - seam) <= Precision::PConfusion() &&
+      std::abs(last - first - period) <= Precision::PConfusion();
+  };
+  return (uPeriodic || vPeriodic) && (!uPeriodic || spansPeriod(u0, u1, seamU, basis->UPeriod())) &&
+    (!vPeriodic || spansPeriod(v0, v1, seamV, basis->VPeriod()));
+}
+
+/// True when \a source_face lies on a full-period trim of a spline surface.
+/// convertFullPeriodSurface copies the spline basis without changing its parameterization,
+/// so the source pcurves remain valid.
+bool isFullPeriodSplineTrim(const TopoDS_Face& source_face)
+{
+  TopLoc_Location location;
+  const auto trimmed = opencascade::handle<Geom_RectangularTrimmedSurface>::DownCast(
+    BRep_Tool::Surface(source_face, location));
+  return spansFullPeriods(trimmed) &&
+    trimmed->BasisSurface()->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
+}
+
+/// Converts a trimmed surface that spans full periods of its basis.
+/// Returns null for any other surface.
+///
+/// STEP import can place trim bounds about 1e-10 from a seam. Segmenting there
+/// can leave a degenerate span that makes Open Cascade throw or crash.
+/// Convert over the basis's native period to avoid segmenting at those bounds.
+opencascade::handle<Geom_BSplineSurface> convertFullPeriodSurface(
+  const TopoDS_Face& face,
+  const opencascade::handle<Geom_RectangularTrimmedSurface>& trimmed)
+{
+  if(!spansFullPeriods(trimmed))
+  {
+    return {};
+  }
+  const auto basis = trimmed->BasisSurface();
+  const bool uPeriodic = basis->IsUPeriodic(), vPeriodic = basis->IsVPeriodic();
+  double u0, u1, v0, v1;
+  trimmed->Bounds(u0, u1, v0, v1);
+
+  // The wrapper does not reparameterize its basis, so a spline basis needs no conversion.
+  if(basis->IsKind(STANDARD_TYPE(Geom_BSplineSurface)))
+  {
+    return opencascade::handle<Geom_BSplineSurface>::DownCast(basis->Copy());
+  }
+  if(uPeriodic && vPeriodic)
+  {
+    return GeomConvert::SurfaceToBSplineSurface(basis);
+  }
+  // Restrict the nonperiodic direction to the face, as Open Cascade does.
+  double faceU0, faceU1, faceV0, faceV1;
+  BRepTools::UVBounds(face, faceU0, faceU1, faceV0, faceV1);
+  const opencascade::handle<Geom_Surface> strip = uPeriodic
+    ? new Geom_RectangularTrimmedSurface(basis, std::max(v0, faceV0), std::min(v1, faceV1), false)
+    : new Geom_RectangularTrimmedSurface(basis, std::max(u0, faceU0), std::min(u1, faceU1), true);
+  return GeomConvert::SurfaceToBSplineSurface(strip);
+}
+
 // NewCurve2d supplies pcurves for the converted shape used by getTriangleMesh.
 // These must match the converted 3D edge's parameterization.
 // For circles, ellipses and lines on wrapped periodic faces, it first tries direct projection.
@@ -469,12 +539,14 @@ bool lostPeriodicity(const opencascade::handle<Geom_Surface>& source,
 // Otherwise it uses Open Cascade's conversion.
 //
 // collectPcurves supplies trims for Axom's patches, which need only the pcurve's geometric image.
-// On analytic periodic surfaces, it checks the converted pcurve against the source edge tolerance.
+// For full-period spline trims, it uses the source pcurve. Otherwise it uses the converted pcurve.
+// On analytic periodic surfaces and trimmed periodic splines, it checks that pcurve
+// against the source edge tolerance.
 // If that fails, it tries projecting the source edge onto the converted surface.
 // For trims spanning multiple periods, it may retry the projection per C1 interval.
-// It keeps the converted pcurve if no projection passes the tolerance check,
-// and uses it unchanged on other surfaces. These projections use the source edge's parameterization,
-// so they cannot replace the pcurves in the converted shape.
+// If no projection passes the tolerance check, it keeps the selected pcurve.
+// These projections use the source edge's parameterization, so they cannot replace
+// the pcurves in the converted shape.
 
 // Open Cascade can convert an analytic periodic surface to a closed, nonperiodic spline.
 // Preserve its periodic basis so pcurve projection can cross the seam.
@@ -488,34 +560,44 @@ public:
                               Standard_Boolean& reverseWires,
                               Standard_Boolean& reverseFace) override
   {
-    const bool changed = BRepTools_NurbsConvertModification::NewSurface(face,
-                                                                        surface,
-                                                                        location,
-                                                                        tolerance,
-                                                                        reverseWires,
-                                                                        reverseFace);
-    if(!changed)
-    {
-      return false;
-    }
     auto source = BRep_Tool::Surface(face, location);
     // A trimmed wrapper can hide the periodic basis even for a full-period face.
     const auto trimmed = opencascade::handle<Geom_RectangularTrimmedSurface>::DownCast(source);
+    auto spline = convertFullPeriodSurface(face, trimmed);
+    if(!spline.IsNull())
+    {
+      surface = spline;
+      tolerance = BRep_Tool::Tolerance(face);
+      reverseWires = reverseFace = false;
+    }
+    else
+    {
+      const bool changed = BRepTools_NurbsConvertModification::NewSurface(face,
+                                                                          surface,
+                                                                          location,
+                                                                          tolerance,
+                                                                          reverseWires,
+                                                                          reverseFace);
+      if(!changed)
+      {
+        return false;
+      }
+      spline = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
+      if(spline.IsNull())
+      {
+        return changed;
+      }
+    }
     if(!trimmed.IsNull())
     {
       source = trimmed->BasisSurface();
-    }
-    const auto spline = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
-    if(spline.IsNull())
-    {
-      return changed;
     }
     if(lostPeriodicity(source, spline, true) || lostPeriodicity(source, spline, false))
     {
       surface = restorePeriodicity(face, source, spline, !trimmed.IsNull());
       m_periodicFaces.Add(face);
     }
-    return changed;
+    return true;
   }
 
   Standard_Boolean NewCurve2d(const TopoDS_Edge& edge,
@@ -719,6 +801,7 @@ axom::Array<PreparedPcurve> collectPcurves(int patchIndex,
 {
   source_face.Orientation(TopAbs_FORWARD);
   face.Orientation(TopAbs_FORWARD);
+  const bool useSourcePcurves = isFullPeriodSplineTrim(source_face);
   axom::Array<PreparedPcurve> curves;
   int wireIndex = 0;
   for(TopExp_Explorer wireExp(source_face, TopAbs_WIRE); wireExp.More(); wireExp.Next(), ++wireIndex)
@@ -741,7 +824,11 @@ axom::Array<PreparedPcurve> collectPcurves(int patchIndex,
       edge.Orientation(source_edge.Orientation());
       const bool reversed = edge.Orientation() == TopAbs_REVERSED;
       double first, last;
-      const auto pcurve = BRep_Tool::CurveOnSurface(edge, face, first, last);
+      // Reuse source pcurves on full-period spline trims. Open Cascade's fitted pcurves
+      // can leave the UV domain. The repair below still checks against the source edge.
+      const auto pcurve = useSourcePcurves
+        ? BRep_Tool::CurveOnSurface(source_edge, source_face, first, last)
+        : BRep_Tool::CurveOnSurface(edge, face, first, last);
       if(pcurve.IsNull())
       {
         SLIC_WARNING_ROOT(axom::fmt::format(
