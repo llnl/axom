@@ -72,7 +72,6 @@
 #include <map>
 #include <memory>
 #include <numeric>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -463,6 +462,20 @@ bool lostPeriodicity(const opencascade::handle<Geom_Surface>& source,
                     : source->IsVPeriodic() && spline->IsVClosed() && !spline->IsVPeriodic();
 }
 
+// NewCurve2d supplies pcurves for the converted shape used by getTriangleMesh.
+// These must match the converted 3D edge's parameterization.
+// For circles, ellipses and lines on wrapped periodic faces, it first tries direct projection.
+// For spline curves on spline surfaces, it reuses the source pcurve.
+// Otherwise it uses Open Cascade's conversion.
+//
+// collectPcurves supplies trims for Axom's patches, which need only the pcurve's geometric image.
+// On analytic periodic surfaces, it checks the converted pcurve against the source edge tolerance.
+// If that fails, it tries projecting the source edge onto the converted surface.
+// For trims spanning multiple periods, it may retry the projection per C1 interval.
+// It keeps the converted pcurve if no projection passes the tolerance check,
+// and uses it unchanged on other surfaces. These projections use the source edge's parameterization,
+// so they cannot replace the pcurves in the converted shape.
+
 // Open Cascade can convert an analytic periodic surface to a closed, nonperiodic spline.
 // Preserve its periodic basis so pcurve projection can cross the seam.
 class PeriodicNurbsModification : public BRepTools_NurbsConvertModification
@@ -499,18 +512,8 @@ public:
     }
     if(lostPeriodicity(source, spline, true) || lostPeriodicity(source, spline, false))
     {
-      const auto stockSurface = surface;
-      try
-      {
-        surface = restorePeriodicity(face, source, spline, !trimmed.IsNull());
-        m_periodicFaces.Add(face);
-      }
-      catch(const Standard_Failure&)
-      {
-        surface = stockSurface;
-        SLIC_WARNING_ROOT(
-          "Could not preserve a periodic STEP surface; using Open Cascade's default conversion.");
-      }
+      surface = restorePeriodicity(face, source, spline, !trimmed.IsNull());
+      m_periodicFaces.Add(face);
     }
     return changed;
   }
@@ -546,20 +549,12 @@ public:
     if(source->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) && !curve3d.IsNull() &&
        curve3d->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
     {
-      try
+      const auto original = BRep_Tool::CurveOnSurface(edge, face, first, last);
+      if(!original.IsNull())
       {
-        const auto original = BRep_Tool::CurveOnSurface(edge, face, first, last);
-        if(!original.IsNull())
-        {
-          curve = trimPcurve(original, first, last);
-          tolerance = BRep_Tool::Tolerance(edge);
-          return true;
-        }
-      }
-      catch(const Standard_Failure&)
-      {
-        SLIC_WARNING_ROOT(
-          "Could not preserve a STEP spline pcurve; using Open Cascade's default conversion.");
+        curve = trimPcurve(original, first, last);
+        tolerance = BRep_Tool::Tolerance(edge);
+        return true;
       }
     }
     return BRepTools_NurbsConvertModification::NewCurve2d(edge, face, newEdge, newFace, curve, tolerance);
@@ -690,23 +685,40 @@ struct PreparedPcurve
   int edgeIndex;
   bool reversed;
   bool originallyPeriodic;
+
+  /// Endpoints in wire traversal order.
+  gp_Pnt2d start() const
+  {
+    return curve->Value(reversed ? curve->LastParameter() : curve->FirstParameter());
+  }
+  gp_Pnt2d end() const
+  {
+    return curve->Value(reversed ? curve->FirstParameter() : curve->LastParameter());
+  }
 };
 
-// Traverse source edge occurrences: a converted wire can hide one side of a seam.
-axom::Array<PreparedPcurve> preparePcurves(int patchIndex,
+/// Whether pcurves on \a surface need checking against their source edges.
+/// Open Cascade reparameterizes analytic periodic surfaces and rebuilds their pcurves.
+/// Source spline surfaces keep their parameterization and pcurves.
+bool needsPcurveRepair(const opencascade::handle<Geom_BSplineSurface>& surface,
+                       const TopoDS_Face& source_face)
+{
+  TopLoc_Location sourceLocation;
+  return (surface->IsUPeriodic() || surface->IsVPeriodic()) &&
+    !BRep_Tool::Surface(source_face, sourceLocation)->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
+}
+
+/// Collects a face's trimming pcurves on its converted \a surface.
+/// When \a repair is true, tries to replace pcurves that exceed the source edge tolerance.
+axom::Array<PreparedPcurve> collectPcurves(int patchIndex,
                                            TopoDS_Face source_face,
                                            TopoDS_Face face,
                                            const opencascade::handle<Geom_BSplineSurface>& surface,
-                                           const NurbsConversion& conversion)
+                                           const NurbsConversion& conversion,
+                                           bool repair)
 {
   source_face.Orientation(TopAbs_FORWARD);
   face.Orientation(TopAbs_FORWARD);
-  // Open Cascade may already produce a periodic spline
-  // its converted pcurves still need checking.
-  // Source spline surfaces keep their parameterization.
-  TopLoc_Location sourceLocation;
-  const bool refine = (surface->IsUPeriodic() || surface->IsVPeriodic()) &&
-    !BRep_Tool::Surface(source_face, sourceLocation)->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
   axom::Array<PreparedPcurve> curves;
   int wireIndex = 0;
   for(TopExp_Explorer wireExp(source_face, TopAbs_WIRE); wireExp.More(); wireExp.Next(), ++wireIndex)
@@ -721,7 +733,6 @@ axom::Array<PreparedPcurve> preparePcurves(int patchIndex,
     // A converted wire's UV chart can hide a seam occurrence from WireExplorer.
     // Traverse the source wire to retain both occurrences.
     int edgeIndex = 0;
-    std::optional<gp_Pnt2d> wireEnd;
     BRepTools_WireExplorer edgeExp(wire, source_face);
     for(; edgeExp.More(); edgeExp.Next(), ++edgeIndex)
     {
@@ -741,36 +752,12 @@ axom::Array<PreparedPcurve> preparePcurves(int patchIndex,
         continue;
       }
 
-      opencascade::handle<Geom2d_BSplineCurve> spline;
-      try
+      // Trim to the edge's interval without shifting periodic parameters.
+      auto spline = trimPcurve(pcurve, first, last);
+      if(repair)
       {
-        // Trim to the edge's interval without shifting periodic parameters.
-        spline = trimPcurve(pcurve, first, last);
-        if(refine)
-        {
-          spline = refinePeriodicPcurve(spline, surface, source_edge, source_face);
-          // Each refined pcurve is aligned with its own converted pcurve, which can sit
-          // in another period. Chain it to the previous occurrence to keep the wire closed.
-          if(wireEnd)
-          {
-            const auto start =
-              spline->Value(reversed ? spline->LastParameter() : spline->FirstParameter());
-            spline->Translate(periodShift(start, *wireEnd, surface));
-          }
-        }
+        spline = refinePeriodicPcurve(spline, surface, source_edge, source_face);
       }
-      catch(const Standard_Failure& failure)
-      {
-        SLIC_WARNING_ROOT(
-          axom::fmt::format("[Patch {} Wire {} Edge {}] Could not convert pcurve ({}); "
-                            "the exported boundary is incomplete.",
-                            patchIndex,
-                            wireIndex,
-                            edgeIndex,
-                            failure.GetMessageString()));
-        continue;
-      }
-      wireEnd = spline->Value(reversed ? spline->FirstParameter() : spline->LastParameter());
       curves.push_back({spline, wireIndex, edgeIndex, reversed, pcurve->IsPeriodic()});
     }
     SLIC_WARNING_ROOT_IF(
@@ -783,6 +770,20 @@ axom::Array<PreparedPcurve> preparePcurves(int patchIndex,
                         expected_edges));
   }
   return curves;
+}
+
+/// Shifts each pcurve by whole periods to meet the previous edge in its wire.
+/// Repaired pcurves can lie in different periods.
+void unwrapLoops(axom::ArrayView<const PreparedPcurve> curves,
+                 const opencascade::handle<Geom_BSplineSurface>& surface)
+{
+  for(int i = 1; i < curves.size(); ++i)
+  {
+    if(curves[i].wireIndex == curves[i - 1].wireIndex)
+    {
+      curves[i].curve->Translate(periodShift(curves[i].start(), curves[i - 1].end(), surface));
+    }
+  }
 }
 
 BBox2D surfaceBounds(const opencascade::handle<Geom_BSplineSurface>& surface)
@@ -798,11 +799,12 @@ BBox2D parameterBounds(const NPatch& patch)
                 PointType {patch.getMaxKnot_u(), patch.getMaxKnot_v()});
 }
 
-/// Choose fixed u/v seams enclosing the prepared trims. Keep at least one full
-/// period, expanding to multiple periods when wrapping would split a wire.
-BBox2D clampingBounds(const opencascade::handle<Geom_BSplineSurface>& surface,
-                      axom::ArrayView<const PreparedPcurve> curves,
-                      int patchIndex)
+/// Chooses u/v bounds that enclose the trims, keeping the native period if it fits.
+/// Otherwise, centers a period on the trims or expands the bounds to span them.
+/// Nonperiodic directions keep their native bounds.
+BBox2D chooseWindow(const opencascade::handle<Geom_BSplineSurface>& surface,
+                    axom::ArrayView<const PreparedPcurve> curves,
+                    int patchIndex)
 {
   const auto bounds = surfaceBounds(surface);
   if(!surface->IsUPeriodic() && !surface->IsVPeriodic())
@@ -810,20 +812,9 @@ BBox2D clampingBounds(const opencascade::handle<Geom_BSplineSurface>& surface,
     return bounds;
   }
   BBox2D trimBounds;
-  try
+  for(const auto& c : curves)
   {
-    for(const auto& c : curves)
-    {
-      trimBounds.addBox(pcurveBounds(c.curve));
-    }
-  }
-  catch(const Standard_Failure&)
-  {
-    SLIC_WARNING_ROOT(
-      axom::fmt::format("[Patch {}] Could not bound periodic trims; keeping the native chart. "
-                        "Trims may extend outside the patch.",
-                        patchIndex));
-    return bounds;
+    trimBounds.addBox(pcurveBounds(c.curve));
   }
   if(!trimBounds.isValid())
   {
@@ -978,9 +969,9 @@ opencascade::handle<Geom_BSplineSurface> clampToBounds(
   return clamped;
 }
 
-/// Clamps a periodic \a surface to \a bounds, retrying its native domain on failure.
-/// Returns nonperiodic surfaces unchanged.
-opencascade::handle<Geom_BSplineSurface> clampPeriodicSurface(
+/// Clamps a periodic \a surface to \a bounds and retries with
+/// its native domain on failure. Returns nonperiodic surfaces unchanged.
+opencascade::handle<Geom_BSplineSurface> clampToWindow(
   const opencascade::handle<Geom_BSplineSurface>& surface,
   const BBox2D& bounds,
   int patchIndex)
@@ -1213,68 +1204,72 @@ public:
       const auto& source_face = m_source_faces[patchIndex];
       const auto face = TopoDS::Face(m_conversion->convertedShape(source_face));
 
-      opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
-      if(surface->IsKind(STANDARD_TYPE(Geom_BSplineSurface)))
-      {
-        opencascade::handle<Geom_BSplineSurface> bsplineSurface =
-          opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
-
-        axom::Array<PreparedPcurve> curves;
-        opencascade::handle<Geom_BSplineSurface> clamped;
-        try
-        {
-          curves = preparePcurves(patchIndex, source_face, face, bsplineSurface, *m_conversion);
-          const auto bounds = clampingBounds(bsplineSurface, curves.view(), patchIndex);
-          clamped = clampPeriodicSurface(bsplineSurface, bounds, patchIndex);
-        }
-        catch(const Standard_Failure& failure)
-        {
-          SLIC_WARNING_ROOT(
-            axom::fmt::format("Skipping patch {}: could not convert its surface ({})",
-                              patchIndex,
-                              failure.GetMessageString()));
-          continue;
-        }
-
-        auto& patch = patches[patchIndex];
-        patch = toAxomPatch(clamped);
-
-        PatchData& patchData = m_patchData[patchIndex];
-        patchData.converted = true;
-        patchData.wasOriginallyPeriodic_u = bsplineSurface->IsUPeriodic();
-        patchData.wasOriginallyPeriodic_v = bsplineSurface->IsVPeriodic();
-
-        if(patchData.wasOriginallyPeriodic_u || patchData.wasOriginallyPeriodic_v)
-        {
-          // Clamping keeps the parameterization, so compare at matching parameters.
-          const double distance = sampledSquaredDistance(clamped, bsplineSurface, 25);
-          SLIC_WARNING_ROOT_IF(distance > 1e-8,
-                               axom::fmt::format("[Patch {}] Patch geometry was not within "
-                                                 "threshold after clamping (sum of squared "
-                                                 "distances {}).\n Patch data: {}.",
-                                                 patchIndex,
-                                                 distance,
-                                                 patch));
-        }
-        addTrimmingCurves(patchIndex, patch, patchData, curves.view());
-        if(validate)
-        {
-          validateTrims(patchIndex, patch, patchData.trimmingCurves_wireIds.view());
-        }
-        // History maps may return a canonical orientation rather than this occurrence's.
-        if(source_face.Orientation() != TopAbs_FORWARD)
-        {
-          // Reverse the surface, UV coordinates, and trim directions together.
-          // This reflects the UV chart, so it preserves the validated containment and gaps.
-          patch.reverseOrientation_u();
-        }
-      }
-      else
+      const opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+      const auto splineSurface = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
+      if(splineSurface.IsNull())
       {
         const std::string surfaceType = surface->DynamicType()->Name();
         SLIC_WARNING_ROOT(fmt::format("Skipping patch {} with non-BSpline surface type: '{}'",
                                       patchIndex,
                                       surfaceType));
+        continue;
+      }
+
+      // Keep the surface periodic while collecting trims so they can cross its seams.
+      // Then clamp it to bounds that enclose the trims. Axom's patches cannot be periodic.
+      axom::Array<PreparedPcurve> curves;
+      opencascade::handle<Geom_BSplineSurface> clamped;
+      try
+      {
+        const bool repair = needsPcurveRepair(splineSurface, source_face);
+        curves = collectPcurves(patchIndex, source_face, face, splineSurface, *m_conversion, repair);
+        if(repair)
+        {
+          unwrapLoops(curves.view(), splineSurface);
+        }
+        const auto window = chooseWindow(splineSurface, curves.view(), patchIndex);
+        clamped = clampToWindow(splineSurface, window, patchIndex);
+      }
+      catch(const Standard_Failure& failure)
+      {
+        SLIC_WARNING_ROOT(
+          axom::fmt::format("Skipping patch {}: could not convert its surface or trims ({})",
+                            patchIndex,
+                            failure.GetMessageString()));
+        continue;
+      }
+
+      auto& patch = patches[patchIndex];
+      patch = toAxomPatch(clamped);
+
+      PatchData& patchData = m_patchData[patchIndex];
+      patchData.converted = true;
+      patchData.wasOriginallyPeriodic_u = splineSurface->IsUPeriodic();
+      patchData.wasOriginallyPeriodic_v = splineSurface->IsVPeriodic();
+
+      if(patchData.wasOriginallyPeriodic_u || patchData.wasOriginallyPeriodic_v)
+      {
+        // Clamping keeps the parameterization, so compare at matching parameters.
+        const double distance = sampledSquaredDistance(clamped, splineSurface, 25);
+        SLIC_WARNING_ROOT_IF(distance > 1e-8,
+                             axom::fmt::format("[Patch {}] Patch geometry was not within "
+                                               "threshold after clamping (sum of squared "
+                                               "distances {}).\n Patch data: {}.",
+                                               patchIndex,
+                                               distance,
+                                               patch));
+      }
+      addTrimmingCurves(patchIndex, patch, patchData, curves.view());
+      if(validate)
+      {
+        validateTrims(patchIndex, patch, patchData.trimmingCurves_wireIds.view());
+      }
+      // History maps may return a canonical orientation rather than this occurrence's.
+      if(source_face.Orientation() != TopAbs_FORWARD)
+      {
+        // Reverse the surface, UV coordinates, and trim directions together.
+        // This reflects the UV chart, so it preserves the validated containment and gaps.
+        patch.reverseOrientation_u();
       }
     }
   }
