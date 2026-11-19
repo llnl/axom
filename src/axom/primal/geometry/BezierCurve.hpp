@@ -52,9 +52,11 @@ std::ostream& operator<<(std::ostream& os, const BezierCurve<T, NDIMS>& bCurve);
  *  This contrasts with NURBS objects, for which `order = degree + 1`
  * The curve is approximated by the control points, parametrized from t=0 to t=1.
  * 
- * Contains an array of positive weights to represent a rational Bezier curve.
+ * Contains an array of nonnegative weights to represent a rational Bezier curve.
  * Nonrational Bezier curves are identified by an empty weights array.
  * 
+ * A "valid" curve is continuous over the parametric domain and
+ * interpolates the two endpoints.
  * A default-constructed curve will have order -1, and is "invalid".
  * Arrays of nodes and weights will be empty, and most methods are invalid 
  * 
@@ -96,14 +98,18 @@ public:
    * 
    * Rational curves are identified by a non-empty weights array, 
    * and nonrational curves by an empty weights array.
-   * All weights must be greater than 0 in a rational curve.
+   *
+   * Rational weights must be nonnegative. Interior zero weights remove their
+   * control points from the curve. A zero-weight endpoint requires order at
+   * least one, a positive adjacent weight, and an equal adjacent control point
+   * to preserve interpolation at that endpoint.
    */
 
   /*!
    * \brief Constructor for a Bezier Curve from ArrayViews of control points and weights
    *
    * \param [in] controlPoints ArrayView with zero or \a ord+1 control points
-   * \param [in] weights ArrayView with zero or \a ord+1 positive weights
+   * \param [in] weights ArrayView with zero or \a ord+1 valid nonnegative weights
    * \param [in] ord The Curve's polynomial order
    * 
    * If \a controlPoints is empty, we still allocate space for \a ord+1 control points
@@ -136,7 +142,7 @@ public:
       SLIC_ASSERT(weights.size() == SZ);
       SLIC_ASSERT(weights.data() != nullptr);
       m_weights = weights;
-      SLIC_ASSERT(isRational());
+      SLIC_ASSERT(isValidBezier());
     }
   }
 
@@ -174,7 +180,7 @@ public:
    * \brief Constructor for a rational Bezier Curve from an array of coordinates and weights
    *
    * \param [in] pts a vector with ord+1 control points
-   * \param [in] weights a vector with ord+1 positive weights
+   * \param [in] weights a vector with ord+1 valid nonnegative weights
    * \param [in] ord The Curve's polynomial order
    * \pre order is greater than or equal to -1
    */
@@ -199,7 +205,7 @@ public:
    * \brief Constructor for a rational Bezier Curve from arrays of coordinates and weights
    *
    * \param [in] pts an array with ord+1 control points
-   * \param [in] weights an array with ord+1 positive weights
+   * \param [in] weights an array with ord+1 nonnegative weights
    * \param [in] ord The Curve's polynomial order
    * \pre pts.size() is equal to order+1
    * \pre weights.size() is equal to order+1 or 0
@@ -294,15 +300,80 @@ public:
    * \param [in] idx The index of the weight
    * \param [in] weight The updated value of the weight
    * \pre Requires that the curve be rational
-   * \pre Requires that the weight be positive
+   * \pre Requires that the weight be nonnegative
+   *
+   * \warning Setting an endpoint weight to zero may make the curve discontinuous.
    */
   void setWeight(int idx, T weight)
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(weight > 0);
+    SLIC_ASSERT(weight >= T(0));
 
     m_weights[idx] = weight;
   };
+
+  /// Returns whether an endpoint has zero weight.
+  bool isZeroWeightEndpoint(int idx) const
+  {
+    const int ord = getOrder();
+    return isRational() && (idx == 0 || idx == ord) && m_weights[idx] == T(0);
+  }
+
+  /*!
+   * \brief Returns an equivalent curve with zero-weight endpoints removed.
+   *
+   * Each removed endpoint lowers the order by one. The remaining weights are
+   * rescaled to preserve the parameterization. If neither endpoint has zero
+   * weight, returns a copy.
+   *
+   * If the input is valid, the result has positive endpoint weights.
+   *
+   * \pre isValidBezier() must be true
+   */
+  BezierCurve removeZeroWeightEndpoints() const
+  {
+    SLIC_ASSERT(isValidBezier());
+    if(!isZeroWeightEndpoint(0) && !isZeroWeightEndpoint(getOrder()))
+    {
+      return *this;
+    }
+
+    BezierCurve reduced = *this;
+
+    // Check first endpoint
+    if(reduced.m_weights[0] == T(0))
+    {
+      const int ord = reduced.getOrder();
+      BezierCurve next(ord - 1);
+      next.makeRational();
+      for(int i = 0; i < ord; ++i)
+      {
+        next[i] = reduced[i + 1];
+
+        // Removing the first endpoint gives weights n*w[i+1]/(i+1)
+        next.m_weights[i] = T(ord) * reduced.m_weights[i + 1] / T(i + 1);
+      }
+      reduced = next;
+    }
+
+    // Check the last endpoint
+    const int ord = reduced.getOrder();
+    if(reduced.m_weights[ord] == T(0))
+    {
+      BezierCurve next(ord - 1);
+      next.makeRational();
+      for(int i = 0; i < ord; ++i)
+      {
+        next[i] = reduced[i];
+
+        // Removing the last endpoint gives weights n*w[i]/(n-i)
+        next.m_weights[i] = T(ord) * reduced.m_weights[i] / T(ord - i);
+      }
+      reduced = next;
+    }
+
+    return reduced;
+  }
 
   /// Returns a reference of the Bezier curve's weights
   WeightsVec& getWeights() { return m_weights; }
@@ -469,7 +540,19 @@ public:
           const T alpha = static_cast<T>(i) / static_cast<T>(np1);
           newWts[i] = alpha * m_weights[i - 1] + (T(1) - alpha) * m_weights[i];
           newH[i] = PointType(alpha * H[i - 1].array() + (T(1) - alpha) * H[i].array());
-          newPts[i] = PointType(newH[i].array() / newWts[i]);
+          if(newWts[i] == T(0))
+          {
+            // Both source weights vanish, so this point does not affect the curve.
+            newPts[i] = m_controlPoints[i];
+          }
+          else if((i == 1 && m_weights[0] == T(0)) || (i == n && m_weights[n] == T(0)))
+          {
+            newPts[i] = m_controlPoints[i == 1 ? 0 : n];
+          }
+          else
+          {
+            newPts[i] = PointType(newH[i].array() / newWts[i]);
+          }
         }
 
         m_controlPoints = newPts;
@@ -496,6 +579,14 @@ public:
   PointType evaluate(T t) const
   {
     using axom::utilities::lerp;
+
+    SLIC_ASSERT(isValidBezier());
+
+    // A valid curve always interpolates the endpoints
+    if(t == T(0) || t == T(1))
+    {
+      return m_controlPoints[t == T(0) ? 0 : getOrder()];
+    }
 
     PointType ptval;
 
@@ -565,6 +656,13 @@ public:
    */
   void evaluateFirstDerivative(T t, PointType& eval, VectorType& Dt) const
   {
+    SLIC_ASSERT(isValidBezier());
+    if(isZeroWeightEndpointAt(t))
+    {
+      removeZeroWeightEndpoints().evaluateFirstDerivative(t, eval, Dt);
+      return;
+    }
+
     using axom::utilities::lerp;
     VectorType val;
 
@@ -649,6 +747,11 @@ public:
    */
   VectorType dt(T t) const
   {
+    SLIC_ASSERT(isValidBezier());
+    if(isZeroWeightEndpointAt(t))
+    {
+      return removeZeroWeightEndpoints().dt(t);
+    }
     using axom::utilities::lerp;
     VectorType val;
 
@@ -733,6 +836,12 @@ public:
    */
   void evaluateSecondDerivative(T t, PointType& eval, VectorType& Dt, VectorType& DtDt) const
   {
+    SLIC_ASSERT(isValidBezier());
+    if(isZeroWeightEndpointAt(t))
+    {
+      removeZeroWeightEndpoints().evaluateSecondDerivative(t, eval, Dt, DtDt);
+      return;
+    }
     using axom::utilities::lerp;
     VectorType val;
 
@@ -827,6 +936,11 @@ public:
    */
   VectorType dtdt(T t) const
   {
+    SLIC_ASSERT(isValidBezier());
+    if(isZeroWeightEndpointAt(t))
+    {
+      return removeZeroWeightEndpoints().dtdt(t);
+    }
     using axom::utilities::lerp;
     VectorType val;
 
@@ -919,6 +1033,13 @@ public:
                                VectorType& DtDt,
                                VectorType& DtDtDt) const
   {
+    SLIC_ASSERT(isValidBezier());
+    if(isZeroWeightEndpointAt(t))
+    {
+      removeZeroWeightEndpoints().evaluateThirdDerivative(t, eval, Dt, DtDt, DtDtDt);
+      return;
+    }
+
     using axom::utilities::lerp;
 
     const int ord = getOrder();
@@ -1072,11 +1193,37 @@ public:
    * \param [out] c2 Second output Bezier curve
    *
    * \pre Parameter \a t must be between 0 and 1
+   *
+   * \note For curves with zero-weight endpoints, splitting at an endpoint
+   * returns the original curve and a constant curve.
    */
   void split(T t, BezierCurve& c1, BezierCurve& c2) const
   {
     int ord = getOrder();
     SLIC_ASSERT(ord >= 0);
+    SLIC_ASSERT(isValidBezier());
+
+    if((t == T(0) && isZeroWeightEndpoint(0)) || (t == T(1) && isZeroWeightEndpoint(ord)))
+    {
+      // A split at a zero-weight endpoint gives a constant curve on one side.
+      BezierCurve constant(ord);
+      const PointType& point = m_controlPoints[t == T(0) ? 0 : ord];
+      for(int i = 0; i <= ord; ++i)
+      {
+        constant[i] = point;
+      }
+      if(t == T(0))
+      {
+        c1 = constant;
+        c2 = *this;
+      }
+      else
+      {
+        c1 = *this;
+        c2 = constant;
+      }
+      return;
+    }
 
     // Note: the second curve's control points are computed inline
     //       as we find the first curve's control points
@@ -1097,15 +1244,18 @@ public:
         for(int k = 0; k <= end; ++k)
         {
           // Do linear interpolation on weights
-          double temp_weight = axom::utilities::lerp(c2.getWeight(k), c2.getWeight(k + 1), t);
+          const T temp_weight = axom::utilities::lerp(c2.getWeight(k), c2.getWeight(k + 1), t);
 
           for(int i = 0; i < NDIMS; ++i)
           {
             // Do weighted interpolation on nodes
-            c2[k][i] = axom::utilities::lerp(c2.getWeight(k) * c2[k][i],
-                                             c2.getWeight(k + 1) * c2[k + 1][i],
-                                             t) /
-              temp_weight;
+            if(temp_weight > T(0))
+            {
+              c2[k][i] = axom::utilities::lerp(c2.getWeight(k) * c2[k][i],
+                                               c2.getWeight(k + 1) * c2[k + 1][i],
+                                               t) /
+                temp_weight;
+            }
           }
 
           c2.setWeight(k, temp_weight);
@@ -1126,6 +1276,23 @@ public:
           c2[k] = PointType::lerp(c2[k], c2[k + 1], t);
         }
         c1[p] = c2[0];
+      }
+    }
+
+    // Encofce continuity for rational curves with zero-weight endpoints
+    //  by setting neighbor equal to the endpoint.
+    // They should be the same mathematically, but we make them
+    //  numerically equal too.
+    if(isRational() && ord >= 1)
+    {
+      if(c1.getWeight(0) == T(0))
+      {
+        c1[1] = c1[0];
+      }
+
+      if(c2.getWeight(ord) == T(0))
+      {
+        c2[ord - 1] = c2[ord];
       }
     }
 
@@ -1174,35 +1341,62 @@ public:
     return !(lhs == rhs);
   }
 
-private:
-  /// Check that the weights used are positive, and
-  ///  that there is one for each control node
-  bool isValidRational() const
+  /// Checks nonnegative weights and the zero-endpoint continuity invariant.
+  bool isValidBezier() const
   {
+    // A non-rational curve is vacuously valid
     if(!isRational())
     {
       return true;
     }
 
     const int ord = getOrder();
-
-    if(m_weights.size() != (ord + 1))
+    // The array of weights must match the order
+    if(m_weights.size() != ord + 1)
     {
       return false;
     }
 
     for(int i = 0; i <= ord; ++i)
     {
-      if(m_weights[i] <= 0)
+      // Every weight must be nonnegative
+      if(m_weights[i] < T(0))
       {
         return false;
       }
-    }
 
+      // A zero weight is valid only if...
+      if(m_weights[i] == T(0))
+      {
+        // ...it is at an interior control point
+        if(i != 0 && i != ord)
+        {
+          continue;
+        }
+
+        // ...the order is at least 1
+        if(ord < 1)
+        {
+          return false;
+        }
+
+        // ...the control point at this corner is equal to its neighbor
+        const int neighbor = i == 0 ? 1 : ord - 1;
+        if(m_weights[neighbor] <= T(0) || m_controlPoints[i] != m_controlPoints[neighbor])
+        {
+          return false;
+        }
+      }
+    }
     return true;
   }
 
 private:
+  bool isZeroWeightEndpointAt(T t) const
+  {
+    return (t == T(0) && isZeroWeightEndpoint(0)) || (t == T(1) && isZeroWeightEndpoint(getOrder()));
+  }
+
   CoordsVec m_controlPoints;
   WeightsVec m_weights;
 };

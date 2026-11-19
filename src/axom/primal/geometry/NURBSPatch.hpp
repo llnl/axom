@@ -3849,7 +3849,7 @@ public:
       return false;
     }
 
-    // If u is outside hte knot span, return the original patch
+    // If u is outside the knot span, return the original patch
     //  and an invalid NURBS patch
     if(!isValidInteriorParameter_u(u))
     {

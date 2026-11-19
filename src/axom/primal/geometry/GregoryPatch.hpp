@@ -16,7 +16,6 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
-#include "axom/core/NumericArray.hpp"
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/primal/geometry/Vector.hpp"
 #include "axom/primal/geometry/Segment.hpp"
@@ -26,6 +25,7 @@
 
 #include <ostream>
 #include <math.h>
+#include <type_traits>
 
 #include "axom/fmt.hpp"
 
@@ -430,7 +430,12 @@ public:
    * \param [out] Dv The vector value of S_v(u, v)
    * \param [out] DuDu The vector value of S_uu(u, v)
    * \param [out] DvDv The vector value of S_vv(u, v)
-   * \param [out] DuDv The vector value of S_uv(u, v) == S_vu(u, v)
+   * \param [out] DuDv The mixed second derivative where it is unique, and the
+   *                   a symmetric convention at the corners
+   *
+   * \note At a patch corner, a general Gregory patch need not have a unique
+   * second derivative. The returned mixed derivative uses the symmetric
+   * corner convention described in setup_intermediate_bezier().
    */
   void evaluateSecondDerivatives(T u,
                                  T v,
@@ -489,6 +494,264 @@ public:
        wv12 * intermediate.Q_u[0][1] + wv22 * intermediate.Q_u[1][1]) +
       (w11 * intermediate.Q_uv[0][0] + w21 * intermediate.Q_uv[1][0] +
        w12 * intermediate.Q_uv[0][1] + w22 * intermediate.Q_uv[1][1]);
+  }
+
+  /*!
+   * \brief Converts this cubic Gregory patch to an exactly equivalent
+   *  rational Bezier patch of bidegree (7, 7)
+   *
+   * While the 12 boundary points of a Gregory patch are normal Bezier control
+   * points, each of the four interior control points is a rational blend
+   * of two tangent points:
+   *
+   *    Q_ij(u, v) = N_ij(u, v) / D_ij(u, v)
+   *
+   * where D_ij(u,v) = w_a + w_b and N_ij(u,v) = w_a*A_ij + w_b*B_ij.
+   * By construction, N_ij and D_ij are themselves bilinear Bezier patches,
+   * and so the whole surface can be represented with a single common denominator
+   * by multiplying through all four D_ij and re-organizing the coefficients
+   * of the result. This produces a patch of degree 7:
+   *
+   * 3 (base bicubic) + 4 (product of the four linear denominators) = 7
+   *
+   * \note The resulting patch has weight exactly zero at each corner. However,
+   *  it by construction is continuous and first-order differentiable at each corner.
+   *  Like the original Gregory patch, it does not have uniquely defined second
+   *  derivatives at the corners.
+   *
+   * \return A rational Bezier patch of order (7, 7)
+   */
+  BezierPatch<T, 3> toBezierPatch() const
+  {
+    // Use BezierPatch objects as containers for polynomial coefficient.
+    // A scalar coefficient is stored in coordinate 0 of a 1D control point.
+    using VectorPolynomial = BezierPatch<T, 3>;
+    using ScalarPolynomial = BezierPatch<T, 1>;
+
+    // Multiply two tensor-product Bernstein polynomials of the form
+    //   P(u,v) = sum_i sum_j P(i,j) B_i^{m_p}(u) B_j^{n_p}(v).
+    // If P has bidegree (m_p, n_p) and contains (m_p + 1, n_p + 1) coefficients,
+    // the product has bidegree (m_p + m_q, n_p + n_q) and a grid of size
+    // (m_p + m_q + 1, n_p + n_q + 1).
+    auto bernsteinProduct = [](const auto& P, const ScalarPolynomial& Q) {
+      const int m_p = P.getOrder_u();
+      const int n_p = P.getOrder_v();
+
+      const int m_q = Q.getOrder_u();
+      const int n_q = Q.getOrder_v();
+
+      const int m_pq = m_p + m_q;  // Degrees of P * Q
+      const int n_pq = n_p + n_q;
+
+      using Polynomial = typename std::decay<decltype(P)>::type;
+      using Coefficient = typename Polynomial::PointType;
+      const auto binom = utilities::binomialCoefficient;
+      Polynomial C(m_pq, n_pq);
+
+      C.getControlPoints().fill(Coefficient(T(0)));
+
+      // Iterate over the u indices
+      for(int i_p = 0; i_p <= m_p; ++i_p)
+      {
+        for(int i_q = 0; i_q <= m_q; ++i_q)
+        {
+          // Get the coefficient of the product of the u Bernstein polynomials.
+          const int i_pq = i_p + i_q;
+          const double cu =
+            static_cast<double>(binom(m_p, i_p)) * binom(m_q, i_q) / binom(m_pq, i_pq);
+
+          // Iterate over the v indices
+          for(int j_p = 0; j_p <= n_p; ++j_p)
+          {
+            for(int j_q = 0; j_q <= n_q; ++j_q)
+            {
+              // Get the coefficient of the product of the v Bernstein polynomials.
+              const int j_pq = j_p + j_q;
+              const double cv =
+                static_cast<double>(binom(n_p, j_p)) * binom(n_q, j_q) / binom(n_pq, j_pq);
+
+              const T factor = static_cast<T>(cu * cv) * Q(i_q, j_q)[0];
+              C(i_pq, j_pq).array() += factor * P(i_p, j_p).array();
+            }
+          }
+        }
+      }
+      return C;
+    };
+
+    // Add two polynomial coefficient nets of the same bidegree.
+    auto addCoefficients = [](VectorPolynomial& sum, const VectorPolynomial& term) {
+      SLIC_ASSERT(sum.getOrder_u() == term.getOrder_u());
+      SLIC_ASSERT(sum.getOrder_v() == term.getOrder_v());
+      for(int i = 0; i <= sum.getOrder_u(); ++i)
+      {
+        for(int j = 0; j <= sum.getOrder_v(); ++j)
+        {
+          sum(i, j).array() += term(i, j).array();
+        }
+      }
+    };
+
+    // Let C_boundary be the bicubic polynomial with the 12 boundary control
+    // points and zeros at the four interior positions. Then the Gregory surface is
+    //   S = C_boundary + sum_ij B_i(u) B_j(v) N_ij / D_ij, where i,j=1,2.
+    // Taking W = product_ij D_ij, we have
+    //   S = (W*C_boundary + W*sum_ij B_i(u) B_j(v) N_ij / D_ij) / W
+    //   S = (W*C_boundary + sum_ij B_i(u) B_j(v) N_ij * (W/D_ij)) / W
+    // Here W/D_ij is, for each D_ij, the product of the other three denominators.
+    // This can be expressed as a rational Bezier polynomial with coefficients equal
+    //  to the numerator expanded in the bidegree-(7,7) Bernstein basis, and weights
+    //  equal to W elevated to bidegree-(7,7) from (4,4).
+
+    // Each N_ij blends the two tangents adjacent to its bicubic interior slot.
+    // For reference: getTangent(which_edge, which_tangent)
+    VectorPolynomial N[2][2];
+    N[0][0] = VectorPolynomial(1, 1);  // u*G(0,0) + v*G(3,1)
+    N[0][0](0, 0) = PointType(T(0));
+    N[0][0](1, 0) = getTangent(0, 0);
+    N[0][0](0, 1) = getTangent(3, 1);
+    N[0][0](1, 1) = PointType(getTangent(0, 0).array() + getTangent(3, 1).array());
+
+    N[1][0] = VectorPolynomial(1, 1);  // (1-u)*G(0,1) + v*G(1,0)
+    N[1][0](0, 0) = getTangent(0, 1);
+    N[1][0](1, 0) = PointType(T(0));
+    N[1][0](0, 1) = PointType(getTangent(0, 1).array() + getTangent(1, 0).array());
+    N[1][0](1, 1) = getTangent(1, 0);
+
+    N[0][1] = VectorPolynomial(1, 1);  // u*G(2,1) + (1-v)*G(3,0)
+    N[0][1](0, 0) = getTangent(3, 0);
+    N[0][1](1, 0) = PointType(getTangent(2, 1).array() + getTangent(3, 0).array());
+    N[0][1](0, 1) = PointType(T(0));
+    N[0][1](1, 1) = getTangent(2, 1);
+
+    N[1][1] = VectorPolynomial(1, 1);  // (1-u)*G(2,0) + (1-v)*G(1,1)
+    N[1][1](0, 0) = PointType(getTangent(2, 0).array() + getTangent(1, 1).array());
+    N[1][1](1, 0) = getTangent(1, 1);
+    N[1][1](0, 1) = getTangent(2, 0);
+    N[1][1](1, 1) = PointType(T(0));
+
+    // The blending weights are given by D_ij(s,t) = wa + wb,
+    // for s,t in {0,1}. Index the grid by [i][j][s][t].
+    static constexpr T D_coefficients[2][2][2][2] = {
+      {{{0.0, 1.0}, {1.0, 2.0}}, {{1.0, 0.0}, {2.0, 1.0}}},
+      {{{1.0, 2.0}, {0.0, 1.0}}, {{2.0, 1.0}, {1.0, 0.0}}}};
+    ScalarPolynomial D[2][2];
+    for(int i = 0; i < 2; ++i)
+    {
+      for(int j = 0; j < 2; ++j)
+      {
+        D[i][j] = ScalarPolynomial(1, 1);
+        for(int s = 0; s < 2; ++s)
+        {
+          for(int t = 0; t < 2; ++t)
+          {
+            D[i][j](s, t)[0] = D_coefficients[i][j][s][t];
+          }
+        }
+      }
+    }
+
+    // Product of the three denominators other than D_ij: each of bidegree (3, 3).
+    ScalarPolynomial denominator_products[2][2];
+    denominator_products[0][0] = bernsteinProduct(bernsteinProduct(D[0][1], D[1][0]), D[1][1]);
+    denominator_products[0][1] = bernsteinProduct(bernsteinProduct(D[0][0], D[1][0]), D[1][1]);
+    denominator_products[1][0] = bernsteinProduct(bernsteinProduct(D[0][0], D[0][1]), D[1][1]);
+    denominator_products[1][1] = bernsteinProduct(bernsteinProduct(D[0][0], D[0][1]), D[1][0]);
+
+    // Bernstein coefficients of the product of all four denominators:
+    // W(u,v) = (u+v)(1-u+v)(u+1-v)(2-u-v), of bidegree (4, 4).
+    // clang-format off
+    static constexpr T W_coefficients[5][5] = {
+      {   0.,  1./ 2.,   5./6.,  1./2.,     0.},
+      {1./2.,  7./ 8.,   7./6.,  7./8.,  1./2.},
+      {5./6.,  7./ 6.,  13./9.,  7./6.,  5./6.},
+      {1./2.,  7./ 8.,   7./6.,  7./8.,  1./2.},
+      {   0.,  1./ 2.,   5./6.,  1./2.,     0.}};
+    // clang-format on
+    ScalarPolynomial W(4, 4);
+    for(int i = 0; i <= 4; ++i)
+    {
+      for(int j = 0; j <= 4; ++j)
+      {
+        W(i, j)[0] = W_coefficients[i][j];
+      }
+    }
+
+    // C_boundary has the 12 fixed Bezier control points and zero interior
+    // coefficients. Its contribution to the rational numerator is W*C_boundary.
+    const VectorPolynomial boundary_polynomial = get_bezier_boundary();
+    VectorPolynomial numerator_polynomial = bernsteinProduct(boundary_polynomial, W);
+
+    // Add B_{i+1}^3 B_{j+1}^3 N_ij times the other three denominators.
+    for(int j = 0; j < 2; ++j)
+    {
+      for(int i = 0; i < 2; ++i)
+      {
+        // A single 1 at (i+1,j+1) represents B_{i+1}^3(u) B_{j+1}^3(v).
+        ScalarPolynomial interior_basis(3, 3);
+        interior_basis.getControlPoints().fill(typename ScalarPolynomial::PointType(T(0)));
+        interior_basis(i + 1, j + 1)[0] = T(1);
+
+        // Evaluate B_i(u) B_j(v) N_ij * (W/D_ij)
+        const VectorPolynomial interior_numerator_term =
+          bernsteinProduct(bernsteinProduct(N[i][j], denominator_products[i][j]), interior_basis);
+        addCoefficients(numerator_polynomial, interior_numerator_term);
+      }
+    }
+
+    // The denominator is W, expressed at the numerator's bidegree.
+    ScalarPolynomial denominator_polynomial = W;
+    denominator_polynomial.degreeElevate(7, 7);
+
+    // --- Assemble the final rational bidegree-(7,7) Bezier patch --------
+    constexpr int ORD = 7;
+    BezierPatch<T, 3> bpatch(ORD, ORD);
+    bpatch.makeRational();
+
+    // Set the control point and weight for each non-corner node.
+    // This is because the corner weights are zero by construction,
+    //  and must be handled separately.
+    for(int l = 0; l <= ORD; ++l)
+    {
+      for(int k = 0; k <= ORD; ++k)
+      {
+        const bool isCorner = (k == 0 || k == ORD) && (l == 0 || l == ORD);
+        const T w = denominator_polynomial(k, l)[0];
+        if(isCorner)
+        {
+          SLIC_ASSERT(w == T(0));
+          continue;
+        }
+        SLIC_ASSERT(w > T(0));
+
+        bpatch(k, l).array() = numerator_polynomial(k, l).array() / w;
+        bpatch.setWeight(k, l, w);
+      }
+    }
+
+    // Set the corners manually. We enforce that edge-adjacent nodes
+    //  match exactly to correct any floating point errors.
+    // This ensures the result is continuous at the vertices.
+    constexpr int corner_nodes[4][2] = {{0, 0}, {ORD, 0}, {ORD, ORD}, {0, ORD}};
+    for(int corner_idx = 0; corner_idx < 4; ++corner_idx)
+    {
+      const auto& cn = corner_nodes[corner_idx];
+      const int k = cn[0];
+      const int l = cn[1];
+
+      // Pick the neighbors based on corners
+      const int dk = (k == 0) ? 1 : -1;  // step toward the interior in u
+      const int dl = (l == 0) ? 1 : -1;  // step toward the interior in v
+      const PointType& P = getCorner(corner_idx);
+      bpatch(k, l) = P;
+      bpatch(k + dk, l) = P;
+      bpatch(k, l + dl) = P;
+
+      bpatch.setWeight(k, l, T(0));
+    }
+
+    SLIC_ASSERT(bpatch.isValidBezier());
+    return bpatch;
   }
 
   /*!
@@ -552,6 +815,8 @@ public:
    *
    * \param [in] u Parameter value on the first axis
    * \param [in] v Parameter value on the second axis
+   * \note At a corner this returns the symmetric convention from
+   * evaluateSecondDerivatives(), since the mixed derivative is not unique.
    */
   VectorType dudv(T u, T v) const
   {
@@ -648,8 +913,7 @@ private:
     const T um = T(1) - u;
     const T vm = T(1) - v;
 
-    // For each interior point (i,j), select which corner's tangents to use.
-    // This mapping matches the explicit construction used in evaluate():
+    // For each interior point (i,j), select which corner's tangents to use:
     //   (0,0)->corner0, (1,0)->corner1, (0,1)->corner3, (1,1)->corner2
     static constexpr int corner_of[2][2] = {{0, 3}, {1, 2}};
 
@@ -668,16 +932,22 @@ private:
         PointType tPrev, tNext;
         getTangentsByCorner(corner, tPrev, tNext);
 
-        // Corner parity determines which tangent is blended with which weight
-        // (see explicit mapping in evaluate()).
-        const bool swap = (corner % 2 == 0);  // corners 0 and 2
-        const PointType& A = swap ? tNext : tPrev;
-        const PointType& B = swap ? tPrev : tNext;
+        // A receives the u weight and B the v weight. Since edges run
+        // counterclockwise, u uses the following edge at corners 0 and 2,
+        // and the preceding edge at corners 1 and 3.
+        const bool u_uses_following_edge = (corner % 2 == 0);
+        const PointType& A = u_uses_following_edge ? tNext : tPrev;
+        const PointType& B = u_uses_following_edge ? tPrev : tNext;
 
         const T denom = wa + wb;
         if(axom::utilities::isNearlyEqual(denom, T(0), PRIMAL_TINY))
         {
-          out.Q[i][j] = A;
+          // The blending function has no unique limit at this corner.
+          // In particular, there is no single mixed second derivative exactly at the corner,
+          //  so we use a symmetric midpoint convention here instead.
+          // Its bicubic basis vanishes to second order, so the surface position and first
+          //  are unaffected by this ambiguity.
+          out.Q[i][j] = PointType((A.array() + B.array()) / T(2));
           out.Q_u[i][j] = VectorType(T(0));
           out.Q_v[i][j] = VectorType(T(0));
           out.Q_uu[i][j] = VectorType(T(0));
@@ -742,13 +1012,17 @@ private:
    * \brief Copies the Gregory boundary into a bicubic Bezier patch
    *
    * The returned patch has its 12 exterior control points initialized from the Gregory
-   * patch boundary. The four interior control points are intentionally left uninitialized.
+   * patch boundary. The four interior control points are set to zero.
    * 
    * \sa set_bezier_interior(BezierPatch<T, 3>&, const PointType[2][2])
    */
   BezierPatch<T, 3> get_bezier_boundary() const
   {
     BezierPatch<T, 3> bpatch(3, 3);
+    bpatch(1, 1) = PointType(T(0));
+    bpatch(2, 1) = PointType(T(0));
+    bpatch(1, 2) = PointType(T(0));
+    bpatch(2, 2) = PointType(T(0));
 
     bpatch(0, 0) = getCorner(0);
     bpatch(1, 0) = getBoundaryPoint(0, 1);

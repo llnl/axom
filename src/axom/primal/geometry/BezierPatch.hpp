@@ -25,6 +25,7 @@
 #include "axom/primal/operators/squared_distance.hpp"
 
 #include <ostream>
+#include <limits>
 
 namespace axom
 {
@@ -50,9 +51,10 @@ std::ostream& operator<<(std::ostream& os, const BezierPatch<T, NDIMS>& bPatch);
  * The patch is approximated by the control points,
  * parametrized from u=0 to u=1 and v=0 to v=1.
  * 
- * Contains a 2D array of positive weights to represent a rational Bezier patch.
+ * Contains a 2D array of nonnegative weights to represent a rational Bezier patch.
  * Polynomial (nonrational) Bezier patches are identified by an empty weights array.
  * 
+ * A "valid" patch is one which is continuous over the parametric domain.
  * A default-constructed patch will have order -1 in both directions, and is "invalid".
  * Arrays of nodes and weights will be empty, and most methods are invalid.
  * 
@@ -106,7 +108,13 @@ public:
    * 
    * Rational patches are identified by a non-empty weights array, 
    * and nonrational patches by an empty weights array.
-   * All weights must be greater than 0 in a rational patch.
+   *
+   * Rational weights must be nonnegative. A zero weight at a noncorner node
+   * removes that control point from the surface. At a zero-weight corner, both
+   * adjacent control points must be active and equal to each other. Otherwise,
+   * the surface is not continuous and therefore invalid. Consequently, a valid
+   * patch with a zero-weight corner must have both orders at least 1.
+   * The surface may not be differentiable at a zero-weight corner.
    */
 
   /**
@@ -149,7 +157,7 @@ public:
       SLIC_ASSERT(weights.data() != nullptr);
       SLIC_ASSERT(weights.shape()[0] == sz_u && weights.shape()[1] == sz_v);
       m_weights = weights;
-      SLIC_ASSERT(isValidRational());
+      SLIC_ASSERT(isValidBezier());
     }
   }
 
@@ -204,7 +212,7 @@ public:
    * \brief Constructor for a rational Bezier Patch from arrays of coordinates and weights
    *
    * \param [in] pts A 1D C-style array of (ord_u+1)*(ord_v+1) control points
-   * \param [in] weights A 1D C-style array of (ord_u+1)*(ord_v+1) positive weights
+   * \param [in] weights A 1D C-style array of (ord_u+1)*(ord_v+1) valid nonnegative weights
    * \param [in] ord_u, ord_v The patch's polynomial orders, both greater than or equal to zero
    *  
    * If \a weights is the null pointer, creates a nonrational curve
@@ -233,7 +241,7 @@ public:
    * \brief Constructor for a Rational Bezier Patch from 1D Axom arrays of coordinates and weights
    *
    * \param [in] pts A 1D Axom array of (ord_u+1)*(ord_v+1) control points
-   * \param [in] weights A 1D Axom array of (ord_u+1)*(ord_v+1) positive weights
+   * \param [in] weights A 1D Axom array of (ord_u+1)*(ord_v+1) valid nonnegative weights
    * \param [in] ord_u, ord_v The patch's polynomial orders, both greater than or equal to zero
    */
   BezierPatch(const CoordsVec& pts, const WeightsVec& weights, int ord_u, int ord_v)
@@ -360,12 +368,14 @@ public:
    * \param [in] vi The index of the weight in on the second axis
    * \param [in] weight The updated value of the weight
    * \pre Requires that the surface be rational
-   * \pre Requires that the weight be positive
+   * \pre Requires that the weight be nonnegative
+   *
+   * \warning Setting a corner weight to zero may make the surface discontinuous/invalid.
    */
   void setWeight(int ui, int vi, T weight)
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(weight > 0);
+    SLIC_ASSERT(weight >= T(0));
 
     m_weights(ui, vi) = weight;
   };
@@ -885,35 +895,39 @@ public:
    */
   BezierCurveType isocurve_u(T u) const
   {
+    SLIC_ASSERT(isValidBezier());
     using axom::utilities::lerp;
 
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
     BezierCurveType c(ord_v);
-    axom::Array<T> dCarray(ord_u + 1);
+
+    // A boundary row is already an isocurve, so copy its control points.
+    // For a rational patch, copy its weights too.
+    if(u == T(0) || u == T(1))
+    {
+      const int p = (u == T(0)) ? 0 : ord_u;
+      const bool rational = isRational();
+      if(rational)
+      {
+        c.makeRational();
+      }
+      for(int q = 0; q <= ord_v; ++q)
+      {
+        c[q] = m_controlPoints(p, q);
+        if(rational)
+        {
+          c.getWeights()[q] = m_weights(p, q);
+        }
+      }
+      return c;
+    }
 
     if(!isRational())
     {
-      // If looking for an edge, don't need to use De Casteljau
-      if(u == 0.0)
-      {
-        for(int q = 0; q <= ord_v; ++q)
-        {
-          c[q] = m_controlPoints(0, q);
-        }
-        return c;
-      }
-      if(u == 1.0)
-      {
-        for(int q = 0; q <= ord_v; ++q)
-        {
-          c[q] = m_controlPoints(ord_u, q);
-        }
-        return c;
-      }
-
-      // Otherwise, do De Casteljau along the u-axis
+      // Do De Casteljau along the u-axis for an interior isocurve.
+      axom::Array<T> dCarray(ord_u + 1);
       for(int q = 0; q <= ord_v; ++q)
       {
         for(int i = 0; i < NDIMS; ++i)
@@ -942,27 +956,7 @@ public:
     {
       c.makeRational();
 
-      // If looking for an edge, don't need to use De Casteljau
-      if(u == 0.0)
-      {
-        for(int q = 0; q <= ord_v; ++q)
-        {
-          c[q] = m_controlPoints(0, q);
-          c.setWeight(q, m_weights(0, q));
-        }
-        return c;
-      }
-      if(u == 1.0)
-      {
-        for(int q = 0; q <= ord_v; ++q)
-        {
-          c[q] = m_controlPoints(ord_u, q);
-          c.setWeight(q, m_weights(ord_u, q));
-        }
-        return c;
-      }
-
-      // Otherwise, do de Casteljau on the homogeneous control points
+      // Do de Casteljau on the homogeneous control points.
 
       // Store BezierPatch of projective weights, (wx, wy, wz)
       //  and BezierPatch of weights (w)
@@ -975,11 +969,20 @@ public:
 
       for(int q = 0; q <= ord_v; ++q)
       {
-        for(int i = 0; i < NDIMS; ++i)
+        const T weight = W[q][0];
+        if(weight == T(0))
         {
-          c[q][i] = P[q][i] / W[q][0];
-          c.setWeight(q, W[q][0]);
+          // An all-zero control row has no effect on the rational isocurve.
+          c[q] = m_controlPoints(0, q);
         }
+        else
+        {
+          for(int i = 0; i < NDIMS; ++i)
+          {
+            c[q][i] = P[q][i] / weight;
+          }
+        }
+        c.setWeight(q, weight);
       }
 
       return c;
@@ -994,35 +997,39 @@ public:
    */
   BezierCurveType isocurve_v(T v) const
   {
+    SLIC_ASSERT(isValidBezier());
     using axom::utilities::lerp;
 
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
     BezierCurveType c(ord_u);
-    axom::Array<T> dCarray(ord_v + 1);
+
+    // A boundary column is already an isocurve, so copy its control points
+    // and, for a rational patch, its weights directly.
+    if(v == T(0) || v == T(1))
+    {
+      const int q = (v == T(0)) ? 0 : ord_v;
+      const bool rational = isRational();
+      if(rational)
+      {
+        c.makeRational();
+      }
+      for(int p = 0; p <= ord_u; ++p)
+      {
+        c[p] = m_controlPoints(p, q);
+        if(rational)
+        {
+          c.getWeights()[p] = m_weights(p, q);
+        }
+      }
+      return c;
+    }
 
     if(!isRational())
     {
-      // If looking for an edge, don't need to use De Casteljau
-      if(v == 0.0)
-      {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          c[p] = m_controlPoints(p, 0);
-        }
-        return c;
-      }
-      if(v == 1.0)
-      {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          c[p] = m_controlPoints(p, ord_v);
-        }
-        return c;
-      }
-
-      // Otherwise, do De Casteljau along the u-axis
+      // Do De Casteljau along the v-axis for an interior isocurve.
+      axom::Array<T> dCarray(ord_v + 1);
       for(int p = 0; p <= ord_u; ++p)
       {
         for(int i = 0; i < NDIMS; ++i)
@@ -1051,27 +1058,7 @@ public:
     {
       c.makeRational();
 
-      // If looking for an edge, don't need to use De Casteljau
-      if(v == 0.0)
-      {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          c[p] = m_controlPoints(p, 0);
-          c.setWeight(p, m_weights(p, 0));
-        }
-        return c;
-      }
-      if(v == 1.0)
-      {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          c[p] = m_controlPoints(p, ord_v);
-          c.setWeight(p, m_weights(p, ord_v));
-        }
-        return c;
-      }
-
-      // Otherwise, do de Casteljau on the homogeneous control points
+      // Do de Casteljau on the homogeneous control points.
 
       // Store BezierPatch of projective weights, (wx, wy, wz)
       //  and BezierPatch of weights (w)
@@ -1084,11 +1071,20 @@ public:
 
       for(int p = 0; p <= ord_u; ++p)
       {
-        for(int i = 0; i < NDIMS; ++i)
+        const T weight = W[p][0];
+        if(weight == T(0))
         {
-          c[p][i] = P[p][i] / W[p][0];
-          c.setWeight(p, W[p][0]);
+          // An all-zero control column has no effect on the rational isocurve.
+          c[p] = m_controlPoints(p, 0);
         }
+        else
+        {
+          for(int i = 0; i < NDIMS; ++i)
+          {
+            c[p][i] = P[p][i] / weight;
+          }
+        }
+        c.setWeight(p, weight);
       }
 
       return c;
@@ -1106,6 +1102,16 @@ public:
    */
   PointType evaluate(T u, T v) const
   {
+    SLIC_ASSERT(isValidBezier());
+
+    // Corner values are their control points, even at valid zero-weight corners.
+    if((u == T(0) || u == T(1)) && (v == T(0) || v == T(1)))
+    {
+      const int p = u == T(0) ? 0 : getOrder_u();
+      const int q = v == T(0) ? 0 : getOrder_v();
+      return m_controlPoints(p, q);
+    }
+
     if(getOrder_u() >= getOrder_v())
     {
       return isocurve_u(u).evaluate(v);
@@ -1126,6 +1132,10 @@ public:
    * \param [out] Dv The vector value of S_v(u, v)
    *
    * \note We typically evaluate the patch at \a u and \a v between 0 and 1
+   *
+   * \note At a zero-weight corner, we take Du and Dv to be the unique derivatives
+   * along their respective boundary edges, although this is (in general) not a unique partial
+   * derivative of the surface itself, which may not be differentiable at the corner.
    */
   void evaluateFirstDerivatives(T u,
                                 T v,
@@ -1133,6 +1143,16 @@ public:
                                 Vector<T, NDIMS>& Du,
                                 Vector<T, NDIMS>& Dv) const
   {
+    if(isZeroWeightCornerAt(u, v))
+    {
+      // At a zero-weight corner, get first derivatives directly
+      //  from the isocurves
+      eval = evaluate(u, v);
+      Du = isocurve_v(v).dt(u);
+      Dv = isocurve_u(u).dt(v);
+      return;
+    }
+
     using axom::utilities::lerp;
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
@@ -1285,6 +1305,11 @@ public:
    * \param [out] DuDv The vector value of S_uv(u, v) == S_vu(u, v)
    *
    * \note We typically evaluate the patch at \a u and \a v between 0 and 1
+   *
+   * \note At a zero-weight corner, we take Du and Dv to be the unique derivatives
+   * along their respective boundary edges, although this is (in general) not a unique partial
+   * derivative of the surface itself, which may not be differentiable at the corner.
+   * For this reason, a mixed derivative at a zero-weight corner issues a warning.
    */
   void evaluateLinearDerivatives(T u,
                                  T v,
@@ -1293,6 +1318,16 @@ public:
                                  Vector<T, NDIMS>& Dv,
                                  Vector<T, NDIMS>& DuDv) const
   {
+    if(isZeroWeightCornerAt(u, v))
+    {
+      evaluateFirstDerivatives(u, v, eval, Du, Dv);
+      SLIC_WARNING("BezierPatch mixed derivative is undefined at a zero-weight corner");
+      for(int d = 0; d < NDIMS; ++d)
+      {
+        DuDv[d] = std::numeric_limits<T>::quiet_NaN();
+      }
+      return;
+    }
     using axom::utilities::lerp;
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
@@ -1452,6 +1487,11 @@ public:
    * \param [out] DuDv The vector value of S_uv(u, v) == S_vu(u, v)
    *
    * \note We typically evaluate the patch at \a u and \a v between 0 and 1
+   *
+   * \note At a zero-weight corner, we take Du, DuDu, Dv, and DvDv to be the unique derivatives
+   * along their respective boundary edges, although this is (in general) not a unique partial
+   * derivative of the surface itself, which may not be differentiable at the corner.
+   * For this reason, a mixed derivative at a zero-weight corner issues a warning.
    */
   void evaluateSecondDerivatives(T u,
                                  T v,
@@ -1462,6 +1502,18 @@ public:
                                  Vector<T, NDIMS>& DvDv,
                                  Vector<T, NDIMS>& DuDv) const
   {
+    if(isZeroWeightCornerAt(u, v))
+    {
+      evaluateFirstDerivatives(u, v, eval, Du, Dv);
+      DuDu = dudu(u, v);
+      DvDv = dvdv(u, v);
+      SLIC_WARNING("BezierPatch mixed derivative is undefined at a zero-weight corner");
+      for(int d = 0; d < NDIMS; ++d)
+      {
+        DuDv[d] = std::numeric_limits<T>::quiet_NaN();
+      }
+      return;
+    }
     using axom::utilities::lerp;
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
@@ -1739,12 +1791,28 @@ public:
    *
    * \param [in] u Parameter value at which to evaluate on the first axis
    * \param [in] v Parameter value at which to evaluate on the second axis
-   * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
+   * \return vec The vector value of S_uv(u, v)
    *
    * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   *
+   * For a differentiable surface, S_uv(u, v) == S_vu(u, v)
+   *
+   * \warning A mixed derivative at a zero-weight corner is not generally defined.
+   * Requesting one issues a warning.
    */
   VectorType dudv(T u, T v) const
   {
+    if(isZeroWeightCornerAt(u, v))
+    {
+      SLIC_ASSERT(isValidBezier());
+      SLIC_WARNING("BezierPatch mixed derivative is undefined at a zero-weight corner");
+      VectorType mixed;
+      for(int d = 0; d < NDIMS; ++d)
+      {
+        mixed[d] = std::numeric_limits<T>::quiet_NaN();
+      }
+      return mixed;
+    }
     using axom::utilities::lerp;
 
     const int ord_u = getOrder_u();
@@ -1887,9 +1955,14 @@ public:
    *
    * \param [in] u Parameter value at which to evaluate on the first axis
    * \param [in] v Parameter value at which to evaluate on the second axis
-   * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
+   * \return vec The vector value of S_vu(u, v)
    *
    * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   *
+   * For a differentiable surface, S_uv(u, v) == S_vu(u, v)
+   *
+   * \warning A mixed derivative at a zero-weight corner is not generally defined.
+   * Requesting one issues a warning.
    */
   VectorType dvdu(T u, T v) const { return dudv(u, v); }
 
@@ -1901,9 +1974,16 @@ public:
    * \return vec the normal vector of the Bezier patch at (u, v)
    *
    * \note We typically find the normal of the patch at \a u and \a v between 0 and 1
+   *
+   * \warning At a zero-weight corner, this is the cross product of the two edge
+   * partial derivatives, and NOT a well defined surface normal, which may not exist
+   * at a zero-weight corner.
    */
   VectorType normal(T u, T v) const
   {
+    SLIC_WARNING_IF(hasZeroWeightCorner(),
+                    "BezierPatch surface normal is undefined at a zero-weight corner");
+
     Point<T, NDIMS> eval;
     Vector<T, NDIMS> Du, Dv;
     evaluateFirstDerivatives(u, v, eval, Du, Dv);
@@ -1924,6 +2004,9 @@ public:
    * \param [out] p2 Second output Bezier patch
    *
    * \pre Parameter \a uv must be between 0 and 1
+   *
+   * \note For patches with zero-weight corners, splitting at an endpoint
+   * returns the original patch and one invalid patch.
    */
   void split(T uv, int axis, BezierPatch& p1, BezierPatch& p2) const
   {
@@ -1939,9 +2022,35 @@ public:
     }
   }
 
-  /// Split the patch along a fixed value of u
+  /*!
+   * \brief Split the Bezier surface in two along the u direction
+   *
+   * \note If u is not strictly interior while the surface has a zero-weight corner,
+   *  will return one invalid Bezier patch and the original surface
+   */
   void split_u(T u, BezierPatch& p1, BezierPatch& p2) const
   {
+    SLIC_ASSERT(isValidBezier());
+
+    if(hasZeroWeightCorner())
+    {
+      // If there will be a degenerate sub-surface, return an empty surface
+      //  and the original surface.
+      if(u <= T(0))
+      {
+        p2 = *this;
+        p1 = BezierPatch();
+        return;
+      }
+
+      if(u >= T(1))
+      {
+        p1 = *this;
+        p2 = BezierPatch();
+        return;
+      }
+    }
+
     using axom::utilities::lerp;
 
     const int ord_u = getOrder_u();
@@ -1969,13 +2078,17 @@ public:
 
           for(int k = 0; k <= end; ++k)
           {
-            double temp_weight = lerp(p2.getWeight(k, q), p2.getWeight(k + 1, q), u);
+            const T temp_weight = lerp(p2.getWeight(k, q), p2.getWeight(k + 1, q), u);
 
             for(int i = 0; i < NDIMS; ++i)
             {
-              p2(k, q)[i] =
-                lerp(p2.getWeight(k, q) * p2(k, q)[i], p2.getWeight(k + 1, q) * p2(k + 1, q)[i], u) /
-                temp_weight;
+              // Skip the weight if zero
+              if(temp_weight > T(0))
+              {
+                p2(k, q)[i] =
+                  lerp(p2.getWeight(k, q) * p2(k, q)[i], p2.getWeight(k + 1, q) * p2(k + 1, q)[i], u) /
+                  temp_weight;
+              }
             }
 
             p2.setWeight(k, q, temp_weight);
@@ -2007,10 +2120,40 @@ public:
         }
       }
     }
+
+    p1.enforceCornerContinuity();
+    p2.enforceCornerContinuity();
   }
 
+  /*!
+   * \brief Split the Bezier surface in two along the v direction
+   *
+   * \note If u is not strictly interior while the surface has a zero-weight corner,
+   *  will return one invalid Bezier patch and the original surface
+   */
   void split_v(T v, BezierPatch& p1, BezierPatch& p2) const
   {
+    SLIC_ASSERT(isValidBezier());
+
+    if(hasZeroWeightCorner())
+    {
+      // If there will be a degenerate sub-surface, return an empty surface
+      //  and the original surface.
+      if(v <= T(0))
+      {
+        p2 = *this;
+        p1 = BezierPatch();
+        return;
+      }
+
+      if(v >= T(1))
+      {
+        p1 = *this;
+        p2 = BezierPatch();
+        return;
+      }
+    }
+
     using axom::utilities::lerp;
 
     const int ord_u = getOrder_u();
@@ -2038,13 +2181,16 @@ public:
 
           for(int k = 0; k <= end; ++k)
           {
-            double temp_weight = lerp(p2.getWeight(p, k), p2.getWeight(p, k + 1), v);
+            const T temp_weight = lerp(p2.getWeight(p, k), p2.getWeight(p, k + 1), v);
 
             for(int i = 0; i < NDIMS; ++i)
             {
-              p2(p, k)[i] =
-                lerp(p2.getWeight(p, k) * p2(p, k)[i], p2.getWeight(p, k + 1) * p2(p, k + 1)[i], v) /
-                temp_weight;
+              if(temp_weight > T(0))
+              {
+                p2(p, k)[i] =
+                  lerp(p2.getWeight(p, k) * p2(p, k)[i], p2.getWeight(p, k + 1) * p2(p, k + 1)[i], v) /
+                  temp_weight;
+              }
             }
 
             p2.setWeight(p, k, temp_weight);
@@ -2076,6 +2222,9 @@ public:
         }
       }
     }
+
+    p1.enforceCornerContinuity();
+    p2.enforceCornerContinuity();
   }
 
   /*!
@@ -2165,9 +2314,22 @@ public:
   }
 
 private:
-  /// Check that the weights used are positive, and
+  /// Returns whether the parameter pair identifies a zero-weight corner.
+  bool isZeroWeightCornerAt(T u, T v) const
+  {
+    if(!isRational() || (u != T(0) && u != T(1)) || (v != T(0) && v != T(1)))
+    {
+      return false;
+    }
+    const int p = u == T(0) ? 0 : getOrder_u();
+    const int q = v == T(0) ? 0 : getOrder_v();
+    return m_weights(p, q) == T(0);
+  }
+
+public:
+  /// Check that the weights used are valid, and
   ///  that there is one for each control node
-  bool isValidRational() const
+  bool isValidBezier() const
   {
     if(!isRational())
     {
@@ -2186,20 +2348,117 @@ private:
     {
       for(int q = 0; q <= ord_v; ++q)
       {
-        if(m_weights(p, q) <= 0)
+        if(!hasValidWeight(p, q))
         {
           return false;
         }
       }
     }
-
     return true;
+  }
+
+private:
+  /*!
+   * \brief Returns whether a node's weight sufficiently guarantees continuity
+   *
+   * The nodes of a nonrational patch are always valid.
+   * Positive weights are valid at every node.
+   * A zero weight is valid at any noncorner node. At a corner, its two
+   * edge-adjacent weights must be positive and their points equal the corner.
+   */
+  bool hasValidWeight(int p, int q) const
+  {
+    if(!isRational())
+    {
+      return true;
+    }
+
+    const T weight = m_weights(p, q);
+
+    // Every positive weight is valid
+    if(weight > T(0))
+    {
+      return true;
+    }
+
+    // Negative and unordered weights are invalid.
+    if(!(weight == T(0)))
+    {
+      return false;
+    }
+
+    const int ord_u = getOrder_u();
+    const int ord_v = getOrder_v();
+    if((p != 0 && p != ord_u) || (q != 0 && q != ord_v))
+    {
+      return true;
+    }
+
+    // Each incident edge needs a distinct positive-weight neighbor.
+    // The adjacent point equalities below ensure continuity.
+    if(ord_u < 1 || ord_v < 1)
+    {
+      return false;
+    }
+
+    const int dp = p == 0 ? 1 : -1;
+    const int dq = q == 0 ? 1 : -1;
+    // If the weight is zero, the adjacent weights must be non-zero, and
+    //  the corresponding control points must match the corner node.
+    return (m_weights(p + dp, q) > T(0)) && (m_weights(p, q + dq) > T(0)) &&
+      (m_controlPoints(p + dp, q) == m_controlPoints(p, q)) &&
+      (m_controlPoints(p, q + dq) == m_controlPoints(p, q));
+  }
+
+  /*!
+   * \brief Restores exact point equality at the neighbors of zero-weight corners.
+   *
+   * After subdivision, the neighbors of corners with zero-weight coincide in
+   * exact arithmetic for a valid input patch, but may differ numericcally.
+   * Copy the corner to both neighbors to ensure continuity.
+   */
+  void enforceCornerContinuity()
+  {
+    if(!isRational())
+    {
+      return;
+    }
+
+    const int nu = getOrder_u(), nv = getOrder_v();
+    const int corners[4][2] = {{0, 0}, {nu, 0}, {0, nv}, {nu, nv}};
+    for(const auto& c : corners)
+    {
+      const int p = c[0], q = c[1];
+      if(m_weights(p, q) != T(0))
+      {
+        continue;
+      }
+      SLIC_ASSERT(nu >= 1 && nv >= 1);
+      const int dp = p == 0 ? 1 : -1;
+      const int dq = q == 0 ? 1 : -1;
+      SLIC_ASSERT(m_weights(p + dp, q) > T(0) && m_weights(p, q + dq) > T(0));
+      m_controlPoints(p + dp, q) = m_controlPoints(p, q);
+      m_controlPoints(p, q + dq) = m_controlPoints(p, q);
+    }
+  }
+
+  /// !\brief Check if the patch has a zero weight corner
+  bool hasZeroWeightCorner() const
+  {
+    if(!isRational())
+    {
+      return false;
+    }
+
+    const int ord_u = getOrder_u(), ord_v = getOrder_v();
+    return (m_weights(0, 0) == T(0)) || (m_weights(ord_u, 0) == T(0)) ||
+      (m_weights(0, ord_v) == T(0)) || (m_weights(ord_u, ord_v) == T(0));
   }
 
   void fill_projective_patches(BezierPatch<T, NDIMS>& projective, BezierPatch<T, 1>& weights) const
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(isValidRational());
+    SLIC_ASSERT(isValidBezier());
 
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();

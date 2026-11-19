@@ -13,11 +13,13 @@
 
 #include "axom/core/StackArray.hpp"
 #include "axom/slic.hpp"
+#include "axom/slic/interface/slic.hpp"
 
 #include "axom/primal/geometry/BezierPatch.hpp"
 #include "axom/primal/geometry/BezierTriangle.hpp"
 #include "axom/primal/geometry/GregoryPatch.hpp"
 #include "axom/primal/geometry/GregoryTriangle.hpp"
+#include "axom/primal/geometry/Triangle.hpp"
 
 #include <sstream>
 
@@ -193,6 +195,7 @@ TEST(primal_gregorypatch, evaluate)
   const BezierPatchType bPatch = make_sample_bezier_patch();
   const GregoryPatchType gPatch(bPatch);
 
+  // A Gregory patch built from a Bezier patch reproduces its sampled geometry.
   const double uValues[] = {0.0, 0.1, 0.25, 0.3, 0.5, 0.7, 0.75, 0.8, 1.0};
   const double vValues[] = {0.0, 0.1, 0.25, 0.3, 0.5, 0.7, 0.75, 0.8, 1.0};
 
@@ -208,6 +211,104 @@ TEST(primal_gregorypatch, evaluate)
       }
     }
   }
+}
+
+TEST(primal_gregorypatch, to_bezier_patch)
+{
+  PatchCoordsVec controls = GregoryPatchType(make_sample_bezier_patch()).getControlPoints();
+  controls[12][2] += 0.4;
+  controls[17][0] -= 0.2;
+
+  // Perturb the Gregory tangents to get a non-trivial rational conversion.
+  const GregoryPatchType gregory(controls);
+  const BezierPatchType bezier = gregory.toBezierPatch();
+  ASSERT_EQ(bezier.getOrder_u(), 7);
+  ASSERT_EQ(bezier.getOrder_v(), 7);
+  ASSERT_TRUE(bezier.isValidBezier());
+  EXPECT_TRUE(make_sample_bezier_patch().isValidBezier());
+  BezierPatchType positive_corner = bezier;
+  positive_corner.setWeight(0, 0, 1.0);
+  EXPECT_TRUE(positive_corner.isValidBezier());
+
+  const int weight_row[8] = {0, 630, 1155, 1449, 1449, 1155, 630, 0};
+  // Converted boundary weights have the expected zero-corner profile.
+  for(int j = 0; j <= 7; ++j)
+  {
+    EXPECT_NEAR(bezier.getWeight(0, j), weight_row[j] / 2205.0, 1e-14);
+  }
+
+  const double params[] = {0.0, 1e-5, 0.17, 0.43, 0.76, 1.0};
+  // The rational patch matches Gregory evaluation across the domain.
+  for(double u : params)
+  {
+    for(double v : params)
+    {
+      const PointType expected = gregory.evaluate(u, v);
+      const PointType actual = bezier.evaluate(u, v);
+      for(int d = 0; d < 3; ++d)
+      {
+        EXPECT_NEAR(actual[d], expected[d], 1e-10);
+      }
+    }
+  }
+
+  const double corners[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+  // Both representations use the same first-derivative corner convention.
+  for(const auto& corner : corners)
+  {
+    PointType g_eval, b_eval;
+    VectorType g_du, g_dv, b_du, b_dv;
+    gregory.evaluateFirstDerivatives(corner[0], corner[1], g_eval, g_du, g_dv);
+    bezier.evaluateFirstDerivatives(corner[0], corner[1], b_eval, b_du, b_dv);
+    for(int d = 0; d < 3; ++d)
+    {
+      EXPECT_NEAR(b_du[d], g_du[d], 1e-10);
+      EXPECT_NEAR(b_dv[d], g_dv[d], 1e-10);
+    }
+  }
+
+  for(double edge_param : {0.0, 1.0})
+  {
+    const auto edge_u = bezier.isocurve_u(edge_param);
+    const auto edge_v = bezier.isocurve_v(edge_param);
+    EXPECT_TRUE(edge_u.isValidBezier());
+    EXPECT_TRUE(edge_v.isValidBezier());
+    EXPECT_EQ(edge_u[0], bezier.evaluate(edge_param, 0.0));
+    EXPECT_EQ(edge_u[bezier.getOrder_v()], bezier.evaluate(edge_param, 1.0));
+    EXPECT_EQ(edge_v[0], bezier.evaluate(0.0, edge_param));
+    EXPECT_EQ(edge_v[bezier.getOrder_u()], bezier.evaluate(1.0, edge_param));
+  }
+}
+
+TEST(primal_gregorypatch, zero_weight_corner_split_at_boundary)
+{
+  const BezierPatchType bezier = GregoryPatchType(make_sample_bezier_patch()).toBezierPatch();
+  const BezierPatchType invalid;
+  BezierPatchType first, second;
+
+  bezier.split_u(0.0, first, second);
+  EXPECT_EQ(first, invalid);
+  EXPECT_EQ(second, bezier);
+
+  bezier.split_u(-0.1, first, second);
+  EXPECT_EQ(first, invalid);
+  EXPECT_EQ(second, bezier);
+
+  bezier.split_u(1.0, first, second);
+  EXPECT_EQ(first, bezier);
+  EXPECT_EQ(second, invalid);
+
+  bezier.split_v(0.0, first, second);
+  EXPECT_EQ(first, invalid);
+  EXPECT_EQ(second, bezier);
+
+  bezier.split_v(1.0, first, second);
+  EXPECT_EQ(first, bezier);
+  EXPECT_EQ(second, invalid);
+
+  bezier.split_v(1.1, first, second);
+  EXPECT_EQ(first, bezier);
+  EXPECT_EQ(second, invalid);
 }
 
 //------------------------------------------------------------------------------
@@ -228,6 +329,7 @@ TEST(primal_gregorypatch, derivatives)
   gPatch.evaluateSecondDerivatives(u, v, gEval, gDu, gDv, gDuDu, gDvDv, gDuDv);
   bPatch.evaluateSecondDerivatives(u, v, bEval, bDu, bDv, bDuDu, bDvDv, bDuDv);
 
+  // A Gregory patch made from Bezier data retains all first and second derivatives.
   for(int dim = 0; dim < 3; ++dim)
   {
     EXPECT_NEAR(gEval[dim], bEval[dim], 1e-12);
@@ -242,6 +344,37 @@ TEST(primal_gregorypatch, derivatives)
     EXPECT_NEAR(gDvDv[dim], bDvDv[dim], 1e-12);
     EXPECT_NEAR(gDuDv[dim], bDuDv[dim], 1e-12);
   }
+}
+
+TEST(primal_gregorypatch, corner_mixed_derivative_convention)
+{
+  const GregoryPatchType base(make_sample_bezier_patch());
+  GregoryPatchType changed = base;
+  changed.getTangent(0, 0)[2] += 2.0;
+
+  PointType base_eval, changed_eval;
+  VectorType base_du, base_dv, base_du_du, base_dv_dv, base_du_dv;
+  VectorType changed_du, changed_dv, changed_du_du, changed_dv_dv, changed_du_dv;
+  base.evaluateSecondDerivatives(0.0, 0.0, base_eval, base_du, base_dv, base_du_du, base_dv_dv, base_du_dv);
+  changed.evaluateSecondDerivatives(0.0,
+                                    0.0,
+                                    changed_eval,
+                                    changed_du,
+                                    changed_dv,
+                                    changed_du_du,
+                                    changed_dv_dv,
+                                    changed_du_dv);
+
+  EXPECT_EQ(changed_eval, base_eval);
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(changed_du[d], base_du[d], 1e-12);
+    EXPECT_NEAR(changed_dv[d], base_dv[d], 1e-12);
+    EXPECT_NEAR(changed_du_du[d], base_du_du[d], 1e-12);
+    EXPECT_NEAR(changed_dv_dv[d], base_dv_dv[d], 1e-12);
+  }
+  // B_1^3(u) B_1^3(v) contributes 9*u*v; midpoint Q shifts by half of 2.
+  EXPECT_NEAR(changed_du_dv[2] - base_du_dv[2], 9.0, 1e-12);
 }
 
 //------------------------------------------------------------------------------
@@ -303,6 +436,41 @@ TEST(primal_gregorytriangle, array_constructors)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_gregorytriangle, counterclockwise_control_net)
+{
+  const BezierTriangleType bezier = make_sample_bezier_triangle();
+  const TriangleCoordsVec expected = {bezier(0, 0),
+                                      bezier(4, 0),
+                                      bezier(0, 4),
+                                      bezier(3, 1),
+                                      bezier(2, 2),
+                                      bezier(1, 3),
+                                      bezier(0, 3),
+                                      bezier(0, 2),
+                                      bezier(0, 1),
+                                      bezier(1, 0),
+                                      bezier(2, 0),
+                                      bezier(3, 0),
+                                      bezier(2, 1),
+                                      bezier(1, 2),
+                                      bezier(1, 2),
+                                      bezier(1, 1),
+                                      bezier(1, 1),
+                                      bezier(2, 1)};
+
+  const GregoryTriangleType triangle(bezier);
+  check_triangle_control_points(triangle, expected);
+
+  const GregoryTriangleType from_array(expected);
+  const CoordType params[3][2] = {{0.0, 0.0}, {0.2, 0.3}, {1.0, 0.0}};
+  for(const auto& param : params)
+  {
+    EXPECT_TRUE(from_array.evaluate(param[0], param[1])
+                  .isNearlyEqual(bezier.evaluate(param[0], param[1]), 1e-12));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_gregorytriangle, corner_vector_constructor)
 {
   SLIC_INFO("Testing Gregory triangle corner and vector constructor");
@@ -318,11 +486,6 @@ TEST(primal_gregorytriangle, corner_vector_constructor)
     VectorType {-0.2, 0.1, 1.0},
     VectorType {0.2, 0.1, 1.0},
   };
-  const axom::StackArray<PointType, 3> expected = {
-    PointType {0.595755158976850, 0.197859791673672, -0.036055232155618},
-    PointType {0.387823764652246, 0.488417460563691, -0.167444863129867},
-    PointType {0.656939362779253, 0.325809536866373, -0.092898244366454},
-  };
   const axom::StackArray<axom::StackArray<CoordType, 2>, 3> params = {
     axom::StackArray<CoordType, 2> {0.2, 0.3},
     axom::StackArray<CoordType, 2> {0.5, 0.2},
@@ -332,20 +495,18 @@ TEST(primal_gregorytriangle, corner_vector_constructor)
   const GregoryTriangleType triangle(axom::ArrayView<const PointType>(corners.data(), 3),
                                      axom::ArrayView<const VectorType>(normals.data(), 3));
   EXPECT_TRUE(triangle.evaluate(0.0, 0.0).isNearlyEqual(corners[0], eps));
-  EXPECT_TRUE(triangle.evaluate(0.0, 1.0).isNearlyEqual(corners[1], eps));
-  EXPECT_TRUE(triangle.evaluate(1.0, 0.0).isNearlyEqual(corners[2], eps));
+  EXPECT_TRUE(triangle.evaluate(1.0, 0.0).isNearlyEqual(corners[1], eps));
+  EXPECT_TRUE(triangle.evaluate(0.0, 1.0).isNearlyEqual(corners[2], eps));
 
+  EXPECT_EQ(triangle.getCorner(0), corners[0]);
+  EXPECT_EQ(triangle.getCorner(1), corners[1]);
+  EXPECT_EQ(triangle.getCorner(2), corners[2]);
   EXPECT_EQ(triangle.getBoundaryPoint(0, 0), corners[1]);
   EXPECT_EQ(triangle.getBoundaryPoint(0, 4), corners[2]);
   EXPECT_EQ(triangle.getBoundaryPoint(1, 0), corners[2]);
   EXPECT_EQ(triangle.getBoundaryPoint(1, 4), corners[0]);
   EXPECT_EQ(triangle.getBoundaryPoint(2, 0), corners[0]);
   EXPECT_EQ(triangle.getBoundaryPoint(2, 4), corners[1]);
-  for(int i = 0; i < 3; ++i)
-  {
-    EXPECT_TRUE(triangle.evaluate(params[i][0], params[i][1]).isNearlyEqual(expected[i], eps));
-  }
-
   // The construction uses normal directions, not normal magnitudes,
   //  so the result should be the same regardles of normal scaling
   axom::StackArray<VectorType, 3> scaled_normals = normals;
@@ -359,8 +520,31 @@ TEST(primal_gregorytriangle, corner_vector_constructor)
     axom::ArrayView<const VectorType>(scaled_normals.data(), 3));
   for(int i = 0; i < 3; ++i)
   {
-    EXPECT_TRUE(scaled_triangle.evaluate(params[i][0], params[i][1]).isNearlyEqual(expected[i], eps));
+    EXPECT_TRUE(scaled_triangle.evaluate(params[i][0], params[i][1])
+                  .isNearlyEqual(triangle.evaluate(params[i][0], params[i][1]), eps));
   }
+}
+
+TEST(primal_gregorytriangle, vertex_winding_matches_surface_normal)
+{
+  BezierTriangleType planar(4);
+  for(int i = 0; i <= 4; ++i)
+  {
+    for(int j = 0; j <= 4 - i; ++j)
+    {
+      planar(i, j) = PointType {i / 4.0, j / 4.0, 0.0};
+    }
+  }
+
+  const GregoryTriangleType surface(planar);
+  // The vertex triangle and the surface derivative use the same orientation.
+  const primal::Triangle<double, 3> vertices(surface.getVertex(0),
+                                             surface.getVertex(1),
+                                             surface.getVertex(2));
+  const auto triangle_normal = vertices.normal();
+  EXPECT_GT(triangle_normal.dot(surface.normal(0.25, 0.25)), 0.0);
+  EXPECT_GT(triangle_normal.dot(surface.normal(0.0, 0.0)), 0.0);
+  EXPECT_GT(triangle_normal.dot(planar.normal(0.25, 0.25)), 0.0);
 }
 
 //------------------------------------------------------------------------------
@@ -371,6 +555,7 @@ TEST(primal_gregorytriangle, evaluate)
   const BezierTriangleType bTri = make_sample_bezier_triangle();
   const GregoryTriangleType gTri(bTri);
 
+  // Boundary and interior samples reproduce the source Bezier triangle.
   const CoordType tValues[] = {0.0, 0.1, 0.25, 0.3, 0.5, 0.7, 0.75, 0.8, 1.0};
   for(CoordType u = 0.0; u <= 1.0; u += 0.25)
   {
@@ -387,6 +572,81 @@ TEST(primal_gregorytriangle, evaluate)
       }
     }
   }
+}
+
+TEST(primal_gregorytriangle, to_bezier_triangle)
+{
+  TriangleCoordsVec controls = GregoryTriangleType(make_sample_bezier_triangle()).getControlPoints();
+  controls[12][2] += 0.3;
+  controls[16][0] -= 0.2;
+  // Perturbed tangent points test conversion beyond a polynomial triangle.
+  const GregoryTriangleType gregory(controls);
+  const BezierTriangleType bezier = gregory.toBezierTriangle();
+  ASSERT_EQ(bezier.getOrder(), 7);
+  ASSERT_TRUE(bezier.isValidBezier());
+  EXPECT_TRUE(make_sample_bezier_triangle().isValidBezier());
+  BezierTriangleType positive_corner = bezier;
+  positive_corner.setWeight(0, 0, 1.0);
+  EXPECT_TRUE(positive_corner.isValidBezier());
+
+  const int weight_row[8] = {0, 15, 25, 30, 30, 25, 15, 0};
+  // Each boundary row reaches zero only at its vertices.
+  for(int j = 0; j <= 7; ++j)
+  {
+    EXPECT_NEAR(bezier.getWeight(0, j), weight_row[j] / 105.0, 1e-14);
+  }
+
+  const double params[7][2] =
+    {{0, 0}, {1, 0}, {0, 1}, {0.1, 0.2}, {0.33, 0.27}, {1e-5, 1e-5}, {0.75, 0.2}};
+  // Rational conversion agrees with Gregory evaluation at vertices and inside.
+  for(const auto& p : params)
+  {
+    const PointType expected = gregory.evaluate(p[0], p[1]);
+    const PointType actual = bezier.evaluate(p[0], p[1]);
+    for(int d = 0; d < 3; ++d)
+    {
+      EXPECT_NEAR(actual[d], expected[d], 1e-10);
+    }
+  }
+
+  const double vertices[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+  for(const auto& vertex : vertices)
+  {
+    PointType g_eval, b_eval;
+    VectorType g_du, g_dv, b_du, b_dv;
+    gregory.evaluateFirstDerivatives(vertex[0], vertex[1], g_eval, g_du, g_dv);
+    bezier.evaluateFirstDerivatives(vertex[0], vertex[1], b_eval, b_du, b_dv);
+    for(int d = 0; d < 3; ++d)
+    {
+      EXPECT_NEAR(b_du[d], g_du[d], 1e-10);
+      EXPECT_NEAR(b_dv[d], g_dv[d], 1e-10);
+    }
+  }
+
+  EXPECT_TRUE(bezier.getEdge(0).isValidBezier());
+  EXPECT_TRUE(bezier.getEdge(1).isValidBezier());
+  EXPECT_TRUE(bezier.getEdge(2).isValidBezier());
+  BezierTriangleType t0, t1, t2, t3;
+  // All four pieces remain valid after splitting zero-weight vertices.
+  bezier.uniformSplit(t0, t1, t2, t3);
+  EXPECT_TRUE(t0.isValidBezier());
+  EXPECT_TRUE(t1.isValidBezier());
+  EXPECT_TRUE(t2.isValidBezier());
+  EXPECT_TRUE(t3.isValidBezier());
+
+  BezierTriangleType resized = bezier;
+  resized.setOrder(1);
+  EXPECT_FALSE(resized.isValidBezier());
+
+  BezierTriangleType invalid = bezier;
+  invalid.getWeights()[1] = 0.0;
+  EXPECT_FALSE(invalid.isValidBezier());  // Adjacent to a zero-weight vertex.
+  invalid = bezier;
+  invalid.getWeights()[2] = 0.0;
+  EXPECT_TRUE(invalid.isValidBezier());  // Other nonvertex zeros are allowed.
+  invalid = bezier;
+  invalid.getWeights()[1] = -1.0;
+  EXPECT_FALSE(invalid.isValidBezier());
 }
 
 //------------------------------------------------------------------------------
@@ -407,6 +667,7 @@ TEST(primal_gregorytriangle, derivatives)
   gTri.evaluateSecondDerivatives(u, v, gEval, gDu, gDv, gDuDu, gDvDv, gDuDv);
   bTri.evaluateSecondDerivatives(u, v, bEval, bDu, bDv, bDuDu, bDvDv, bDuDv);
 
+  // Polynomial Gregory construction preserves both first and second derivatives.
   for(int dim = 0; dim < 3; ++dim)
   {
     EXPECT_NEAR(gEval[dim], bEval[dim], 1e-12);
@@ -420,6 +681,57 @@ TEST(primal_gregorytriangle, derivatives)
     EXPECT_NEAR(gDuDu[dim], bDuDu[dim], 1e-12);
     EXPECT_NEAR(gDvDv[dim], bDvDv[dim], 1e-12);
     EXPECT_NEAR(gDuDv[dim], bDuDv[dim], 1e-12);
+  }
+}
+
+TEST(primal_gregorytriangle, corner_second_derivative_convention)
+{
+  const GregoryTriangleType base(make_sample_bezier_triangle());
+
+  // Each tangent pair has an undefined blend at one vertex. Raising one tangent
+  // by 2 raises the midpoint by 1; the expected Hessian changes follow from
+  // the corresponding quartic interior Bernstein basis.
+  const CoordType corners[3][2] = {{0.0, 0.0}, {1.0, 0.0}, {0.0, 1.0}};
+  const int tangent_edges[3] = {2, 0, 1};
+  const CoordType expected_dudu[3] = {0.0, 0.0, -24.0};
+  const CoordType expected_dvdv[3] = {0.0, -24.0, 0.0};
+  const CoordType expected_dudv[3] = {12.0, -12.0, -12.0};
+
+  for(int corner = 0; corner < 3; ++corner)
+  {
+    GregoryTriangleType changed = base;
+    changed.getTangent(tangent_edges[corner], 0)[2] += 2.0;
+
+    PointType base_eval, changed_eval;
+    VectorType base_du, base_dv, base_dudu, base_dvdv, base_dudv;
+    VectorType changed_du, changed_dv, changed_dudu, changed_dvdv, changed_dudv;
+    base.evaluateSecondDerivatives(corners[corner][0],
+                                   corners[corner][1],
+                                   base_eval,
+                                   base_du,
+                                   base_dv,
+                                   base_dudu,
+                                   base_dvdv,
+                                   base_dudv);
+    changed.evaluateSecondDerivatives(corners[corner][0],
+                                      corners[corner][1],
+                                      changed_eval,
+                                      changed_du,
+                                      changed_dv,
+                                      changed_dudu,
+                                      changed_dvdv,
+                                      changed_dudv);
+
+    EXPECT_EQ(changed_eval, base_eval);
+    for(int d = 0; d < 3; ++d)
+    {
+      const CoordType z_scale = (d == 2) ? 1.0 : 0.0;
+      EXPECT_NEAR(changed_du[d] - base_du[d], 0.0, 1e-12);
+      EXPECT_NEAR(changed_dv[d] - base_dv[d], 0.0, 1e-12);
+      EXPECT_NEAR(changed_dudu[d] - base_dudu[d], z_scale * expected_dudu[corner], 1e-12);
+      EXPECT_NEAR(changed_dvdv[d] - base_dvdv[d], z_scale * expected_dvdv[corner], 1e-12);
+      EXPECT_NEAR(changed_dudv[d] - base_dudv[d], z_scale * expected_dudv[corner], 1e-12);
+    }
   }
 }
 
@@ -529,6 +841,7 @@ TEST(primal_gregorytriangle, bounding_box)
   const auto bbox = triangle.boundingBox();
   const auto obb = triangle.orientedBoundingBox();
 
+  // Both boxes must contain every stored Gregory control point.
   for(int i = 0; i < GregoryTriangleType::NPTS; ++i)
   {
     EXPECT_TRUE(bbox.contains(controlPoints[i]));

@@ -16,7 +16,6 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
-#include "axom/core/NumericArray.hpp"
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/primal/geometry/Vector.hpp"
 #include "axom/primal/geometry/Segment.hpp"
@@ -26,6 +25,7 @@
 
 #include <ostream>
 #include <math.h>
+#include <type_traits>
 
 #include "axom/fmt.hpp"
 
@@ -91,6 +91,11 @@ public:
    * - indices 12-17: two Gregory tangent points for each edge.
    *
    * Boundary edge \a e is directed from corner `(e+1)%3` to corner `(e+2)%3`.
+   * Public corners 0, 1, 2 correspond to parameter locations (0,0), (1,0), (0,1).
+   * This order is counterclockwise and matches the Du x Dv surface orientation.
+   * The control net uses this same order: boundary points and tangent pairs
+   * follow counterclockwise edges, with points within each edge ordered from
+   * its starting corner to its ending corner.
    */
 
   /*!
@@ -172,25 +177,25 @@ public:
     SLIC_ASSERT(!bTri.isRational());
 
     getCorner(0) = bTri(0, 0);
-    getCorner(1) = bTri(0, 4);
-    getCorner(2) = bTri(4, 0);
+    getCorner(1) = bTri(4, 0);
+    getCorner(2) = bTri(0, 4);
 
-    getBoundaryPoint(0, 1) = bTri(1, 3);
+    getBoundaryPoint(0, 1) = bTri(3, 1);
     getBoundaryPoint(0, 2) = bTri(2, 2);
-    getBoundaryPoint(0, 3) = bTri(3, 1);
-    getBoundaryPoint(1, 1) = bTri(3, 0);
-    getBoundaryPoint(1, 2) = bTri(2, 0);
-    getBoundaryPoint(1, 3) = bTri(1, 0);
-    getBoundaryPoint(2, 1) = bTri(0, 1);
-    getBoundaryPoint(2, 2) = bTri(0, 2);
-    getBoundaryPoint(2, 3) = bTri(0, 3);
+    getBoundaryPoint(0, 3) = bTri(1, 3);
+    getBoundaryPoint(1, 1) = bTri(0, 3);
+    getBoundaryPoint(1, 2) = bTri(0, 2);
+    getBoundaryPoint(1, 3) = bTri(0, 1);
+    getBoundaryPoint(2, 1) = bTri(1, 0);
+    getBoundaryPoint(2, 2) = bTri(2, 0);
+    getBoundaryPoint(2, 3) = bTri(3, 0);
 
-    getTangent(0, 0) = bTri(1, 2);
-    getTangent(0, 1) = bTri(2, 1);
-    getTangent(1, 0) = bTri(2, 1);
+    getTangent(0, 0) = bTri(2, 1);
+    getTangent(0, 1) = bTri(1, 2);
+    getTangent(1, 0) = bTri(1, 2);
     getTangent(1, 1) = bTri(1, 1);
     getTangent(2, 0) = bTri(1, 1);
-    getTangent(2, 1) = bTri(1, 2);
+    getTangent(2, 1) = bTri(2, 1);
   }
 
   /*!
@@ -198,6 +203,7 @@ public:
    *
    * \param [in] nodePositions ArrayView of the three corner positions
    * \param [in] nodeVectors ArrayView of the three corner normal vectors
+   * Entries are in counterclockwise parameter-plane order: (0,0), (1,0), (0,1).
    *
    * Deterministically compute hybrid cubic-quartic boundary control points and 
    * Gregory tangent points using local vertex information.
@@ -230,7 +236,7 @@ public:
     {
       const int start = (k + 1) % 3;
       const int end = (k + 2) % 3;
-      const VectorType dx(nodePositions[start], nodePositions[end]);
+      const VectorType dx(getCorner(start), getCorner(end));
       SLIC_WARNING_IF(axom::utilities::isNearlyEqual(dx.squared_norm(), 0.0, PRIMAL_TINY),
                       "[primal] Degenerate GregoryTriangle detected");
 
@@ -238,10 +244,10 @@ public:
       const VectorType c2 = (dx - dx.dot(v[end]) * v[end]) / 3.0;
 
       // Define the cubic Bezier which represents the boundary of the curve
-      BezierType cubic(axom::Array {nodePositions[start],
-                                    PointType {nodePositions[start].array() + c0.array()},
-                                    PointType {nodePositions[end].array() - c2.array()},
-                                    nodePositions[end]},
+      BezierType cubic(axom::Array {getCorner(start),
+                                    PointType {getCorner(start).array() + c0.array()},
+                                    PointType {getCorner(end).array() - c2.array()},
+                                    getCorner(end)},
                        3);
 
       // Store the control points of the derivative of this cubic for later
@@ -313,7 +319,7 @@ public:
   ///@}
 
   /*!
-   * \brief Returns the \a i-th corner point, oriented ccw
+   * \brief Returns the \a i-th corner point in counterclockwise parameter-plane order
    *
    * \param [in] i Corner index in `[0, 2]`
    */
@@ -324,7 +330,7 @@ public:
   }
 
   /*!
-   * \brief Returns the \a i-th corner point, oriented ccw
+   * \brief Returns the \a i-th corner point in counterclockwise parameter-plane order
    *
    * \param [in] i Corner index in `[0, 2]`
    */
@@ -335,9 +341,15 @@ public:
   }
 
   /*!
-   * \brief Returns a Gregory tangent point for an edge
+   * \brief Returns a vertex in the same counterclockwise order as BezierTriangle::getVertex()
+   * \param [in] i Vertex index in `[0, 2]`
+   */
+  PointType getVertex(int i) const { return getCorner(i); }
+
+  /*!
+   * \brief Returns a Gregory tangent point for a counterclockwise edge
    *
-   * \param [in] e Edge index in `[0, 2]`, oriented ccw
+   * \param [in] e Edge index in `[0, 2]`, using the corner order above
    * \param [in] t Tangent point index in `[0, 1]`
    */
   PointType& getTangent(int e, int t)
@@ -348,9 +360,9 @@ public:
   }
 
   /*!
-   * \brief Returns a Gregory tangent point for an edge
+   * \brief Returns a Gregory tangent point for a counterclockwise edge
    *
-   * \param [in] e Edge index in `[0, 2]`, oriented ccw
+   * \param [in] e Edge index in `[0, 2]`, using the corner order above
    * \param [in] t Tangent point index in `[0, 1]`
    */
   const PointType& getTangent(int e, int t) const
@@ -363,7 +375,7 @@ public:
   /*!
    * \brief Returns the two Gregory tangent points adjacent to a corner
    *
-   * \param [in] i Corner index in `[0, 2]`, oriented ccw
+   * \param [in] i Corner index in `[0, 2]`, using the corner order above
    * \param [out] v0 Tangent point from the preceding edge
    * \param [out] v1 Tangent point from the following edge
    */
@@ -375,7 +387,7 @@ public:
   }
 
   /*!
-   * \brief Returns a control point on a boundary edge
+   * \brief Returns a control point on a counterclockwise boundary edge
    *
    * \param [in] e Edge index in `[0, 2]`
    * \param [in] k Boundary point index in `[0, 4]`
@@ -388,7 +400,7 @@ public:
   }
 
   /*!
-   * \brief Returns a control point on a boundary edge
+   * \brief Returns a control point on a counterclockwise boundary edge
    *
    * \param [in] e Edge index in `[0, 2]`
    * \param [in] k Boundary point index in `[0, 4]`
@@ -402,6 +414,7 @@ public:
 
   /*!
    * \brief Returns a reference to the triangle's control points
+   * \note The raw array uses the counterclockwise indexing described above.
    */
   CoordsVec& getControlPoints() { return m_controlPoints; }
 
@@ -452,6 +465,19 @@ public:
   }
 
   /*!
+   * \brief Returns the surface normal Du x Dv at (u0,v0)
+   * \param [in] u0 Parameter value on the first axis
+   * \param [in] v0 Parameter value on the second axis
+   */
+  VectorType normal(T u0, T v0) const
+  {
+    PointType eval;
+    VectorType Du, Dv;
+    evaluateFirstDerivatives(u0, v0, eval, Du, Dv);
+    return VectorType::cross_product(Du, Dv);
+  }
+
+  /*!
    * \brief Evaluates all second derivatives of the Gregory triangle at (\a u0, \a v0)
    *
    * \param [in] u0 Parameter value at which to evaluate on the first axis
@@ -459,9 +485,14 @@ public:
    * \param [out] eval The point value of the Gregory triangle at (u0, v0)
    * \param [out] Du The vector value of S_u(u0, v0)
    * \param [out] Dv The vector value of S_v(u0, v0)
-   * \param [out] DuDu The vector value of S_uu(u0, v0)
-   * \param [out] DvDv The vector value of S_vv(u0, v0)
-   * \param [out] DuDv The vector value of S_uv(u0, v0) == S_vu(u0, v0)
+   * \param [out] DuDu The vector value of S_uu(u0, v0), using the corner convention if needed
+   * \param [out] DvDv The vector value of S_vv(u0, v0), using the corner convention if needed
+   * \param [out] DuDv The vector value of S_uv(u0, v0) == S_vu(u0, v0), using the corner
+   *                   convention if needed
+   *
+   * \note A general Gregory triangle need not have a unique second derivative at a corner.
+   * The symmetric midpoint convention in setup_intermediate_bezier() determines DuDv at all
+   * three corners, DvDv at (1,0), and DuDu at (0,1).
    */
   void evaluateSecondDerivatives(T u0,
                                  T v0,
@@ -504,6 +535,205 @@ public:
   }
 
   /*!
+   * \brief Converts this quartic Gregory triangle to an exactly equivalent
+   *  rational Bezier triangle of order 7
+   *
+   * While the 12 boundary points are normal Bezier control points, each of
+   * the three interior control points is a rational blend of two tangent points:
+   *
+   *    Q_k(u,v,w) = N_k(u,v,w) / D_k(u,v,w)
+   *
+   * Here N_k and D_k are linear Bezier triangles in barycentric coordinates.
+   * Multiplying by the product of the three D_k gives one common denominator
+   * and a numerator of order 7:
+   *
+   * 4 (base quartic) + 3 (product of the three linear denominators) = 7
+   *
+   * \note The resulting triangle has weight exactly zero at each vertex.
+   *  It is continuous and first-order differentiable there, but like the
+   *  original Gregory triangle it has no uniquely defined second derivatives
+   *  at the vertices.
+   *
+   * \return A rational Bezier triangle of order 7
+   */
+  BezierTriangle<T, 3> toBezierTriangle() const
+  {
+    // Use BezierTriangle objects as containers for polynomial coefficients.
+    // A scalar coefficient is stored in coordinate 0 of a 1D control point.
+    using VectorPolynomial = BezierTriangle<T, 3>;
+    using ScalarPolynomial = BezierTriangle<T, 1>;
+
+    // Trinomial coefficient m!/(i! j! (m-i-j)!).
+    auto trinom = [](int m, int i, int j) -> double {
+      const auto binom = utilities::binomialCoefficient;
+      return static_cast<double>(binom(m, i)) * binom(m - i, j);
+    };
+
+    // Multiply triangular Bernstein polynomials. Q has scalar coefficients;
+    // P may have scalar or 3D coefficients. The product order is the sum of
+    // the input orders, with trinomial coefficients adjusting each product term.
+    auto bernsteinProduct = [&trinom](const auto& P, const ScalarPolynomial& Q) {
+      using Polynomial = typename std::decay<decltype(P)>::type;
+      using Coefficient = typename Polynomial::PointType;
+      const int order_p = P.getOrder();
+      const int order_q = Q.getOrder();
+      const int order = order_p + order_q;
+      Polynomial C(order);
+      C.getControlPoints().fill(Coefficient(T(0)));
+
+      // Iterate over the coefficients of P
+      for(int i_p = 0; i_p <= order_p; ++i_p)
+      {
+        for(int j_p = 0; j_p <= order_p - i_p; ++j_p)
+        {
+          // Iterate over the coefficients of Q
+          for(int i_q = 0; i_q <= order_q; ++i_q)
+          {
+            for(int j_q = 0; j_q <= order_q - i_q; ++j_q)
+            {
+              const int i = i_p + i_q;
+              const int j = j_p + j_q;
+              const T factor = static_cast<T>(trinom(order_p, i_p, j_p) *
+                                              trinom(order_q, i_q, j_q) / trinom(order, i, j)) *
+                Q(i_q, j_q)[0];
+
+              C(i, j).array() += factor * P(i_p, j_p).array();
+            }
+          }
+        }
+      }
+      return C;
+    };
+
+    // Add two polynomial coefficient nets of the same order.
+    auto addCoefficients = [](VectorPolynomial& sum, const VectorPolynomial& term) {
+      SLIC_ASSERT(sum.getOrder() == term.getOrder());
+      for(int i = 0; i <= sum.getOrder(); ++i)
+      {
+        for(int j = 0; j <= sum.getOrder() - i; ++j)
+        {
+          sum(i, j).array() += term(i, j).array();
+        }
+      }
+    };
+
+    // Let C_boundary be the quartic polynomial with the 12 boundary control
+    // points and zeros at the three interior positions. Then the Gregory surface is
+    //   S = C_boundary + sum_k B_k N_k / D_k.
+    // Taking W = product_k D_k, its rational numerator is
+    //   W*C_boundary + sum_k B_k N_k * (W/D_k).
+    // Here W/D_k is the product of the other two denominators.
+
+    // Each N_k blends the two tangents adjacent to one quartic interior slot.
+    // For order 1, (0,0), (0,1), and (1,0) are the vertex coefficients.
+    VectorPolynomial N[3];
+    N[0] = VectorPolynomial(1);  // w*G(2,0) + v*G(1,1)
+    N[0](0, 0) = PointType(T(0));
+    N[0](0, 1) = getTangent(1, 1);
+    N[0](1, 0) = getTangent(2, 0);
+
+    N[1] = VectorPolynomial(1);  // v*G(0,0) + u*G(2,1)
+    N[1](0, 0) = getTangent(2, 1);
+    N[1](0, 1) = getTangent(0, 0);
+    N[1](1, 0) = PointType(T(0));
+
+    N[2] = VectorPolynomial(1);  // u*G(1,0) + w*G(0,1)
+    N[2](0, 0) = getTangent(1, 0);
+    N[2](0, 1) = PointType(T(0));
+    N[2](1, 0) = getTangent(0, 1);
+
+    // D_k is the sum of the same two barycentric blending weights as N_k.
+    // The coefficients are ordered by (0,0), (0,1), and (1,0).
+    static constexpr T D_coefficients[3][3] = {{T(0), T(1), T(1)},
+                                               {T(1), T(1), T(0)},
+                                               {T(1), T(0), T(1)}};
+    ScalarPolynomial D[3];
+    for(int k = 0; k < 3; ++k)
+    {
+      D[k] = ScalarPolynomial(1);
+      D[k](0, 0)[0] = D_coefficients[k][0];
+      D[k](0, 1)[0] = D_coefficients[k][1];
+      D[k](1, 0)[0] = D_coefficients[k][2];
+    }
+
+    // Products of the two denominators other than D_k: each of order 2.
+    ScalarPolynomial denominator_products[3];
+    denominator_products[0] = bernsteinProduct(D[1], D[2]);
+    denominator_products[1] = bernsteinProduct(D[0], D[2]);
+    denominator_products[2] = bernsteinProduct(D[0], D[1]);
+
+    // W is the product of all three denominators, of order 3.
+    const ScalarPolynomial W = bernsteinProduct(denominator_products[2], D[2]);
+
+    // C_boundary contributes W*C_boundary to the rational numerator.
+    const VectorPolynomial boundary_polynomial = get_bezier_boundary();
+    VectorPolynomial numerator_polynomial = bernsteinProduct(boundary_polynomial, W);
+
+    // Add B_k N_k times the other two denominators.
+    const int interior_i[3] = {1, 2, 1};
+    const int interior_j[3] = {1, 1, 2};
+    for(int k = 0; k < 3; ++k)
+    {
+      // A single 1 at (i,j) represents the corresponding quartic basis B_k.
+      ScalarPolynomial interior_basis(4);
+      interior_basis.getControlPoints().fill(typename ScalarPolynomial::PointType(T(0)));
+      interior_basis(interior_i[k], interior_j[k])[0] = T(1);
+
+      const VectorPolynomial interior_numerator_term =
+        bernsteinProduct(bernsteinProduct(N[k], denominator_products[k]), interior_basis);
+      addCoefficients(numerator_polynomial, interior_numerator_term);
+    }
+
+    // Express W at the numerator's order. Multiplication by the all-ones
+    // quartic net is exact degree elevation in the triangular Bernstein basis.
+    ScalarPolynomial unit_polynomial(4);
+    unit_polynomial.getControlPoints().fill(typename ScalarPolynomial::PointType(T(1)));
+    const ScalarPolynomial denominator_polynomial = bernsteinProduct(W, unit_polynomial);
+
+    // --- Assemble the final rational order-7 Bezier triangle ------------
+    constexpr int ORD = 7;
+    BezierTriangle<T, 3> btri(ORD);
+    btri.makeRational();
+
+    // Set the control point and weight for each non-vertex node.
+    // The vertex weights are zero by construction and are handled separately.
+    for(int i = 0; i <= ORD; ++i)
+    {
+      for(int j = 0; j <= ORD - i; ++j)
+      {
+        const bool isVertex = (i == 0 && j == 0) || (i == ORD && j == 0) || (i == 0 && j == ORD);
+        const T w = denominator_polynomial(i, j)[0];
+        if(isVertex)
+        {
+          continue;
+        }
+
+        btri(i, j).array() = numerator_polynomial(i, j).array() / w;
+        btri.setWeight(i, j, w);
+      }
+    }
+
+    // Set each vertex and its two edge-adjacent nodes to the exact corner point.
+    // This corrects floating point errors and ensures continuity at the vertices.
+    // Rows list the (i,j) coordinates of the vertex and its two neighbors.
+    constexpr int corner_nodes[3][6] = {{0, 0, 1, 0, 0, 1},
+                                        {ORD, 0, ORD - 1, 0, ORD - 1, 1},
+                                        {0, ORD, 0, ORD - 1, 1, ORD - 1}};
+    for(int corner_idx = 0; corner_idx < 3; ++corner_idx)
+    {
+      const auto& cn = corner_nodes[corner_idx];
+      const PointType& P = getCorner(corner_idx);
+      btri(cn[0], cn[1]) = P;
+      btri(cn[2], cn[3]) = P;
+      btri(cn[4], cn[5]) = P;
+      btri.setWeight(cn[0], cn[1], T(0));
+    }
+
+    SLIC_ASSERT(btri.isValidBezier());
+    return btri;
+  }
+
+  /*!
    * \brief Evaluates the first derivative in the u direction
    *
    * \param [in] u Parameter value on the first axis
@@ -536,6 +766,8 @@ public:
    *
    * \param [in] u Parameter value on the first axis
    * \param [in] v Parameter value on the second axis
+   * \note At (0,1), this uses the symmetric corner convention from
+   * evaluateSecondDerivatives().
    */
   VectorType dudu(T u, T v) const
   {
@@ -550,6 +782,8 @@ public:
    *
    * \param [in] u Parameter value on the first axis
    * \param [in] v Parameter value on the second axis
+   * \note At (1,0), this uses the symmetric corner convention from
+   * evaluateSecondDerivatives().
    */
   VectorType dvdv(T u, T v) const
   {
@@ -564,6 +798,8 @@ public:
    *
    * \param [in] u Parameter value on the first axis
    * \param [in] v Parameter value on the second axis
+   * \note At a corner, this uses the symmetric convention from
+   * evaluateSecondDerivatives().
    */
   VectorType dudv(T u, T v) const
   {
@@ -673,7 +909,12 @@ private:
       const T denom = wa + wb;
       if(axom::utilities::isNearlyEqual(denom, T(0), PRIMAL_TINY))
       {
-        Q = A;
+        // The blending function has no unique limit at this corner.
+        // In particular, there is no single mixed second derivative exactly at the corner,
+        //  so we use a symmetric midpoint convention here instead.
+        // Its bicubic basis vanishes to second order, so the surface position and first
+        //  are unaffected by this ambiguity.
+        Q = PointType((A.array() + B.array()) / T(2));
         Q_u0 = VectorType(T(0));
         Q_v0 = VectorType(T(0));
         Q_u0u0 = VectorType(T(0));
@@ -720,21 +961,21 @@ private:
     //  to the corresponding vertex,
 
     // clang-format off
-    blend(getTangent(1, 1), getTangent(2, 0),
+    blend(getTangent(2, 0), getTangent(1, 1),
           w, v,
           T(1), T(0), T(0), T(1),
           out.Q[0],
           out.Q_u[0], out.Q_v[0],
           out.Q_uu[0], out.Q_vv[0], out.Q_uv[0]);
 
-    blend(getTangent(0, 1), getTangent(1, 0),
+    blend(getTangent(0, 0), getTangent(2, 1),
           v, u,
           T(0), T(-1), T(1), T(-1),
           out.Q[1],
           out.Q_u[1], out.Q_v[1],
           out.Q_uu[1], out.Q_vv[1], out.Q_uv[1]);
 
-    blend(getTangent(2, 1), getTangent(0, 0),
+    blend(getTangent(1, 0), getTangent(0, 1),
           u, w,
           T(-1), T(1), T(-1), T(0),
           out.Q[2],
@@ -793,34 +1034,34 @@ private:
    * \brief Copies the Gregory boundary into a quartic BezierTriangle object
    *
    * The returned triangle has its 12 exterior control points initialized from the Gregory
-   * triangle boundary. The three interior control points are intentionally left uninitialized.
+   * triangle boundary. The three interior control points are set to zero.
    * 
    * \sa set_bezier_interior(bezierTriangle<T, 3>&, const PointType[3])
    */
   BezierTriangle<T, 3> get_bezier_boundary() const
   {
     BezierTriangle<T, 3> btri(4);
+    btri(1, 1) = PointType(T(0));
+    btri(2, 1) = PointType(T(0));
+    btri(1, 2) = PointType(T(0));
 
-    // Edge 0
-    btri(0, 4) = getBoundaryPoint(0, 0);
-    btri(1, 3) = getBoundaryPoint(0, 1);
+    // Edge 0: (1,0) to (0,1)
+    btri(4, 0) = getBoundaryPoint(0, 0);
+    btri(3, 1) = getBoundaryPoint(0, 1);
     btri(2, 2) = getBoundaryPoint(0, 2);
-    btri(3, 1) = getBoundaryPoint(0, 3);
-    btri(4, 0) = getBoundaryPoint(0, 4);
+    btri(1, 3) = getBoundaryPoint(0, 3);
+    btri(0, 4) = getBoundaryPoint(0, 4);
 
-    // Edge 1
-    // btri(4, 0) = getBoundaryPoint(1, 0);
-    btri(3, 0) = getBoundaryPoint(1, 1);
-    btri(2, 0) = getBoundaryPoint(1, 2);
-    btri(1, 0) = getBoundaryPoint(1, 3);
+    // Edge 1: (0,1) to (0,0)
+    btri(0, 3) = getBoundaryPoint(1, 1);
+    btri(0, 2) = getBoundaryPoint(1, 2);
+    btri(0, 1) = getBoundaryPoint(1, 3);
     btri(0, 0) = getBoundaryPoint(1, 4);
 
-    // Edge 2
-    // btri(0, 0) = getBoundaryPoint(2, 0);
-    btri(0, 1) = getBoundaryPoint(2, 1);
-    btri(0, 2) = getBoundaryPoint(2, 2);
-    btri(0, 3) = getBoundaryPoint(2, 3);
-    // btri(0, 4) = getBoundaryPoint(2, 4);
+    // Edge 2: (0,0) to (1,0)
+    btri(1, 0) = getBoundaryPoint(2, 1);
+    btri(2, 0) = getBoundaryPoint(2, 2);
+    btri(3, 0) = getBoundaryPoint(2, 3);
 
     return btri;
   }
@@ -834,9 +1075,9 @@ private:
    * degree-elevated cubic boundary control points on that edge.
    */
   static constexpr int s_edge_index_map[3][5] = {
-    {/*V1*/ 1, /*E01*/ 6, /*E02*/ 7, /*E03*/ 8, /*V2*/ 2},
-    {/*V2*/ 2, /*E11*/ 9, /*E12*/ 10, /*E13*/ 11, /*V0*/ 0},
-    {/*V0*/ 0, /*E21*/ 3, /*E22*/ 4, /*E23*/ 5, /*V1*/ 1}};
+    {/*V1*/ 1, /*E01*/ 3, /*E02*/ 4, /*E03*/ 5, /*V2*/ 2},
+    {/*V2*/ 2, /*E11*/ 6, /*E12*/ 7, /*E13*/ 8, /*V0*/ 0},
+    {/*V0*/ 0, /*E21*/ 9, /*E22*/ 10, /*E23*/ 11, /*V1*/ 1}};
 };
 
 //------------------------------------------------------------------------------

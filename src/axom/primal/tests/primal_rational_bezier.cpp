@@ -25,6 +25,7 @@ namespace primal = axom::primal;
 //------------------------------------------------------------------------------
 TEST(primal_rationalbezier, constructor)
 {
+  // Sizing constructors leave the curve polynomial until weights are supplied.
   const int DIM = 3;
   using CoordType = double;
   using BezierCurveType = primal::BezierCurve<CoordType, DIM>;
@@ -41,6 +42,140 @@ TEST(primal_rationalbezier, constructor)
     BezierCurveType bCurve(1);
     EXPECT_FALSE(bCurve.isRational());
   }
+}
+
+TEST(primal_rationalbezier, zero_weight_endpoint)
+{
+  using Curve = primal::BezierCurve<double, 3>;
+  using Point = primal::Point<double, 3>;
+  Curve curve(3);
+  curve[0] = Point {1.0, 2.0, 3.0};
+  curve[1] = curve[0];
+  curve[2] = Point {2.0, 2.0, 3.0};
+  curve[3] = Point {3.0, 3.0, 3.0};
+  curve.makeRational();
+  curve.setWeight(1, 2.0);
+  curve.setWeight(2, 3.0);
+  curve.setWeight(0, 0.0);
+
+  // The repeated neighbor makes the zero-weight endpoint interpolatory.
+  ASSERT_TRUE(curve.isValidBezier());
+  EXPECT_EQ(curve.evaluate(0.0), curve[0]);
+  EXPECT_NEAR(curve.dt(0.0)[0], 1.5, 1e-12);
+  EXPECT_NEAR(curve.dtdt(0.0)[0], -5.0 / 6.0, 1e-12);
+
+  Curve first, second;
+  // Splitting and elevation preserve valididity at the endpoint.
+  curve.split(0.4, first, second);
+  EXPECT_TRUE(first.isValidBezier());
+  EXPECT_TRUE(second.isValidBezier());
+  curve.degreeElevate(4);
+  EXPECT_TRUE(curve.isValidBezier());
+
+  curve.setWeight(2, 0.0);
+  // Interior zeros remain valid; negative weights do not.
+  EXPECT_TRUE(curve.isValidBezier());
+  curve.getWeights()[2] = -1.0;
+  EXPECT_FALSE(curve.isValidBezier());
+}
+
+TEST(primal_rationalbezier, zero_weight_endpoint_derivatives)
+{
+  using Curve = primal::BezierCurve<double, 3>;
+  using Point = primal::Point<double, 3>;
+  using Vector = primal::Vector<double, 3>;
+
+  Curve curve(2);
+  curve[0] = curve[1] = Point {0.0, 0.0, 0.0};
+  curve[2] = Point {1.0, 0.0, 0.0};
+  curve.makeRational();
+  curve.setWeight(0, 0.0);
+
+  // Test conversion of zero weight curve to lower order curve
+  ASSERT_TRUE(curve.isValidBezier());
+  const Curve reduced = curve.removeZeroWeightEndpoints();
+  ASSERT_EQ(reduced.getOrder(), 1);
+  EXPECT_EQ(reduced[0], curve[1]);
+  EXPECT_EQ(reduced[1], curve[2]);
+  EXPECT_NEAR(reduced.getWeight(0), 2.0, 1e-12);
+  EXPECT_NEAR(reduced.getWeight(1), 1.0, 1e-12);
+  EXPECT_EQ(curve.getOrder(), 2);
+  EXPECT_EQ(curve.getWeight(0), 0.0);
+  for(double t : {0.2, 0.6})
+  {
+    EXPECT_NEAR(reduced.evaluate(t)[0], curve.evaluate(t)[0], 1e-12);
+  }
+
+  // This curve is t/(2-t), not the linear curve obtained by merely dropping node 0.
+  Point value;
+  Vector first, second, third;
+  curve.evaluateThirdDerivative(0.0, value, first, second, third);
+  EXPECT_EQ(value, curve[0]);
+  EXPECT_NEAR(first[0], 0.5, 1e-12);
+  EXPECT_NEAR(second[0], 0.5, 1e-12);
+  EXPECT_NEAR(third[0], 0.75, 1e-12);
+  EXPECT_NEAR(curve.dt(0.0)[0], first[0], 1e-12);
+  EXPECT_NEAR(curve.dtdt(0.0)[0], second[0], 1e-12);
+
+  // Test conversion of curve with two zero-weight endpoints
+  Curve both(3);
+  both[0] = both[1] = Point {0.0, 0.0, 0.0};
+  both[2] = both[3] = Point {1.0, 0.0, 0.0};
+  both.makeRational();
+  both.setWeight(0, 0.0);
+  both.setWeight(3, 0.0);
+  ASSERT_TRUE(both.isValidBezier());
+  const Curve reduced_both = both.removeZeroWeightEndpoints();
+  EXPECT_EQ(reduced_both.getOrder(), 1);
+  EXPECT_TRUE(reduced_both.isValidBezier());
+  EXPECT_NEAR(reduced_both.evaluate(0.4)[0], both.evaluate(0.4)[0], 1e-12);
+
+  // The reduced curve is the line S(t) = t.
+  for(double t : {0.0, 1.0})
+  {
+    both.evaluateThirdDerivative(t, value, first, second, third);
+    EXPECT_NEAR(value[0], t, 1e-12);
+    EXPECT_NEAR(first[0], 1.0, 1e-12);
+    EXPECT_NEAR(second[0], 0.0, 1e-12);
+    EXPECT_NEAR(third[0], 0.0, 1e-12);
+  }
+}
+
+TEST(primal_rationalbezier, zero_weight_interior_nodes)
+{
+  using Curve = primal::BezierCurve<double, 3>;
+  using Point = primal::Point<double, 3>;
+
+  Curve curve(4);
+  curve[0] = Point {0.0, 0.0, 0.0};
+  curve[1] = Point {100.0, 0.0, 0.0};
+  curve[2] = Point {-100.0, 0.0, 0.0};
+  curve[3] = Point {3.0, 0.0, 0.0};
+  curve[4] = Point {4.0, 0.0, 0.0};
+  curve.makeRational();
+  curve.setWeight(1, 0.0);
+  curve.setWeight(2, 0.0);
+
+  // Interior zeros remove their outlying control points from evaluation.
+  ASSERT_TRUE(curve.isValidBezier());
+  EXPECT_EQ(curve.removeZeroWeightEndpoints(), curve);
+
+  // At t = 1/2, the nonzero Bernstein terms have coefficients 1, 4, 1.
+  EXPECT_NEAR(curve.evaluate(0.5)[0], 8.0 / 3.0, 1e-12);
+
+  Curve elevated = curve;
+  // Degree elevation preserves the same rational geometry.
+  elevated.degreeElevate(6);
+  ASSERT_TRUE(elevated.isValidBezier());
+  EXPECT_NEAR(elevated.evaluate(0.5)[0], curve.evaluate(0.5)[0], 1e-12);
+
+  Curve first, second;
+  // Both split pieces reproduce the corresponding interval of the original.
+  curve.split(0.4, first, second);
+  ASSERT_TRUE(first.isValidBezier());
+  ASSERT_TRUE(second.isValidBezier());
+  EXPECT_NEAR(first.evaluate(0.5)[0], curve.evaluate(0.2)[0], 1e-12);
+  EXPECT_NEAR(second.evaluate(0.5)[0], curve.evaluate(0.7)[0], 1e-12);
 }
 
 //----------------------------------------------------------------------------------
@@ -305,6 +440,7 @@ TEST(primal_rationalbezier, split_point)
 
 TEST(primal_rationalbezier, split_linear)
 {
+  // A rational line split should retain the original parameterized curve.
   SLIC_INFO("Testing rational Bezier splitting for order 1");
 
   const int DIM = 2;

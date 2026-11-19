@@ -91,6 +91,7 @@ TEST(primal_bezierpatch, degree_elevate_preserves_geometry)
   const BezierPatchType patch(points, weights, order_u, order_v);
   const CoordType params[][2] = {{0.0, 0.0}, {0.2, 0.7}, {0.5, 0.3}, {1.0, 1.0}};
 
+  // Elevation may change the control net, but not sampled surface positions.
   auto check_geometry = [&](const BezierPatchType& elevated) {
     for(const auto& param : params)
     {
@@ -103,6 +104,7 @@ TEST(primal_bezierpatch, degree_elevate_preserves_geometry)
     }
   };
 
+  // Exercise each axis separately, then both axes together.
   BezierPatchType elevated_u = patch;
   elevated_u.degreeElevate_u(3);
   EXPECT_EQ(3, elevated_u.getOrder_u());
@@ -121,9 +123,158 @@ TEST(primal_bezierpatch, degree_elevate_preserves_geometry)
   EXPECT_EQ(4, elevated.getOrder_v());
   check_geometry(elevated);
 
+  // Requesting lower orders leaves an already elevated patch unchanged.
   elevated.degreeElevate(2, 3);
   EXPECT_EQ(3, elevated.getOrder_u());
   EXPECT_EQ(4, elevated.getOrder_v());
+}
+
+TEST(primal_bezierpatch, zero_weight_noncorner_nodes)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using Point = primal::Point<double, 3>;
+  constexpr double eps = 1e-12;
+
+  Patch patch(3, 3);
+  for(int p = 0; p <= 3; ++p)
+  {
+    for(int q = 0; q <= 3; ++q)
+    {
+      patch(p, q) = Point {double(p), double(q), double(p + q)};
+    }
+  }
+  patch.makeRational();
+
+  // Entire zero rows and columns are allowed away from the boundary vertices.
+  for(int p = 0; p <= 3; ++p)
+  {
+    patch.setWeight(p, 1, 0.0);
+  }
+  for(int q = 0; q <= 3; ++q)
+  {
+    patch.setWeight(2, q, 0.0);
+  }
+  patch.setWeight(1, 0, 0.0);
+  patch.setWeight(3, 2, 0.0);
+  ASSERT_TRUE(patch.isValidBezier());
+
+  const auto curve_u = patch.isocurve_u(0.5);
+  const auto curve_v = patch.isocurve_v(0.5);
+  ASSERT_TRUE(curve_u.isValidBezier());
+  ASSERT_TRUE(curve_v.isValidBezier());
+  EXPECT_EQ(0.0, curve_u.getWeight(1));
+  EXPECT_EQ(0.0, curve_v.getWeight(2));
+  EXPECT_TRUE(patch.isocurve_u(0.0).isValidBezier());
+  EXPECT_TRUE(patch.isocurve_v(0.0).isValidBezier());
+
+  // At (1/2,1/2), the cubic Bernstein coefficients are proportional to 1,3,3,1.
+  const int coefficients[4] = {1, 3, 3, 1};
+  double numerator[3] = {0.0, 0.0, 0.0};
+  double denominator = 0.0;
+  for(int p = 0; p <= 3; ++p)
+  {
+    for(int q = 0; q <= 3; ++q)
+    {
+      const double factor = coefficients[p] * coefficients[q] * patch.getWeight(p, q);
+      denominator += factor;
+      for(int d = 0; d < 3; ++d)
+      {
+        numerator[d] += factor * patch(p, q)[d];
+      }
+    }
+  }
+  const Point evaluated = patch.evaluate(0.5, 0.5);
+  for(int d = 0; d < 3; ++d)
+  {
+    const double expected = numerator[d] / denominator;
+    EXPECT_NEAR(evaluated[d], expected, eps);
+    EXPECT_NEAR(curve_u.evaluate(0.5)[d], expected, eps);
+    EXPECT_NEAR(curve_v.evaluate(0.5)[d], expected, eps);
+  }
+
+  // Verify derivative formula via finite difference
+  Point derivative_value;
+  Patch::VectorType du, dv;
+  patch.evaluateFirstDerivatives(0.5, 0.5, derivative_value, du, dv);
+  constexpr double h = 1e-6;
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(derivative_value[d], evaluated[d], eps);
+    EXPECT_NEAR(du[d],
+                (patch.evaluate(0.5 + h, 0.5)[d] - patch.evaluate(0.5 - h, 0.5)[d]) / (2.0 * h),
+                1e-6);
+    EXPECT_NEAR(dv[d],
+                (patch.evaluate(0.5, 0.5 + h)[d] - patch.evaluate(0.5, 0.5 - h)[d]) / (2.0 * h),
+                1e-6);
+  }
+
+  // Degree elevation preserves validity
+  Patch elevated_u = patch;
+  Patch elevated_v = patch;
+
+  elevated_u.degreeElevate_u(5);
+  elevated_v.degreeElevate_v(5);
+
+  ASSERT_TRUE(elevated_u.isValidBezier());
+  ASSERT_TRUE(elevated_v.isValidBezier());
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(elevated_u.evaluate(0.5, 0.5)[d], evaluated[d], eps);
+    EXPECT_NEAR(elevated_v.evaluate(0.5, 0.5)[d], evaluated[d], eps);
+  }
+
+  // Splitting a patch preserves validity
+  Patch first, second;
+  patch.split_u(0.4, first, second);
+  ASSERT_TRUE(first.isValidBezier());
+  ASSERT_TRUE(second.isValidBezier());
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(first.evaluate(0.5, 0.5)[d], patch.evaluate(0.2, 0.5)[d], eps);
+    EXPECT_NEAR(second.evaluate(0.5, 0.5)[d], patch.evaluate(0.7, 0.5)[d], eps);
+  }
+
+  patch.split_v(0.4, first, second);
+  ASSERT_TRUE(first.isValidBezier());
+  ASSERT_TRUE(second.isValidBezier());
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(first.evaluate(0.5, 0.5)[d], patch.evaluate(0.5, 0.2)[d], eps);
+    EXPECT_NEAR(second.evaluate(0.5, 0.5)[d], patch.evaluate(0.5, 0.7)[d], eps);
+  }
+}
+
+TEST(primal_bezierpatch, zero_weight_corner_setter_validity)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using Point = primal::Point<double, 3>;
+
+  Patch patch(3, 3);
+  patch.makeRational();
+  for(int p = 0; p <= 3; ++p)
+  {
+    for(int q = 0; q <= 3; ++q)
+    {
+      patch(p, q) = Point {0.0, 0.0, 0.0};
+    }
+  }
+  patch(0, 0) = Point {1.0, 2.0, 3.0};
+  patch(1, 0) = patch(0, 0);
+  patch(0, 1) = patch(0, 0);
+  patch.setWeight(0, 0, 0.0);
+
+  // Coincident neighbors keep a zero-weight corner valid.
+  ASSERT_TRUE(patch.isValidBezier());
+  EXPECT_EQ(patch.evaluate(0.0, 0.0), patch(0, 0));
+
+  // Both edge-adjacent weights must remain positive.
+  patch.setWeight(1, 0, 0.0);
+  EXPECT_FALSE(patch.isValidBezier());
+  patch.setWeight(1, 0, 1.0);
+
+  // A displaced adjacent point breaks continuity even with positive weight.
+  patch(0, 1) = Point {4.0, 5.0, 6.0};
+  EXPECT_FALSE(patch.isValidBezier());
 }
 
 //------------------------------------------------------------------------------

@@ -21,6 +21,7 @@
 #include "axom/primal/geometry/BoundingBox.hpp"
 #include "axom/primal/geometry/OrientedBoundingBox.hpp"
 #include <ostream>
+#include <limits>
 
 namespace axom
 {
@@ -49,7 +50,7 @@ std::ostream& operator<<(std::ostream& os, const BezierTriangle<T, NDIMS>& bTri)
  * Internally, the triangular control net is stored in a 1D array and `triIndex(N,i,j)`
  * maps \f$ (i,j) \f$ to that linear storage index.
  *
- * Rational triangles are represented by an additional set of positive weights.
+ * Rational triangles are represented by an additional set of nonnegative weights.
  * Polynomial (nonrational) Bezier triangles are identified by an empty weights array.
  *
  * A default-constructed triangle will have order -1, and is "invalid".
@@ -62,7 +63,7 @@ std::ostream& operator<<(std::ostream& os, const BezierTriangle<T, NDIMS>& bTri)
  * - `evaluate(0,1) == (*this)(0,N)`
  * 
  * These parameters are mapped to standard Barycentric coordinates {u,v,w} through
- * (u0, v0) = {1 - u0 - v0, v0, u0}:
+ * {u, v, w} = {1 - u0 - v0, v0, u0}:
  *
  *   Parametric (u0, v0):       Barycentric {u,v,w}:
  *
@@ -119,7 +120,12 @@ public:
    *
    * Rational triangles are identified by a non-empty weights array,
    * and nonrational triangles by an empty weights array.
-   * All weights must be greater than 0 in a rational triangle.
+   *
+   * Rational weights must be nonnegative. Nonvertex zero weights remove their
+   * control points from the triangle. A valid zero-weight vertex requires order at
+   * least one, and both adjacent control points to be active and equal to the
+   * vertex point to preserve continuity there. The surface may still not be
+   * differentiable at that vertex.
    *
    * For 1D control point/weight arrays, the expected layout corresponds to the indexing
    * used by `operator()(i,j)`: 
@@ -135,6 +141,7 @@ public:
    *
    * If \a controlPoints is empty, we still allocate space for the control points.
    * \pre ord must be greater than or equal to -1
+   * \pre If a vertex has zero weight, the order must be at least one to be valid
    */
   BezierTriangle(axom::ArrayView<const PointType> controlPoints,
                  axom::ArrayView<const T> weights,
@@ -164,7 +171,7 @@ public:
       SLIC_ASSERT(weights.data() != nullptr);
       SLIC_ASSERT(weights.size() == SZ);
       m_weights = weights;
-      SLIC_ASSERT(is_valid_rational());
+      SLIC_ASSERT(isValidBezier());
     }
   }
 
@@ -204,7 +211,7 @@ public:
    * \brief Constructor for a rational Bezier Triangle from arrays of coordinates and weights
    *
    * \param [in] pts A 1D C-style array of (ord+1)(ord+2)/2 control points
-   * \param [in] weights A 1D C-style array of (ord+1)(ord+2)/2 positive weights
+   * \param [in] weights A 1D C-style array of (ord+1)(ord+2)/2 valid nonnegative weights
    * \param [in] ord The triangle's polynomial order
    * \pre ord is greater than or equal to zero
    *
@@ -230,7 +237,7 @@ public:
    * \brief Constructor from Axom arrays of control points and weights
    *
    * \param [in] pts A 1D Axom array of (ord+1)(ord+2)/2 control points
-   * \param [in] weights A 1D Axom array of (ord+1)(ord+2)/2 positive weights
+   * \param [in] weights A 1D Axom array of (ord+1)(ord+2)/2 valid nonnegative weights
    * \param [in] ord The triangle's polynomial order (>= 0)
    */
   BezierTriangle(const CoordsVec& pts, const WeightsVec& weights, int ord)
@@ -274,7 +281,7 @@ public:
    * \brief Returns a reference to the triangle's weights
    *
    * The weight array is empty for polynomial triangles. For rational triangles it contains
-   * `triSize(getOrder())` positive weights.
+   * `triSize(getOrder())` nonnegative weights.
    */
   WeightsVec& getWeights() { return m_weights; }
 
@@ -338,8 +345,8 @@ public:
    *
    * \param [in] vertIdx Index of the requested vertex
    *
-   * The vertices are returned in counter-clockwise order with respect to
-   * the first control point (*this)(0, 0) == evaluate(0, 0)
+   * The vertices are returned in counter-clockwise order such that
+   * indices 0, 1, 2 correspond to (u,v) == (0,0), (1,0), (0,1), respectively.
    *
    * \return The PointType object at the vertex
    */
@@ -353,9 +360,9 @@ public:
     case 0:
       return (*this)(0, 0);
     case 1:
-      return (*this)(0, m_ord);
-    default:
       return (*this)(m_ord, 0);
+    default:
+      return (*this)(0, m_ord);
     }
   }
 
@@ -364,7 +371,7 @@ public:
    *
    * \param [in] edgeIdx Index of the requested edge in \a [0,2]
    *
-   * The edges are returned in counter-clockwise order with respect to the
+   * The edges are returned in counterclockwise order with respect to the
    * parameter domain (u,v), with edge 0 across from corner 0 (i.e. evaluate(0,0)):
    * - \a edgeIdx = 0: u+v = 1 from `evaluate(1,0)` to `evaluate(0,1)`
    * - \a edgeIdx = 1: u = 0 from `evaluate(0,1)` to `evaluate(0,0)`
@@ -389,7 +396,7 @@ public:
     case 0:
       for(int k = 0; k <= m_ord; ++k)
       {
-        const axom::IndexType idx = triIndex(m_ord, k, m_ord - k);
+        const axom::IndexType idx = triIndex(m_ord, m_ord - k, k);
         pts[k] = m_controlPoints[idx];
         if(isRational())
         {
@@ -400,7 +407,7 @@ public:
     case 1:
       for(int k = 0; k <= m_ord; ++k)
       {
-        const axom::IndexType idx = triIndex(m_ord, m_ord - k, 0);
+        const axom::IndexType idx = triIndex(m_ord, 0, m_ord - k);
         pts[k] = m_controlPoints[idx];
         if(isRational())
         {
@@ -411,7 +418,7 @@ public:
     case 2:
       for(int k = 0; k <= m_ord; ++k)
       {
-        const axom::IndexType idx = triIndex(m_ord, 0, k);
+        const axom::IndexType idx = triIndex(m_ord, k, 0);
         pts[k] = m_controlPoints[idx];
         if(isRational())
         {
@@ -708,7 +715,7 @@ public:
    *   P1       Q      P2
    *   s=0      s      s=1
    *
-   * \return t0 = Tri( P0, P1, Q ), t1 = Tri( P2, P0, Q )
+   * \return t0 contains P0, P1, Q; t1 contains P0, P2, Q
    */
   void split(int edgeIdx, T s, BezierTriangle& t0, BezierTriangle& t1) const
   {
@@ -738,14 +745,14 @@ public:
     Barycentric Q;
     switch(edgeIdx)
     {
-    case 0:  // (u=0, v=1-s, w=s)
-      Q = Barycentric {T(0), T(1) - s, s};
+    case 0:  // edge from (1,0) to (0,1)
+      Q = Barycentric {T(0), s, T(1) - s};
       break;
-    case 1:  // (u=s, v=0, w=1-s)
-      Q = Barycentric {s, T(0), T(1) - s};
+    case 1:  // edge from (0,1) to (0,0)
+      Q = Barycentric {s, T(1) - s, T(0)};
       break;
-    case 2:  // (u=1-s, v=s, w=0)
-      Q = Barycentric {T(1) - s, s, T(0)};
+    case 2:  // edge from (0,0) to (1,0)
+      Q = Barycentric {T(1) - s, T(0), s};
       break;
     default:
       break;
@@ -808,19 +815,19 @@ public:
     switch(edgeIdx)
     {
     case 0:
-      // Q on BC -> keep AB and CA
-      fill_from_net(2, t0);  // (A,B,Q)
-      fill_from_net(1, t1);  // (C,A,Q)
+      // Q on the edge opposite A; t0 contains its start and t1 its end.
+      fill_from_net(1, t0);
+      fill_from_net(2, t1);
       break;
     case 1:
-      // Q on CA -> keep BC and AB
-      fill_from_net(0, t0);  // (B,C,Q)
-      fill_from_net(2, t1);  // (A,B,Q)
+      // Q on the edge opposite the (1,0) vertex.
+      fill_from_net(0, t0);
+      fill_from_net(1, t1);
       break;
     case 2:
-      // Q on AB -> keep CA and BC
-      fill_from_net(1, t0);  // (C,A,Q)
-      fill_from_net(0, t1);  // (B,C,Q)
+      // Q on the edge opposite the (0,1) vertex.
+      fill_from_net(2, t0);
+      fill_from_net(0, t1);
       break;
     default:
       break;
@@ -898,15 +905,25 @@ public:
         const axom::IndexType idx = triIndex(n, i, j);
 
         const T w = hp[NDIMS];
-        SLIC_ASSERT(w > T(0));
+        SLIC_ASSERT(w >= T(0));
 
         out.m_weights[idx] = w;
-        for(int d = 0; d < NDIMS; ++d)
+
+        // Skip the point if the weight is zero
+        if(w > T(0))
         {
-          out.m_controlPoints[idx][d] = hp[d] / w;
+          for(int d = 0; d < NDIMS; ++d)
+          {
+            out.m_controlPoints[idx][d] = hp[d] / w;
+          }
         }
       };
       uniform_split_impl<HomogeneousPoint>(get_hom_point, set_hom_point, t0, t1, t2, t3);
+
+      t0.enforceCornerContinuity();
+      t1.enforceCornerContinuity();
+      t2.enforceCornerContinuity();
+      t3.enforceCornerContinuity();
     }
   }
 
@@ -917,10 +934,10 @@ public:
    * \param [in] s1 Parameter in \a (0,1) locating the split point on edge 0 (same convention as `getEdge(0)`)
    * \param [in] s2 Parameter in \a (0,1) locating the split point on edge 1 (same convention as `getEdge(1)`)
    * \param [in] s3 Parameter in \a (0,1) locating the split point on edge 2 (same convention as `getEdge(2)`)
-   * \param [out] t1 Subtriangle near vertex `(0,0)` with vertices `(0,0)`, point on edge 2, point on edge 1
-   * \param [out] t2 Subtriangle near vertex `(0,1)` with vertices `(0,1)`, point on edge 0, point on edge 2
-   * \param [out] t3 Subtriangle near vertex `(1,0)` with vertices `(1,0)`, point on edge 1, point on edge 0
-   * \param [out] t4 Central subtriangle with vertices point on edge 1, point on edge 0, point on edge 2
+   * \param [out] t1 Subtriangle near vertex `(0,0)` with vertices `(0,0)`, point on edge 1, point on edge 2
+   * \param [out] t2 Subtriangle near vertex `(0,1)` with vertices `(0,1)`, point on edge 0, point on edge 1
+   * \param [out] t3 Subtriangle near vertex `(1,0)` with vertices `(1,0)`, point on edge 2, point on edge 0
+   * \param [out] t4 Central subtriangle with vertices point on edge 2, point on edge 0, point on edge 1
    *
    * \pre \a s1, \a s2, \a s3 are all in (0,1)
    *           C
@@ -953,13 +970,13 @@ public:
     const Barycentric B {T(0), T(1), T(0)};
     const Barycentric C {T(0), T(0), T(1)};
 
-    // Edge points {u,v,w} following the same orientation as getEdge(0..2)
-    // edge0: B->C  (w == 0)
-    // edge1: C->A  (v == 0)
-    // edge2: A->B  (u == 0)
-    const Barycentric P0 {T(0), T(1) - s1, s1};
-    const Barycentric P1 {s2, T(0), T(1) - s2};
-    const Barycentric P2 {T(1) - s3, s3, T(0)};
+    // In barycentric {u,v,w}, the directed edges follow getEdge(0..2):
+    // edge 0: C->B  (u == 0), with P0 at s1
+    // edge 1: B->A  (w == 0), with P2 at s2
+    // edge 2: A->C  (v == 0), with P1 at s3
+    const Barycentric P0 {T(0), s1, T(1) - s1};
+    const Barycentric P1 {T(1) - s3, T(0), s3};
+    const Barycentric P2 {s2, T(1) - s2, T(0)};
 
     // Corner triangles (ordered to match the diagram and preserve interior-edge orientation)
     restrictToSubtriangle(A, P2, P1, t1);
@@ -1010,14 +1027,46 @@ public:
    * \param [in] j Second control net index
    * \param [in] weight The updated value of the weight
    * \pre Requires that the triangle be rational
-   * \pre Requires that the weight be positive
+   * \pre Requires that the weight be nonnegative
+   * \note Setting a vertex weight to zero may make the surface discontinuous/invalid
    */
   void setWeight(axom::IndexType i, axom::IndexType j, T weight)
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(weight > T {0});
+    SLIC_ASSERT(weight >= T {0});
     SLIC_ASSERT(isValidIndex(m_ord, i, j));
     m_weights[triIndex(m_ord, i, j)] = weight;
+  }
+
+  /// Returns whether a vertex has zero weight.
+  bool isZeroWeightCorner(int i, int j) const
+  {
+    return isRational() && ((i == 0 && j == 0) || (i == m_ord && j == 0) || (i == 0 && j == m_ord)) &&
+      getWeight(i, j) == T(0);
+  }
+
+  /// Checks rational weights, including the zero-vertex invariant.
+  bool isValidBezier() const
+  {
+    if(!isRational())
+    {
+      return true;
+    }
+    if(m_weights.size() != m_controlPoints.size())
+    {
+      return false;
+    }
+    for(int i = 0; i <= m_ord; ++i)
+    {
+      for(int j = 0; j <= m_ord - i; ++j)
+      {
+        if(!hasValidWeight(i, j))
+        {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   /*!
@@ -1034,12 +1083,20 @@ public:
    *
    * \warning Will automatically extrapolate if (u0, v0) are outside the triangular
    *            domain (u0 >= 0, v0 >= 0, and u0+v0 <= 1)
-   * 
+   *
    * \return Point value S(u0,v0)
    */
   PointType evaluate(T u0, T v0) const
   {
     SLIC_ASSERT(m_ord >= 0);
+    SLIC_ASSERT(isValidBezier());
+    // Vertex values are their control points, including the zero-weight convention.
+    if((u0 == T(0) && v0 == T(0)) || (u0 == T(1) && v0 == T(0)) || (u0 == T(0) && v0 == T(1)))
+    {
+      const int i = u0 == T(1) ? m_ord : 0;
+      const int j = v0 == T(1) ? m_ord : 0;
+      return (*this)(i, j);
+    }
 
     if(!isRational())
     {
@@ -1107,6 +1164,10 @@ public:
    *
    * \warning Will automatically extrapolate if (u0, v0) are outside the triangular
    *            domain (u0 >= 0, v0 >= 0, and u0+v0 <= 1)
+   *
+   * \note At a zero-weight corner, we take Du and Dv defined from the unique derivatives
+   * along their respective boundary edges, although this is (in general) not a unique partial
+   * derivative of the surface itself, which may not be differentiable at the vertex.
    */
   void evaluateFirstDerivatives(T u0,
                                 T v0,
@@ -1115,6 +1176,41 @@ public:
                                 Vector<T, NDIMS>& Dv) const
   {
     SLIC_ASSERT(m_ord >= 0);
+    if(isZeroWeightCornerAt(u0, v0))
+    {
+      SLIC_ASSERT(isValidBezier());
+
+      // For a zero-weight corner, we choose derivatives from adjacent boundary edges.
+      // Each boundary edge is related to the parameterization in (u0, v0) by
+      //  E2(t) = S(t,0),
+      //  E1(t) = S(0,1-t), and
+      //  E0(t) = S(1-t,t).
+      // By the chain rule, derivatives of S wrt u0 and v0 are given by
+      //  dE2(t) = d_t S(t.0) = Du,
+      //  dE1(t) = d_t S(0.1-t) = -Dv,
+      //  dE0(t) = d_t S(1-t,t) = -Du + Dv
+
+      eval = evaluate(u0, v0);
+
+      if(u0 == T(0) && v0 == T(0))
+      {
+        Du = getEdge(2).dt(T(0));
+        Dv = -getEdge(1).dt(T(1));
+      }
+      else if(u0 == T(1))
+      {
+        const VectorType edge_u = getEdge(2).dt(T(1));
+        Du = edge_u;
+        Dv = edge_u + getEdge(0).dt(T(0));
+      }
+      else
+      {
+        const VectorType edge_v = getEdge(1).dt(T(0));
+        Dv = -edge_v;
+        Du = -getEdge(0).dt(T(1)) - edge_v;
+      }
+      return;
+    }
 
     if(m_ord == 0)
     {
@@ -1202,6 +1298,8 @@ public:
    *
    * \warning Will automatically extrapolate if (u0, v0) are outside the triangular
    *            domain (u0 >= 0, v0 >= 0, and u0+v0 <= 1)
+   * \warning A mixed derivative at a zero-weight vertex is not generally defined.
+   * Requesting one reports an error.
    */
   void evaluateLinearDerivatives(T u0,
                                  T v0,
@@ -1211,6 +1309,16 @@ public:
                                  Vector<T, NDIMS>& DuDv) const
   {
     SLIC_ASSERT(m_ord >= 0);
+    if(isZeroWeightCornerAt(u0, v0))
+    {
+      evaluateFirstDerivatives(u0, v0, eval, Du, Dv);
+      SLIC_WARNING("BezierTriangle mixed derivative is undefined at a zero-weight vertex");
+      for(int d = 0; d < NDIMS; ++d)
+      {
+        DuDv[d] = std::numeric_limits<T>::quiet_NaN();
+      }
+      return;
+    }
 
     if(!isRational())
     {
@@ -1309,9 +1417,13 @@ public:
    * \param [out] DuDu The vector value of S_uu(u, v)
    * \param [out] DvDv The vector value of S_vv(u, v)
    * \param [out] DuDv The vector value of S_uv(u, v) == S_vu(u, v)
-   * 
+   *
    * \warning Will automatically extrapolate if (u0, v0) are outside the triangular
    *            domain (u0 >= 0, v0 >= 0, and u0+v0 <= 1)
+   *
+   * \warning Second derivatives at a zero-weight vertex are not generally defined.
+   * Requesting them issues a warning and returns NaN. Unlike the BezierPatch case,
+   * boundary tangents are insufficient to define unmixed second order derivatives
    */
   void evaluateSecondDerivatives(T u0,
                                  T v0,
@@ -1323,6 +1435,16 @@ public:
                                  Vector<T, NDIMS>& DuDv) const
   {
     SLIC_ASSERT(m_ord >= 0);
+    if(isZeroWeightCornerAt(u0, v0))
+    {
+      evaluateFirstDerivatives(u0, v0, eval, Du, Dv);
+      SLIC_WARNING("BezierTriangle second derivatives are undefined at a zero-weight vertex");
+      for(int d = 0; d < NDIMS; ++d)
+      {
+        DuDu[d] = DvDv[d] = DuDv[d] = std::numeric_limits<T>::quiet_NaN();
+      }
+      return;
+    }
 
     if(m_ord == 0)
     {
@@ -1451,6 +1573,7 @@ public:
   }
 
   /// \brief Computes the second derivative of a Bezier triangle at (\a u0, \a v0) along the u axis
+  /// \warning Issues a warning and returns NaN at a zero-weight vertex.
   VectorType dudu(T u0, T v0) const
   {
     PointType eval;
@@ -1460,6 +1583,7 @@ public:
   }
 
   /// \brief Computes the second derivative of a Bezier triangle at (\a u0, \a v0) along the v axis
+  /// \warning Issues a warning and returns NaN at a zero-weight vertex.
   VectorType dvdv(T u0, T v0) const
   {
     PointType eval;
@@ -1469,6 +1593,7 @@ public:
   }
 
   /// \brief Computes the mixed second derivative of a Bezier triangle at (\a u0, \a v0)
+  /// \warning Issues a warning and returns NaN at a zero-weight vertex.
   VectorType dudv(T u0, T v0) const
   {
     PointType eval;
@@ -1484,9 +1609,16 @@ public:
    * \brief Computes the normal vector of a Bezier triangle at (\a u0, \a v0)
    *
    * \note Only meaningful for NDIMS==3.
+   *
+   * \warning At a zero-weight cornevertex, this is the cross product of the two edge
+   * partial derivatives, and NOT a well defined surface normal, which may not exist
+   * at a zero-weight corner.
    */
   VectorType normal(T u0, T v0) const
   {
+    SLIC_WARNING_IF(isZeroWeightCornerAt(u0, v0),
+                    "BezierPatch surface normal is undefined at a zero-weight corner");
+
     Point<T, NDIMS> eval;
     Vector<T, NDIMS> Du, Dv;
     evaluateFirstDerivatives(u0, v0, eval, Du, Dv);
@@ -1574,28 +1706,129 @@ public:
   }
 
 private:
-  /// \brief Check that each weight is positive and the size matches control nodes
-  bool is_valid_rational() const
+  /*!
+   * \brief Restores exact point equality at the neighbors of zero-weight corners.
+   *
+   * After subdivision, the neighbors of corners with zero-weight coincide in
+   * exact arithmetic for a valid input patch, but may differ numericcally.
+   * Copy the corner to both neighbors to ensure continuity.
+   */
+  void enforceCornerContinuity()
   {
+    if(!isRational())
+    {
+      return;
+    }
+    const int corners[3][6] = {{0, 0, 1, 0, 0, 1},
+                               {m_ord, 0, m_ord - 1, 0, m_ord - 1, 1},
+                               {0, m_ord, 0, m_ord - 1, 1, m_ord - 1}};
+    for(const auto& c : corners)
+    {
+      const auto idx = triIndex(m_ord, c[0], c[1]);
+      if(m_weights[idx] != T(0))
+      {
+        continue;
+      }
+      SLIC_ASSERT(m_ord >= 1);
+      const auto a = triIndex(m_ord, c[2], c[3]);
+      const auto b = triIndex(m_ord, c[4], c[5]);
+      SLIC_ASSERT(m_weights[a] > T(0) && m_weights[b] > T(0));
+      m_controlPoints[idx] = m_controlPoints[a];
+      m_controlPoints[b] = m_controlPoints[a];
+    }
+  }
+
+  /// Returns whether the parameters identify a zero-weight vertex.
+  bool isZeroWeightCornerAt(T u, T v) const
+  {
+    if(!isRational())
+    {
+      return false;
+    }
+    if(u == T(0) && v == T(0))
+    {
+      return isZeroWeightCorner(0, 0);
+    }
+    if(u == T(1) && v == T(0))
+    {
+      return isZeroWeightCorner(m_ord, 0);
+    }
+    if(u == T(0) && v == T(1))
+    {
+      return isZeroWeightCorner(0, m_ord);
+    }
+    return false;
+  }
+
+  /*!
+   * \brief Returns whether a node's weight sufficiently guarantees continuity
+   *
+   * A zero weight is valid at any nonvertex node. At a vertex, its two
+   * edge-adjacent weights must be positive and their points equal the vertex.
+   */
+  bool hasValidWeight(int i, int j) const
+  {
+    // Every weight for a non-rational triangle is vacuously valid
     if(!isRational())
     {
       return true;
     }
 
-    if(m_weights.size() != m_controlPoints.size())
+    // Positive weights are valid at every node.
+    const T weight = m_weights[triIndex(m_ord, i, j)];
+    if(weight > T(0))
+    {
+      return true;
+    }
+
+    // Negative weights are invalid at every node.
+    if(weight < T(0))
     {
       return false;
     }
 
-    for(int p = 0; p < m_weights.size(); ++p)
+    // Zero weights are valid at every non-vertex node
+    const bool is_vertex = (i == 0 && j == 0) || (i == m_ord && j == 0) || (i == 0 && j == m_ord);
+    if(!is_vertex)
     {
-      if(m_weights[p] <= 0)
-      {
-        return false;
-      }
+      return true;
     }
 
-    return true;
+    // An order zero triangle cannot have a zero weight
+    if(m_ord < 1)
+    {
+      return false;
+    }
+
+    // Each incident edge to a zero-weight corner needs two active neighbors
+    //  whose control point matches the vertex.
+    int ai, aj, bi, bj;
+    if(i == 0 && j == 0)
+    {
+      ai = 1;
+      aj = 0;
+      bi = 0;
+      bj = 1;
+    }
+    else if(i == 0 && j == m_ord)
+    {
+      ai = 0;
+      aj = m_ord - 1;
+      bi = 1;
+      bj = m_ord - 1;
+    }
+    else
+    {
+      ai = m_ord - 1;
+      aj = 0;
+      bi = m_ord - 1;
+      bj = 1;
+    }
+    const auto idx = triIndex(m_ord, i, j);
+    const auto a = triIndex(m_ord, ai, aj);
+    const auto b = triIndex(m_ord, bi, bj);
+    return m_weights[a] > T(0) && m_weights[b] > T(0) &&
+      m_controlPoints[idx] == m_controlPoints[a] && m_controlPoints[idx] == m_controlPoints[b];
   }
 
   /// \brief Check if the given coordinates are interior to the triangle
@@ -1810,15 +2043,19 @@ private:
         const axom::IndexType idx = triIndex(ord, i, j);
         const T w = weights.m_controlPoints[idx][0];
 
-        SLIC_ASSERT(w > T(0));
+        SLIC_ASSERT(w >= T(0));
         out.m_weights[idx] = w;
 
-        for(int N = 0; N < NDIMS; ++N)
+        if(w > T(0))
         {
-          out.m_controlPoints[idx][N] = projective.m_controlPoints[idx][N] / w;
+          for(int N = 0; N < NDIMS; ++N)
+          {
+            out.m_controlPoints[idx][N] = projective.m_controlPoints[idx][N] / w;
+          }
         }
       }
     }
+    out.enforceCornerContinuity();
   }
 
   /// \brief For a rational triangle, fill triangle objects with weighted control points and weights
@@ -1826,7 +2063,7 @@ private:
                                  BezierTriangle<T, 1>& weights) const
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(is_valid_rational());
+    SLIC_ASSERT(isValidBezier());
 
     for(int i = 0; i <= m_ord; ++i)
     {

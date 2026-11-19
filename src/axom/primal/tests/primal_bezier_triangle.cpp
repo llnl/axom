@@ -14,6 +14,7 @@
 #include "axom/slic.hpp"
 
 #include "axom/primal/geometry/BezierTriangle.hpp"
+#include "axom/primal/geometry/Triangle.hpp"
 
 #include <array>
 
@@ -487,34 +488,34 @@ TEST(primal_beziertriangle, edges)
     }
   }
 
-  // edge 0: u + v = 1, from (0,1) to (ord,0)
+  // edge 0: u + v = 1, from (ord,0) to (0,ord)
   {
     const auto e0 = poly.getEdge(0);
     EXPECT_EQ(ord, e0.getOrder());
     EXPECT_FALSE(e0.isRational());
     EXPECT_EQ(ord + 1, e0.getNumControlPoints());
-    EXPECT_EQ(poly(0, ord), e0.getInitPoint());
-    EXPECT_EQ(poly(ord, 0), e0.getEndPoint());
+    EXPECT_EQ(poly(ord, 0), e0.getInitPoint());
+    EXPECT_EQ(poly(0, ord), e0.getEndPoint());
   }
 
-  // edge 1: v = 0, from (ord,0) to (0,0)
+  // edge 1: u = 0, from (0,ord) to (0,0)
   {
     const auto e1 = poly.getEdge(1);
     EXPECT_EQ(ord, e1.getOrder());
     EXPECT_FALSE(e1.isRational());
     EXPECT_EQ(ord + 1, e1.getNumControlPoints());
-    EXPECT_EQ(poly(ord, 0), e1.getInitPoint());
+    EXPECT_EQ(poly(0, ord), e1.getInitPoint());
     EXPECT_EQ(poly(0, 0), e1.getEndPoint());
   }
 
-  // edge 2: u = 0, from (0,0) to (0,ord)
+  // edge 2: v = 0, from (0,0) to (ord,0)
   {
     const auto e2 = poly.getEdge(2);
     EXPECT_EQ(ord, e2.getOrder());
     EXPECT_FALSE(e2.isRational());
     EXPECT_EQ(ord + 1, e2.getNumControlPoints());
     EXPECT_EQ(poly(0, 0), e2.getInitPoint());
-    EXPECT_EQ(poly(0, ord), e2.getEndPoint());
+    EXPECT_EQ(poly(ord, 0), e2.getEndPoint());
   }
 
   // weight propagation to rational edge curves
@@ -738,7 +739,7 @@ TEST(primal_beziertriangle, split_edge_polynomial)
   const auto pB = tri.evaluate(0.0, 1.0);
   const auto pC = tri.evaluate(1.0, 0.0);
 
-  axom::Array<PointType> vertices {pA, pB, pC};
+  axom::Array<PointType> vertices {pA, pC, pB};
 
   const CoordType s = 0.35;
 
@@ -758,11 +759,11 @@ TEST(primal_beziertriangle, split_edge_polynomial)
 
     for(int N = 0; N < DIM; ++N)
     {
-      EXPECT_NEAR(vertices[(i + 0) % 3][N], t0.evaluate(0.0, 0.0)[N], 1e-10);
-      EXPECT_NEAR(vertices[(i + 1) % 3][N], t0.evaluate(0.0, 1.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[(i + 1) % 3][N], t0.evaluate(0.0, 0.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[i][N], t0.evaluate(0.0, 1.0)[N], 1e-10);
 
-      EXPECT_NEAR(vertices[(i + 2) % 3][N], t1.evaluate(0.0, 0.0)[N], 1e-10);
-      EXPECT_NEAR(vertices[(i + 0) % 3][N], t1.evaluate(0.0, 1.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[i][N], t1.evaluate(0.0, 0.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[(i + 2) % 3][N], t1.evaluate(0.0, 1.0)[N], 1e-10);
 
       // Subtriangles agree at the last vertex
       EXPECT_NEAR(pQ[N], t0.evaluate(1.0, 0.0)[N], 1e-10);
@@ -788,7 +789,7 @@ TEST(primal_beziertriangle, split_edge_rational)
   const auto pB = tri.evaluate(0.0, 1.0);
   const auto pC = tri.evaluate(1.0, 0.0);
 
-  axom::Array<PointType> vertices {pA, pB, pC};
+  axom::Array<PointType> vertices {pA, pC, pB};
 
   const CoordType s = 0.35;
 
@@ -810,11 +811,11 @@ TEST(primal_beziertriangle, split_edge_rational)
 
     for(int N = 0; N < DIM; ++N)
     {
-      EXPECT_NEAR(vertices[(i + 0) % 3][N], t0.evaluate(0.0, 0.0)[N], 1e-10);
-      EXPECT_NEAR(vertices[(i + 1) % 3][N], t0.evaluate(0.0, 1.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[(i + 1) % 3][N], t0.evaluate(0.0, 0.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[i][N], t0.evaluate(0.0, 1.0)[N], 1e-10);
 
-      EXPECT_NEAR(vertices[(i + 2) % 3][N], t1.evaluate(0.0, 0.0)[N], 1e-10);
-      EXPECT_NEAR(vertices[(i + 0) % 3][N], t1.evaluate(0.0, 1.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[i][N], t1.evaluate(0.0, 0.0)[N], 1e-10);
+      EXPECT_NEAR(vertices[(i + 2) % 3][N], t1.evaluate(0.0, 1.0)[N], 1e-10);
 
       // Subtriangles agree at the last vertex
       EXPECT_NEAR(pQ[N], t0.evaluate(1.0, 0.0)[N], 1e-10);
@@ -835,9 +836,9 @@ TEST(primal_beziertriangle, split_fourway_polynomial)
 
   fillControlNet(tri);
 
-  const CoordType s0 = 0.25;  // edge0: B->C
-  const CoordType s1 = 0.6;   // edge1: C->A
-  const CoordType s2 = 0.4;   // edge2: A->B
+  const CoordType s0 = 0.25;  // edge0: C->B
+  const CoordType s1 = 0.6;   // edge1: B->A
+  const CoordType s2 = 0.4;   // edge2: A->C
 
   BTri t1, t2, t3, t4;
   tri.split(s0, s1, s2, t1, t2, t3, t4);
@@ -856,8 +857,8 @@ TEST(primal_beziertriangle, split_fourway_polynomial)
   const auto pC = tri.evaluate(1.0, 0.0);
 
   const auto pP0 = tri.getEdge(0).evaluate(s0);
-  const auto pP1 = tri.getEdge(1).evaluate(s1);
-  const auto pP2 = tri.getEdge(2).evaluate(s2);
+  const auto pP1 = tri.getEdge(2).evaluate(s2);
+  const auto pP2 = tri.getEdge(1).evaluate(s1);
 
   constexpr double tol = 1e-10;
   for(int d = 0; d < DIM; ++d)
@@ -885,14 +886,14 @@ TEST(primal_beziertriangle, split_fourway_polynomial)
 
   // Shared interior edges agree (same geometry and orientation for the chosen outputs)
   const CoordType s = 0.37;
-  const auto eP0P2_from_t2 = t2.getEdge(0).evaluate(s);  // P0 -> P2
-  const auto eP0P2_from_t4 = t4.getEdge(0).evaluate(s);  // P0 -> P2
+  const auto eP0P2_from_t2 = t2.getEdge(0).evaluate(s);  // P2 -> P0
+  const auto eP0P2_from_t4 = t4.getEdge(0).evaluate(s);  // P2 -> P0
 
-  const auto eP2P1_from_t1 = t1.getEdge(0).evaluate(s);  // P2 -> P1
-  const auto eP2P1_from_t4 = t4.getEdge(1).evaluate(s);  // P2 -> P1
+  const auto eP2P1_from_t1 = t1.getEdge(0).evaluate(s);  // P1 -> P2
+  const auto eP2P1_from_t4 = t4.getEdge(2).evaluate(s);  // P1 -> P2
 
-  const auto eP1P0_from_t3 = t3.getEdge(0).evaluate(s);  // P1 -> P0
-  const auto eP1P0_from_t4 = t4.getEdge(2).evaluate(s);  // P1 -> P0
+  const auto eP1P0_from_t3 = t3.getEdge(0).evaluate(s);  // P0 -> P1
+  const auto eP1P0_from_t4 = t4.getEdge(1).evaluate(s);  // P0 -> P1
 
   for(int d = 0; d < DIM; ++d)
   {
@@ -914,9 +915,9 @@ TEST(primal_beziertriangle, split_fourway_rational)
   fillControlNet(tri);
   makeRational(tri);
 
-  const CoordType s0 = 0.25;  // edge0: B->C
-  const CoordType s1 = 0.6;   // edge1: C->A
-  const CoordType s2 = 0.4;   // edge2: A->B
+  const CoordType s0 = 0.25;  // edge0: C->B
+  const CoordType s1 = 0.6;   // edge1: B->A
+  const CoordType s2 = 0.4;   // edge2: A->C
 
   BTri t1, t2, t3, t4;
   tri.split(s0, s1, s2, t1, t2, t3, t4);
@@ -935,8 +936,8 @@ TEST(primal_beziertriangle, split_fourway_rational)
   const auto pC = tri.evaluate(1.0, 0.0);
 
   const auto pP0 = tri.getEdge(0).evaluate(s0);
-  const auto pP1 = tri.getEdge(1).evaluate(s1);
-  const auto pP2 = tri.getEdge(2).evaluate(s2);
+  const auto pP1 = tri.getEdge(2).evaluate(s2);
+  const auto pP2 = tri.getEdge(1).evaluate(s1);
 
   constexpr double tol = 1e-10;
   for(int d = 0; d < DIM; ++d)
@@ -964,14 +965,14 @@ TEST(primal_beziertriangle, split_fourway_rational)
 
   // Shared interior edges agree
   const CoordType s = 0.37;
-  const auto eP0P2_from_t2 = t2.getEdge(0).evaluate(s);  // P0 -> P2
-  const auto eP0P2_from_t4 = t4.getEdge(0).evaluate(s);  // P0 -> P2
+  const auto eP0P2_from_t2 = t2.getEdge(0).evaluate(s);  // P2 -> P0
+  const auto eP0P2_from_t4 = t4.getEdge(0).evaluate(s);  // P2 -> P0
 
-  const auto eP2P1_from_t1 = t1.getEdge(0).evaluate(s);  // P2 -> P1
-  const auto eP2P1_from_t4 = t4.getEdge(1).evaluate(s);  // P2 -> P1
+  const auto eP2P1_from_t1 = t1.getEdge(0).evaluate(s);  // P1 -> P2
+  const auto eP2P1_from_t4 = t4.getEdge(2).evaluate(s);  // P1 -> P2
 
-  const auto eP1P0_from_t3 = t3.getEdge(0).evaluate(s);  // P1 -> P0
-  const auto eP1P0_from_t4 = t4.getEdge(2).evaluate(s);  // P1 -> P0
+  const auto eP1P0_from_t3 = t3.getEdge(0).evaluate(s);  // P0 -> P1
+  const auto eP1P0_from_t4 = t4.getEdge(1).evaluate(s);  // P0 -> P1
 
   for(int d = 0; d < DIM; ++d)
   {
@@ -1001,8 +1002,8 @@ TEST(primal_beziertriangle, uniformSplit_fourway_polynomial)
   tri.split(0.5, 0.5, 0.5, r1, r2, r3, r4);
 
   const auto pP0 = tri.getEdge(0).evaluate(0.5);
-  const auto pP1 = tri.getEdge(1).evaluate(0.5);
-  const auto pP2 = tri.getEdge(2).evaluate(0.5);
+  const auto pP1 = tri.getEdge(2).evaluate(0.5);
+  const auto pP2 = tri.getEdge(1).evaluate(0.5);
 
   constexpr double tol = 1e-10;
   for(int d = 0; d < DIM; ++d)
@@ -1100,6 +1101,214 @@ TEST(primal_beziertriangle, uniformSplit_fourway_rational)
     EXPECT_NEAR(p31[d], p32[d], tol);
     EXPECT_NEAR(p41[d], p42[d], tol);
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziertriangle, zero_weights_and_vertex_continuity)
+{
+  using BTri = primal::BezierTriangle<double, 3>;
+  using PointType = BTri::PointType;
+
+  BTri tri(3);
+  fillControlNet(tri);
+  makeRational(tri);
+
+  // Zero weights are allowed at both edge and interior nonvertex nodes.
+  tri.setWeight(1, 2, 0.0);
+  tri.setWeight(1, 1, 0.0);
+  EXPECT_TRUE(tri.isValidBezier());
+  EXPECT_TRUE(tri.getEdge(0).isValidBezier());
+
+  // A zero-weight vertex needs two positive, coincident edge neighbors.
+  tri.setWeight(0, 0, 0.0);
+  EXPECT_FALSE(tri.isValidBezier());
+  tri(1, 0) = tri(0, 0);
+  tri(0, 1) = tri(0, 0);
+  EXPECT_TRUE(tri.isValidBezier());
+
+  // A zero-weight corner cannot have a zero-weight adjacent node.
+  tri.setWeight(0, 1, 0.0);
+  EXPECT_FALSE(tri.isValidBezier());
+
+  // A positive adjacent weight alone does not ensure continuity.
+  tri.setWeight(0, 1, 1.0);
+  tri(0, 1) = PointType {9.0, 8.0, 7.0};
+  EXPECT_FALSE(tri.isValidBezier());
+  tri(0, 1) = tri(0, 0);
+  EXPECT_TRUE(tri.isValidBezier());
+
+  BTri t0, t1, t2, t3;
+  // Subdivision keeps all four rational pieces valid.
+  tri.uniformSplit(t0, t1, t2, t3);
+  EXPECT_TRUE(t0.isValidBezier());
+  EXPECT_TRUE(t1.isValidBezier());
+  EXPECT_TRUE(t2.isValidBezier());
+  EXPECT_TRUE(t3.isValidBezier());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziertriangle, zero_weight_interior_node_does_not_contribute)
+{
+  using BTri = primal::BezierTriangle<double, 3>;
+  using PointType = BTri::PointType;
+  using VectorType = BTri::VectorType;
+
+  const PointType constant {1.0, 2.0, 3.0};
+  BTri tri(3);
+  for(int i = 0; i <= tri.getOrder(); ++i)
+  {
+    for(int j = 0; j <= tri.getOrder() - i; ++j)
+    {
+      tri(i, j) = constant;
+    }
+  }
+  makeRational(tri);
+
+  // The outlying interior control point has no effect when its weight is zero.
+  tri(1, 1) = PointType {100.0, -200.0, 300.0};
+  tri.setWeight(1, 1, 0.0);
+  ASSERT_TRUE(tri.isValidBezier());
+  for(const auto& uv : {std::array<double, 2> {0.2, 0.3},
+                        std::array<double, 2> {0.5, 0.0},
+                        std::array<double, 2> {0.0, 0.4}})
+  {
+    const PointType eval = tri.evaluate(uv[0], uv[1]);
+    for(int d = 0; d < 3; ++d)
+    {
+      EXPECT_NEAR(eval[d], constant[d], 1e-12);
+    }
+  }
+
+  PointType eval;
+  VectorType Du, Dv, DuDu, DvDv, DuDv;
+  tri.evaluateSecondDerivatives(0.2, 0.3, eval, Du, Dv, DuDu, DvDv, DuDv);
+  for(int d = 0; d < 3; ++d)
+  {
+    EXPECT_NEAR(eval[d], constant[d], 1e-12);
+    EXPECT_NEAR(Du[d], 0.0, 1e-12);
+    EXPECT_NEAR(Dv[d], 0.0, 1e-12);
+    EXPECT_NEAR(DuDu[d], 0.0, 1e-12);
+    EXPECT_NEAR(DvDv[d], 0.0, 1e-12);
+    EXPECT_NEAR(DuDv[d], 0.0, 1e-12);
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziertriangle, zero_weight_vertex_edge_derivatives)
+{
+  using BTri = primal::BezierTriangle<double, 3>;
+  using PointType = BTri::PointType;
+  using VectorType = BTri::VectorType;
+
+  const double vertices[3][2] = {{0.0, 0.0}, {1.0, 0.0}, {0.0, 1.0}};
+  for(int vertex = 0; vertex < 3; ++vertex)
+  {
+    BTri tri(2);
+    fillControlNet(tri);
+    makeRational(tri);
+    const int i = vertex == 1 ? 2 : 0;
+    const int j = vertex == 2 ? 2 : 0;
+    const PointType corner = tri(i, j);
+    if(vertex == 0)
+    {
+      tri(1, 0) = corner;
+      tri(0, 1) = corner;
+    }
+    else if(vertex == 1)
+    {
+      tri(1, 0) = corner;
+      tri(1, 1) = corner;
+    }
+    else
+    {
+      tri(0, 1) = corner;
+      tri(1, 1) = corner;
+    }
+    tri.setWeight(i, j, 0.0);
+    ASSERT_TRUE(tri.isValidBezier());
+
+    // Compare the vertex value and edge directions against the surface result.
+    // This represents our chosen convention for zero-weight corners, as the triangle
+    //  is not guaranteed to be differentiable at each vertex
+    PointType eval;
+    VectorType Du, Dv;
+    tri.evaluateFirstDerivatives(vertices[vertex][0], vertices[vertex][1], eval, Du, Dv);
+    EXPECT_EQ(eval, corner);
+
+    const auto e0 = tri.getEdge(0);
+    const auto e1 = tri.getEdge(1);
+    const auto e2 = tri.getEdge(2);
+    EXPECT_EQ(e0.evaluate(0.0), tri(2, 0));
+    EXPECT_EQ(e0.evaluate(1.0), tri(0, 2));
+    EXPECT_EQ(e1.evaluate(0.0), tri(0, 2));
+    EXPECT_EQ(e1.evaluate(1.0), tri(0, 0));
+    EXPECT_EQ(e2.evaluate(0.0), tri(0, 0));
+    EXPECT_EQ(e2.evaluate(1.0), tri(2, 0));
+
+    // The parametric derivatives are related to the edge derivatives
+    //  via the chain rule
+    VectorType expected_u, expected_v;
+    if(vertex == 0)
+    {
+      expected_u = e2.dt(0.0);
+      expected_v = -e1.dt(1.0);
+    }
+    else if(vertex == 1)
+    {
+      expected_u = e2.dt(1.0);
+      expected_v = e2.dt(1.0) + e0.dt(0.0);
+    }
+    else
+    {
+      expected_u = -e0.dt(1.0) - e1.dt(0.0);
+      expected_v = -e1.dt(0.0);
+    }
+
+    for(int d = 0; d < 3; ++d)
+    {
+      EXPECT_NEAR(Du[d], expected_u[d], 1e-12);
+      EXPECT_NEAR(Dv[d], expected_v[d], 1e-12);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziertriangle, vertex_winding_matches_surface_normal)
+{
+  using BTri = primal::BezierTriangle<double, 3>;
+  using PointType = BTri::PointType;
+
+  BTri surface(1);
+  surface(0, 0) = PointType {0.0, 0.0, 0.0};
+  surface(1, 0) = PointType {1.0, 0.0, 0.0};
+  surface(0, 1) = PointType {0.0, 1.0, 0.0};
+
+  for(int rational = 0; rational < 2; ++rational)
+  {
+    // Polynomial and rational planar triangles use the same positive winding.
+    if(rational == 1)
+    {
+      surface.makeRational();
+    }
+
+    const primal::Triangle<double, 3> vertices(surface.getVertex(0),
+                                               surface.getVertex(1),
+                                               surface.getVertex(2));
+    const auto triangle_normal = vertices.normal();
+    const auto surface_normal = surface.normal(0.25, 0.25);
+    EXPECT_GT(triangle_normal.dot(surface_normal), 0.0);
+    EXPECT_EQ(triangle_normal, surface_normal);
+  }
+
+  primal::BezierTriangle<double, 2> planar(1);
+  planar(0, 0) = primal::Point<double, 2> {0.0, 0.0};
+  planar(1, 0) = primal::Point<double, 2> {1.0, 0.0};
+  planar(0, 1) = primal::Point<double, 2> {0.0, 1.0};
+  const primal::Triangle<double, 2> footprint(planar.getVertex(0),
+                                              planar.getVertex(1),
+                                              planar.getVertex(2));
+  // The same vertex order gives positive signed area in two dimensions.
+  EXPECT_GT(footprint.signedArea(), 0.0);
 }
 
 int main(int argc, char* argv[])
