@@ -66,6 +66,7 @@
 #include "opencascade/TColStd_Array2OfReal.hxx"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -526,9 +527,16 @@ opencascade::handle<Geom_BSplineSurface> convertFullPeriodSurface(
   // Restrict the nonperiodic direction to the face, as Open Cascade does.
   double faceU0, faceU1, faceV0, faceV1;
   BRepTools::UVBounds(face, faceU0, faceU1, faceV0, faceV1);
-  const opencascade::handle<Geom_Surface> strip = uPeriodic
-    ? new Geom_RectangularTrimmedSurface(basis, std::max(v0, faceV0), std::min(v1, faceV1), false)
-    : new Geom_RectangularTrimmedSurface(basis, std::max(u0, faceU0), std::min(u1, faceU1), true);
+  double first = uPeriodic ? std::max(v0, faceV0) : std::max(u0, faceU0);
+  double last = uPeriodic ? std::min(v1, faceV1) : std::min(u1, faceU1);
+  // A face with no extent in that direction keeps the trim's own bounds.
+  if(last - first <= Precision::PConfusion())
+  {
+    first = uPeriodic ? v0 : u0;
+    last = uPeriodic ? v1 : u1;
+  }
+  const opencascade::handle<Geom_Surface> strip =
+    new Geom_RectangularTrimmedSurface(basis, first, last, !uPeriodic);
   return GeomConvert::SurfaceToBSplineSurface(strip);
 }
 
@@ -594,8 +602,19 @@ public:
     }
     if(lostPeriodicity(source, spline, true) || lostPeriodicity(source, spline, false))
     {
-      surface = restorePeriodicity(face, source, spline, !trimmed.IsNull());
-      m_periodicFaces.Add(face);
+      // The face's UV bounds can fall outside its basis, which makes the restriction throw.
+      // Open Cascade's own conversion still gives a usable surface.
+      try
+      {
+        surface = restorePeriodicity(face, source, spline, !trimmed.IsNull());
+        m_periodicFaces.Add(face);
+      }
+      catch(const Standard_Failure&)
+      {
+        surface = spline;
+        SLIC_WARNING_ROOT(
+          "Could not preserve a periodic STEP surface; using Open Cascade's default conversion.");
+      }
     }
     return true;
   }
@@ -1023,6 +1042,50 @@ opencascade::handle<Geom_BSplineSurface> repeatPeriods(
                                  surface->IsVPeriodic());
 }
 
+/// Cuts a periodic direction of \a surface open at \a start, taken modulo the period.
+/// The direction becomes nonperiodic and spans one period. Its end knots are not yet clamped.
+void openPeriodicDirection(const opencascade::handle<Geom_BSplineSurface>& surface,
+                           bool uDirection,
+                           double start)
+{
+  const double first = uDirection ? surface->UKnot(1) : surface->VKnot(1);
+  const double period = uDirection ? surface->UPeriod() : surface->VPeriod();
+  const double origin = start - std::floor((start - first) / period) * period;
+  // A start within tolerance of a knot reuses that knot.
+  if(uDirection)
+  {
+    surface->InsertUKnot(origin, 1, Precision::PConfusion(), false);
+  }
+  else
+  {
+    surface->InsertVKnot(origin, 1, Precision::PConfusion(), false);
+  }
+  const int numKnots = uDirection ? surface->NbUKnots() : surface->NbVKnots();
+  int index = 1;
+  for(int k = 2; k <= numKnots; ++k)
+  {
+    const auto distance = [&](int i) {
+      return std::abs((uDirection ? surface->UKnot(i) : surface->VKnot(i)) - origin);
+    };
+    if(distance(k) < distance(index))
+    {
+      index = k;
+    }
+  }
+  // The last knot is the first one, a period later.
+  index = index == numKnots ? 1 : index;
+  if(uDirection)
+  {
+    surface->SetUOrigin(index);
+    surface->SetUNotPeriodic();
+  }
+  else
+  {
+    surface->SetVOrigin(index);
+    surface->SetVNotPeriodic();
+  }
+}
+
 /// Returns a clamped (nonperiodic) copy of a periodic \a surface restricted to \a bounds.
 /// Its knots use the same UV coordinates as the trims.
 opencascade::handle<Geom_BSplineSurface> clampToBounds(
@@ -1032,12 +1095,19 @@ opencascade::handle<Geom_BSplineSurface> clampToBounds(
   const auto& lo = bounds.getMin();
   const auto& hi = bounds.getMax();
   const auto clamped = repeatPeriods(surface, bounds);
-  clamped->Segment(lo[0], hi[0], lo[1], hi[1]);
-  clamped->SetUNotPeriodic();
-  clamped->SetVNotPeriodic();
+  // Geom_BSplineSurface::Segment can also open a periodic surface, but for some knot
+  // layouts it reads past its pole array and returns poles that change from run to run.
+  if(clamped->IsUPeriodic())
+  {
+    openPeriodicDirection(clamped, true, lo[0]);
+  }
+  if(clamped->IsVPeriodic())
+  {
+    openPeriodicDirection(clamped, false, lo[1]);
+  }
 
-  // Segment can shift the domain by whole periods. Shift the knots back to
-  // the requested domain so they use the same UV coordinates as the trims.
+  // Opening keeps the native knot values, which can sit whole periods from the requested
+  // domain. Shift the knots so they use the same UV coordinates as the trims.
   const auto shift = lo - surfaceBounds(clamped).getMin();
   TColStd_Array1OfReal uknots(1, clamped->NbUKnots());
   TColStd_Array1OfReal vknots(1, clamped->NbVKnots());
@@ -1053,11 +1123,27 @@ opencascade::handle<Geom_BSplineSurface> clampToBounds(
   }
   clamped->SetUKnots(uknots);
   clamped->SetVKnots(vknots);
+
+  // Segmenting the opened surface clamps its end knots. A window that spans
+  // several periods can also end partway through the last one.
+  const auto opened = surfaceBounds(clamped).getMax();
+  clamped->Segment(lo[0], std::min(hi[0], opened[0]), lo[1], std::min(hi[1], opened[1]));
   return clamped;
 }
 
+/// True when the knots of \a surface end with full multiplicity in both directions.
+/// Axom's NURBSPatch requires this; Open Cascade does not.
+bool hasClampedKnots(const opencascade::handle<Geom_BSplineSurface>& surface)
+{
+  return surface->UMultiplicity(1) == surface->UDegree() + 1 &&
+    surface->UMultiplicity(surface->NbUKnots()) == surface->UDegree() + 1 &&
+    surface->VMultiplicity(1) == surface->VDegree() + 1 &&
+    surface->VMultiplicity(surface->NbVKnots()) == surface->VDegree() + 1;
+}
+
 /// Clamps a periodic \a surface to \a bounds and retries with
-/// its native domain on failure. Returns nonperiodic surfaces unchanged.
+/// its native domain on failure. Clamps a nonperiodic surface to its own domain
+/// when its end knots lack full multiplicity, and otherwise returns it unchanged.
 opencascade::handle<Geom_BSplineSurface> clampToWindow(
   const opencascade::handle<Geom_BSplineSurface>& surface,
   const BBox2D& bounds,
@@ -1065,7 +1151,15 @@ opencascade::handle<Geom_BSplineSurface> clampToWindow(
 {
   if(!surface->IsUPeriodic() && !surface->IsVPeriodic())
   {
-    return surface;
+    if(hasClampedKnots(surface))
+    {
+      return surface;
+    }
+    const auto clamped = opencascade::handle<Geom_BSplineSurface>::DownCast(surface->Copy());
+    const auto& lo = bounds.getMin();
+    const auto& hi = bounds.getMax();
+    clamped->Segment(lo[0], hi[0], lo[1], hi[1]);
+    return clamped;
   }
   try
   {
@@ -1079,6 +1173,150 @@ opencascade::handle<Geom_BSplineSurface> clampToWindow(
                         patchIndex));
     return clampToBounds(surface, surfaceBounds(surface));
   }
+}
+
+// Largest overshoot of the trims, as a fraction of the patch's range, that extendToTrims repairs.
+constexpr double MaxExtensionFraction = 1e-3;
+
+/// Returns a copy of the clamped, nonperiodic \a surface whose domain is \a domain,
+/// which contains the surface's own. The copy agrees with \a surface on its domain.
+/// Beyond an end, it continues the polynomial of the end span.
+opencascade::handle<Geom_BSplineSurface> extendDomain(
+  const opencascade::handle<Geom_BSplineSurface>& surface,
+  const BBox2D& domain)
+{
+  const int numPoles[2] = {surface->NbUPoles(), surface->NbVPoles()};
+  const int degree[2] = {surface->UDegree(), surface->VDegree()};
+  // Work in homogeneous coordinates so rational surfaces extend exactly too.
+  using Homogeneous = std::array<double, 4>;
+  axom::Array<Homogeneous, 2> poles(numPoles[0], numPoles[1]);
+  for(int i = 0; i < numPoles[0]; ++i)
+  {
+    for(int j = 0; j < numPoles[1]; ++j)
+    {
+      const auto pole = surface->Pole(i + 1, j + 1);
+      const double w = surface->Weight(i + 1, j + 1);
+      poles(i, j) = {w * pole.X(), w * pole.Y(), w * pole.Z(), w};
+    }
+  }
+  axom::Array<double> flatKnots[2] = {copyKnotSequence(surface->UKnotSequence()),
+                                      copyKnotSequence(surface->VKnotSequence())};
+
+  for(int dim = 0; dim < 2; ++dim)
+  {
+    const int p = degree[dim], n = numPoles[dim];
+    auto& knots = flatKnots[dim];
+    for(bool atEnd : {false, true})
+    {
+      const double oldKnot = atEnd ? knots[n + p] : knots[0];
+      const double newKnot = atEnd ? domain.getMax()[dim] : domain.getMin()[dim];
+      if(atEnd ? newKnot <= oldKnot : newKnot >= oldKnot)
+      {
+        continue;
+      }
+      // Each pole is the blossom of the end span at p consecutive knots. Replace the end knot
+      // by the new one, one argument at a time. Only the p poles nearest the end change.
+      for(int line = 0; line < numPoles[1 - dim]; ++line)
+      {
+        const auto pole = [&](int k) -> Homogeneous& {
+          const int index = atEnd ? n - 1 - k : k;
+          return dim == 0 ? poles(index, line) : poles(line, index);
+        };
+        for(int round = 0; round < p; ++round)
+        {
+          for(int k = 0; k < p - round; ++k)
+          {
+            const double otherKnot = atEnd ? knots[n - 1 - k] : knots[p + k + 1];
+            const double t = (newKnot - oldKnot) / (otherKnot - oldKnot);
+            for(int c = 0; c < 4; ++c)
+            {
+              pole(k)[c] = (1. - t) * pole(k)[c] + t * pole(k + 1)[c];
+            }
+          }
+        }
+      }
+      for(int k = 0; k <= p; ++k)
+      {
+        knots[atEnd ? n + p - k : k] = newKnot;
+      }
+    }
+  }
+
+  TColgp_Array2OfPnt newPoles(1, numPoles[0], 1, numPoles[1]);
+  TColStd_Array2OfReal newWeights(1, numPoles[0], 1, numPoles[1]);
+  for(int i = 0; i < numPoles[0]; ++i)
+  {
+    for(int j = 0; j < numPoles[1]; ++j)
+    {
+      const auto& h = poles(i, j);
+      newPoles(i + 1, j + 1) = gp_Pnt(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+      newWeights(i + 1, j + 1) = h[3];
+    }
+  }
+  TColStd_Array1OfReal uknots = surface->UKnots(), vknots = surface->VKnots();
+  uknots.ChangeFirst() = flatKnots[0].front();
+  uknots.ChangeLast() = flatKnots[0].back();
+  vknots.ChangeFirst() = flatKnots[1].front();
+  vknots.ChangeLast() = flatKnots[1].back();
+  return new Geom_BSplineSurface(newPoles,
+                                 newWeights,
+                                 uknots,
+                                 vknots,
+                                 surface->UMultiplicities(),
+                                 surface->VMultiplicities(),
+                                 degree[0],
+                                 degree[1]);
+}
+
+/// Grows the clamped \a surface to enclose trims that overshoot its domain slightly.
+/// Some STEP faces reach past their surface by about 1e-4 of its range.
+/// Larger overshoots are left alone, for validation to report.
+opencascade::handle<Geom_BSplineSurface> extendToTrims(
+  const opencascade::handle<Geom_BSplineSurface>& surface,
+  axom::ArrayView<const PreparedPcurve> curves)
+{
+  const auto bounds = surfaceBounds(surface);
+  // Control points bound their curve, so this cheap test settles most patches.
+  BBox2D controlBounds;
+  for(const auto& c : curves)
+  {
+    controlBounds.addBox(pcurveControlBounds(c.curve));
+  }
+  auto tolerantBounds = bounds;
+  tolerantBounds.expand(UVTolerance);
+  if(!controlBounds.isValid() || tolerantBounds.contains(controlBounds))
+  {
+    return surface;
+  }
+  // Sample the trims as validateTrims does, so the two agree on what lies outside.
+  BBox2D trimBounds;
+  for(const auto& c : curves)
+  {
+    for(double t : pcurveSamples(c.curve))
+    {
+      const auto uv = c.curve->Value(t);
+      trimBounds.addPoint(PointType {uv.X(), uv.Y()});
+    }
+  }
+  auto lo = bounds.getMin(), hi = bounds.getMax();
+  bool extend = false;
+  for(int dim = 0; dim < CurveDim; ++dim)
+  {
+    const double limit = MaxExtensionFraction * (hi[dim] - lo[dim]);
+    const double below = lo[dim] - trimBounds.getMin()[dim];
+    const double above = trimBounds.getMax()[dim] - hi[dim];
+    if(below > UVTolerance && below <= limit)
+    {
+      lo[dim] -= below;
+      extend = true;
+    }
+    if(above > UVTolerance && above <= limit)
+    {
+      hi[dim] += above;
+      extend = true;
+    }
+  }
+  return extend ? extendDomain(surface, BBox2D(lo, hi)) : surface;
 }
 
 /// Converts a non-periodic Open Cascade surface to an axom::primal::NURBSPatch
@@ -1316,6 +1554,7 @@ public:
         }
         const auto window = chooseWindow(splineSurface, curves.view(), patchIndex);
         clamped = clampToWindow(splineSurface, window, patchIndex);
+        clamped = extendToTrims(clamped, curves.view());
       }
       catch(const Standard_Failure& failure)
       {

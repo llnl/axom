@@ -1719,6 +1719,62 @@ TEST(quest_step_reader, stored_full_period_trim_fixtures)
   }
 }
 
+TEST(quest_step_reader, stored_periodic_segment_fixture)
+{
+  // One face pruned from ABC model 8333. Its spline surface is periodic in v, with degree 3
+  // and end knots of multiplicity 2. Geom_BSplineSurface::Segment reads past its pole array
+  // when it opens this surface, so clamping with it gave control points that changed per run.
+  const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", "periodic_segment_spline.step");
+  ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
+  // The model is in metres. Keep that unit for the reference, as STEPReader does.
+  STEPControl_Reader reference;
+  ASSERT_EQ(reference.ReadFile(path.c_str()), IFSelect_RetDone) << path;
+  reference.SetSystemLengthUnit(1000.);
+  ASSERT_GT(reference.TransferRoots(), 0) << path;
+  TopExp_Explorer face_exp(reference.OneShape(), TopAbs_FACE);
+  ASSERT_TRUE(face_exp.More());
+  const auto source_face = TopoDS::Face(face_exp.Current());
+  ASSERT_EQ(source_face.Orientation(), TopAbs_FORWARD);
+  const auto wrapper =
+    Handle(Geom_RectangularTrimmedSurface)::DownCast(BRep_Tool::Surface(source_face));
+  ASSERT_FALSE(wrapper.IsNull());
+  const auto basis = Handle(Geom_BSplineSurface)::DownCast(wrapper->BasisSurface());
+  ASSERT_FALSE(basis.IsNull());
+  ASSERT_FALSE(basis->IsUPeriodic());
+  ASSERT_TRUE(basis->IsVPeriodic());
+  ASSERT_EQ(basis->VDegree(), 3);
+  ASSERT_EQ(basis->VMultiplicity(1), 2);
+
+  quest::STEPReader reader;
+  reader.setFileName(path);
+  const auto messages = readWithDiagnostics(reader, true);
+  EXPECT_EQ(messages.find("not within threshold after clamping"), std::string::npos) << messages;
+  expectNoUVDiagnostics(messages);
+  ASSERT_EQ(reader.numPatches(), 1);
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(0));
+  EXPECT_TRUE(reader.patchWasOriginallyPeriodic_v(0));
+  const auto& patch = reader.getPatchArray()[0];
+  ASSERT_TRUE(patch.isValidNURBS());
+
+  // The patch keeps the source parameterization, so compare the two surfaces directly.
+  // One trim reaches just below u = 0, where both continue the same polynomial.
+  constexpr int numSamples = 9;
+  axom::Array<double> us(numSamples), vs(numSamples);
+  axom::numerics::linspace(patch.getMinKnot_u(), patch.getMaxKnot_u(), us.data(), numSamples);
+  axom::numerics::linspace(patch.getMinKnot_v(), patch.getMaxKnot_v(), vs.data(), numSamples);
+  for(double u : us)
+  {
+    for(double v : vs)
+    {
+      const auto point = patch.evaluate(u, v);
+      const auto expected = basis->Value(u, v);
+      EXPECT_NEAR(point[0], expected.X(), 1e-12);
+      EXPECT_NEAR(point[1], expected.Y(), 1e-12);
+      EXPECT_NEAR(point[2], expected.Z(), 1e-12);
+    }
+  }
+}
+
 TEST(quest_step_reader, stored_uv_diagnostic_fixtures)
 {
   constexpr double eps = 1e-12;
@@ -1849,6 +1905,44 @@ TEST(quest_step_reader, exported_uv_domain_diagnostics)
           maxV = std::max(maxV, curve.evaluate((curve.getMinKnot() + curve.getMaxKnot()) * .5)[1]);
         }
         EXPECT_NEAR(maxV, (.8 + topControlV) * .5, 1e-12);
+      }
+    }
+  }
+}
+
+TEST(quest_step_reader, small_uv_overshoot_extends_patch)
+{
+  // The top trim peaks at v = 1.0005, just past a surface that ends at v = 1.
+  // The reader extends the patch that far. exported_uv_domain_diagnostics covers
+  // a trim that reaches v = 1.2, which it reports and leaves alone.
+  constexpr double topV = 1.0005;
+  const auto face = makeTrimDiagnosticFace(2. * topV - .8, 0.);
+  fs::TempFile file("axom_step_uv_overshoot_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
+  for(bool validate : {false, true})
+  {
+    SCOPED_TRACE(validate);
+    quest::STEPReader reader;
+    reader.setFileName(file.getPath());
+    const auto messages = readWithDiagnostics(reader, validate);
+    expectNoUVDiagnostics(messages);
+    ASSERT_EQ(reader.numPatches(), 1);
+    const auto& patch = reader.getPatchArray()[0];
+    EXPECT_TRUE(patch.isValidNURBS());
+    ASSERT_EQ(patch.getNumTrimmingCurves(), 4);
+    EXPECT_EQ(patch.getMinKnot_u(), 0.);
+    EXPECT_EQ(patch.getMaxKnot_u(), 1.);
+    EXPECT_EQ(patch.getMinKnot_v(), 0.);
+    EXPECT_NEAR(patch.getMaxKnot_v(), topV, 1e-12);
+    // The extension continues S(u,v) = (0.004u,v,0).
+    for(double u : {0., .5, 1.})
+    {
+      for(double v : {0., .5, 1., patch.getMaxKnot_v()})
+      {
+        const auto point = patch.evaluate(u, v);
+        EXPECT_NEAR(point[0], 0.004 * u, 1e-14);
+        EXPECT_NEAR(point[1], v, 1e-14);
+        EXPECT_NEAR(point[2], 0., 1e-14);
       }
     }
   }

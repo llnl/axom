@@ -60,6 +60,8 @@ public:
    *
    * Validation reports problems without changing the geometry or read status.
    * A successful read can still contain out-of-domain trims or open wires.
+   * With or without validation, a patch is extended to enclose trims that
+   * overshoot its domain by at most 1e-3 of its range.
    * Each read replaces the previous model; a failed read leaves no patches.
    * \return 0 for a successful read; non-zero otherwise
    */
