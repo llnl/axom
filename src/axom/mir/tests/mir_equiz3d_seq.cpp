@@ -221,9 +221,9 @@ TEST(mir_equiz3d_seq, clean_neighbor_face_conformity)
   mir.execute(input, options, output);
   TestApp.saveVisualization("clean_neighbor_face_conformity", output);
 
-  // These neighboring input cells are both pure material 2. Cell 13 is
-  // reconstructed because it touches mixed cells, while cell 10 is copied.
-  // However, both sides must still partition their original shared face identically.
+  // These neighboring input cells are both pure material 2. Cell 13 touches
+  // mixed cells; cell 10 touches pure material 1 cells. Both must be processed
+  // by MIR so the partitions of their shared face agree.
   auto lower = sharedFacePartition(output, 10);
   auto upper = sharedFacePartition(output, 13);
   ASSERT_FALSE(lower.empty());

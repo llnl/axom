@@ -11,6 +11,8 @@
 
 #include <conduit.hpp>
 
+#include <limits>
+
 namespace axom
 {
 namespace bump
@@ -84,36 +86,56 @@ public:
     AXOM_ANNOTATE_SCOPE("ZoneListBuilder.1");
     const int allocatorID = getAllocatorID();
 
-    AXOM_ANNOTATE_BEGIN("nMatsPerNode");
-    axom::Array<int> nMatsPerNode(axom::ArrayOptions::Uninitialized(), nnodes, nnodes, allocatorID);
-    auto nMatsPerNodeView = nMatsPerNode.view();
+    using MaterialID = typename MatsetView::MaterialID;
+    AXOM_ANNOTATE_BEGIN("materialsPerNode");
+
+    // For each node, keep track of the min and max material IDs of cells incident to that node.
+    // Then, if the min == max for all nodes, there's only one adjacent material,
+    //  and the cell can be marked as clean. This tracking can be done in parallel.
+    axom::Array<MaterialID> minMaterial(axom::ArrayOptions::Uninitialized(),
+                                        nnodes,
+                                        nnodes,
+                                        allocatorID);
+    axom::Array<MaterialID> maxMaterial(axom::ArrayOptions::Uninitialized(),
+                                        nnodes,
+                                        nnodes,
+                                        allocatorID);
+
+    // Initialize the arrays of mins and maxes
+    auto minMaterialView = minMaterial.view();
+    auto maxMaterialView = maxMaterial.view();
+    constexpr MaterialID maxID = std::numeric_limits<MaterialID>::max();
+    constexpr MaterialID minID = std::numeric_limits<MaterialID>::lowest();
     axom::for_all<ExecSpace>(nnodes, [=] AXOM_HOST_DEVICE(axom::IndexType nodeIndex) {
-      nMatsPerNodeView[nodeIndex] = 1;
+      minMaterialView[nodeIndex] = maxID;
+      maxMaterialView[nodeIndex] = minID;
     });
 
-    // Determine max number of materials a node might touch.
+    // Determine the range of materials a node might touch.
     MatsetView deviceMatsetView(m_matsetView);
     const TopologyView deviceTopologyView(m_topologyView);
-    axom::for_all<ExecSpace>(m_topologyView.numberOfZones(),
-                             [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-                               const int nmats = deviceMatsetView.numberOfMaterials(zoneIndex);
-                               if(nmats > 1)
-                               {
-                                 const auto zone = deviceTopologyView.zone(zoneIndex);
-                                 const auto nnodesThisZone = zone.numberOfNodes();
-                                 int* nodeData = nMatsPerNodeView.data();
-                                 for(axom::IndexType i = 0; i < nnodesThisZone; i++)
-                                 {
-                                   const auto nodeId = zone.getId(i);
-                                   int* nodePtr = nodeData + nodeId;
-                                   axom::atomicMax<ExecSpace>(nodePtr, nmats);
-                                 }
-                               }
-                             });
+    axom::for_all<ExecSpace>(
+      m_topologyView.numberOfZones(),
+      [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        typename MatsetView::IDList materialIDs;
+        typename MatsetView::VFList volumeFractions;
+        deviceMatsetView.zoneMaterials(zoneIndex, materialIDs, volumeFractions);
+        const auto zone = deviceTopologyView.zone(zoneIndex);
+        for(axom::IndexType i = 0; i < zone.numberOfNodes(); ++i)
+        {
+          const auto nodeId = zone.getId(i);
+          for(axom::IndexType mat = 0; mat < materialIDs.size(); ++mat)
+          {
+            const MaterialID id = materialIDs[mat];
+            axom::atomicMin<ExecSpace>(minMaterialView.data() + nodeId, id);
+            axom::atomicMax<ExecSpace>(maxMaterialView.data() + nodeId, id);
+          }
+        }
+      });
     axom::synchronize<ExecSpace>();
-    AXOM_ANNOTATE_END("nMatsPerNode");
+    AXOM_ANNOTATE_END("materialsPerNode");
 
-    // Now, mark all zones that have 1 mat per node as clean.
+    // A zone is clean only if all its nodes see a single material ID.
     AXOM_ANNOTATE_BEGIN("mask");
     const auto nzones = m_topologyView.numberOfZones();
     axom::Array<MaskType> mask(axom::ArrayOptions::Uninitialized(), nzones, nzones, allocatorID);
@@ -127,7 +149,7 @@ public:
       for(axom::IndexType i = 0; i < nnodesThisZone; i++)
       {
         const auto nodeId = zoneNodeIds[i];
-        clean &= (nMatsPerNodeView[nodeId] == 1) ? MaskType {1} : MaskType {0};
+        clean &= (minMaterialView[nodeId] == maxMaterialView[nodeId]) ? MaskType {1} : MaskType {0};
       }
 
       maskView[zoneIndex] = clean;
@@ -246,35 +268,49 @@ public:
 
     const int allocatorID = getAllocatorID();
 
-    AXOM_ANNOTATE_BEGIN("nMatsPerNode");
-    axom::Array<int> nMatsPerNode(axom::ArrayOptions::Uninitialized(), nnodes, nnodes, allocatorID);
-    auto nMatsPerNodeView = nMatsPerNode.view();
+    using MaterialID = typename MatsetView::MaterialID;
+    AXOM_ANNOTATE_BEGIN("materialsPerNode");
+    axom::Array<MaterialID> minMaterial(axom::ArrayOptions::Uninitialized(),
+                                        nnodes,
+                                        nnodes,
+                                        allocatorID);
+    axom::Array<MaterialID> maxMaterial(axom::ArrayOptions::Uninitialized(),
+                                        nnodes,
+                                        nnodes,
+                                        allocatorID);
+    auto minMaterialView = minMaterial.view();
+    auto maxMaterialView = maxMaterial.view();
+    constexpr MaterialID maxID = std::numeric_limits<MaterialID>::max();
+    constexpr MaterialID minID = std::numeric_limits<MaterialID>::lowest();
     axom::for_all<ExecSpace>(nnodes, [=] AXOM_HOST_DEVICE(axom::IndexType nodeIndex) {
-      nMatsPerNodeView[nodeIndex] = 1;
+      minMaterialView[nodeIndex] = maxID;
+      maxMaterialView[nodeIndex] = minID;
     });
 
-    // Determine max number of materials a node might touch.
+    // Include every material in each selected zone, including pure zones.
     MatsetView deviceMatsetView(m_matsetView);
     const TopologyView deviceTopologyView(m_topologyView);
     axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
       const auto zoneIndex = selectedZonesView[szIndex];
-      const int nmats = deviceMatsetView.numberOfMaterials(zoneIndex);
-      if(nmats > 1)
+      typename MatsetView::IDList materialIDs;
+      typename MatsetView::VFList volumeFractions;
+      deviceMatsetView.zoneMaterials(zoneIndex, materialIDs, volumeFractions);
+      const auto zone = deviceTopologyView.zone(zoneIndex);
+      for(axom::IndexType i = 0; i < zone.numberOfNodes(); ++i)
       {
-        const auto zone = deviceTopologyView.zone(zoneIndex);
-        const auto nnodesThisZone = zone.numberOfNodes();
-        int* nodeData = nMatsPerNodeView.data();
-        for(axom::IndexType i = 0; i < nnodesThisZone; i++)
+        const auto nodeId = zone.getId(i);
+        for(axom::IndexType mat = 0; mat < materialIDs.size(); ++mat)
         {
-          const auto nodeId = zone.getId(i);
-          int* nodePtr = nodeData + nodeId;
-          axom::atomicMax<ExecSpace>(nodePtr, nmats);
+          const MaterialID id = materialIDs[mat];
+          axom::atomicMin<ExecSpace>(minMaterialView.data() + nodeId, id);
+          axom::atomicMax<ExecSpace>(maxMaterialView.data() + nodeId, id);
         }
       }
     });
-    AXOM_ANNOTATE_END("nMatsPerNode");
+    axom::synchronize<ExecSpace>();
+    AXOM_ANNOTATE_END("materialsPerNode");
 
-    // Now, mark all selected zones that have 1 mat per node as clean.
+    // A selected zone is clean only if all its nodes see a single material ID.
     AXOM_ANNOTATE_BEGIN("mask");
     const auto nzones = selectedZonesView.size();
     axom::Array<MaskType> mask(axom::ArrayOptions::Uninitialized(), nzones, nzones, allocatorID);
@@ -288,7 +324,7 @@ public:
       for(axom::IndexType i = 0; i < nnodesThisZone; i++)
       {
         const auto nodeId = zone.getId(i);
-        clean &= (nMatsPerNodeView[nodeId] == 1) ? MaskType {1} : MaskType {0};
+        clean &= (minMaterialView[nodeId] == maxMaterialView[nodeId]) ? MaskType {1} : MaskType {0};
       }
 
       maskView[szIndex] = clean;
