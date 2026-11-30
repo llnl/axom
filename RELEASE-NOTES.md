@@ -46,6 +46,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Adds support for replicating object ranks across empty processors to spread out communication.
   This is controlled via a `DistributedClosestPoint::setMaxReplicationFactor()` method.
 - Spin: Adds a `BucketedLinearBVH` policy to `spin::BVH` which allows multiple primitives in the same leaf node.
+- Quest: Adds options for `BucketedLinearBVH` and `SpaceFillingCurve::Hilbert` for fast GWN queries.
 
 ### Removed
 

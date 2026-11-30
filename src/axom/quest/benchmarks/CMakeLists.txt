@@ -30,8 +30,8 @@ if (ENABLE_BENCHMARKS)
             )
     endforeach()
 
-    # Build the executable, but leave selection from its predefined cases and
-    # execution to manual runs, as curved GWN cases can be costly.
+    # Register a baseline slice in BLT's opt-in Benchmark configuration.
+    # Focused manual runs can use --benchmark_filter; curved cases can be costly.
     if (MFEM_FOUND AND OPENCASCADE_FOUND AND RAJA_FOUND AND AXOM_ENABLE_OPENMP)
         axom_add_executable(
             NAME       quest_gwn_benchmark
@@ -40,6 +40,19 @@ if (ENABLE_BENCHMARKS)
             DEPENDS_ON quest gbenchmark mfem cli11 fmt opencascade RAJA openmp
             FOLDER     axom/quest/benchmarks
             )
+
+        if (EXISTS "${AXOM_DATA_DIR}/contours/svg/axom_logo.mesh"
+            AND EXISTS "${AXOM_DATA_DIR}/quest/step/connector.step")
+            blt_add_benchmark(
+                NAME            quest_gwn_benchmark
+                COMMAND         quest_gwn_benchmark
+                                --mesh-file "${AXOM_DATA_DIR}/contours/svg/axom_logo.mesh"
+                                --step-file "${AXOM_DATA_DIR}/quest/step/connector.step"
+                                "--benchmark_filter=gwn/.*/(query|preprocess)/omp/morton/b1/none/.*"
+                                --benchmark_min_time=0.0001s
+                NUM_OMP_THREADS ${AXOM_TEST_NUM_OMP_THREADS}
+                )
+        endif()
     endif()
 
     if (AXOM_ENABLE_KLEE AND AXOM_ENABLE_SIDRE AND CONDUIT_FOUND
