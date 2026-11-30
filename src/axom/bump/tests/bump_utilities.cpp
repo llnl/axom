@@ -140,8 +140,9 @@ struct test_conduit_compact_to
                                                  conduit::Endianness::DEFAULT_ID),
                                interleaved.data());
     host["scalar"] = 42;
-    host["label"] = "compact_to";
     host["nested/ids"].set(std::vector<int> {7, 9});
+    // NOTE: add the string last so we maintain alignment.
+    host["label"] = "compact_to";
 
     EXPECT_FALSE(host.is_compact());
 
