@@ -8,12 +8,18 @@
  * \file quest_gwn_benchmark.cpp
  * \brief Whole-grid GWN benchmarks for 2D contours and 3D STEP geometry.
  *
- * Build with ENABLE_BENCHMARKS, MFEM, OpenCascade, RAJA, and OpenMP enabled,
- * then run, for example:
+ * Build with ENABLE_BENCHMARKS, MFEM, OpenCascade, RAJA, and OpenMP enabled.
+ * For a manual run:
  *
  *   OMP_NUM_THREADS=8 ./build/tests/quest_gwn_benchmark \
  *     --benchmark_min_time=0.1s --benchmark_repetitions=3 \
  *     --benchmark_display_aggregates_only=true --benchmark_time_unit=ms
+ *
+ * BLT's opt-in Benchmark configuration runs the Morton, bucket-size-1
+ * baseline for both phases and all four geometry types when the default input
+ * files are available:
+ *
+ *   ctest -C Benchmark -R quest_gwn_benchmark
  *
  * The case matrix is defined in CASES below. --benchmark_filter selects from
  * those cases; filter on 2d/curved, 2d/discrete, 3d/curved, or 3d/discrete,
