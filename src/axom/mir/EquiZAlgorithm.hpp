@@ -14,6 +14,7 @@
 #include "axom/mir/detail/equiz_detail.hpp"
 #include "axom/bump/extraction/TableBasedExtractor.hpp"
 #include "axom/bump/extraction/ClipTableManager.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/ExtractZones.hpp"
@@ -574,6 +575,7 @@ protected:
   {
     AXOM_ANNOTATE_SCOPE("processMixedZones");
     namespace views = axom::bump::views;
+    namespace utils = axom::bump::utilities;
 
     // Make some nodes that will contain the inputs to subsequent iterations.
     // Store them under a single node so the nodes will have names.
@@ -595,7 +597,7 @@ protected:
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); i++)
     {
       const conduit::Node& n_field = n_fields[i];
-      if(n_field["topology"].as_string() == n_newTopo.name())
+      if(utils::fieldTopology(n_field) == n_newTopo.name())
       {
         n_InputFields[n_fields[i].name()].set_external(n_fields[i]);
       }
@@ -1075,7 +1077,7 @@ protected:
     if(n_options.has_child("newNodesField"))
     {
       // Pass along newNodesField, if present.
-      options["newNodesField"] = n_options.fetch_existing("newNodesField").as_string();
+      options["newNodesField"] = utils::hostReadString(n_options.fetch_existing("newNodesField"));
     }
     options["topology"] = n_options["topology"];
 

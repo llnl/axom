@@ -546,7 +546,7 @@ protected:
     double point_tolerance = DEFAULT_TOLERANCE;
     if(n_options.has_child("tolerance") && n_options["tolerance"].dtype().is_number())
     {
-      tolerance = axom::utilities::abs(n_options["tolerance"].to_double());
+      tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["tolerance"]));
       if(tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -555,7 +555,7 @@ protected:
     }
     if(n_options.has_child("point_tolerance") && n_options["point_tolerance"].dtype().is_number())
     {
-      point_tolerance = axom::utilities::abs(n_options["point_tolerance"].to_double());
+      point_tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["point_tolerance"]));
       if(point_tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         point_tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -565,7 +565,7 @@ protected:
     int max_iterations = DEFAULT_MAX_ITERATIONS;
     if(n_options.has_child("max_iterations") && n_options["max_iterations"].dtype().is_number())
     {
-      max_iterations = axom::utilities::abs(n_options["max_iterations"].to_int());
+      max_iterations = axom::utilities::abs(utils::hostReadInt(n_options["max_iterations"]));
       max_iterations = axom::utilities::clampVal(max_iterations, 1, 100);
     }
 

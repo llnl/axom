@@ -121,7 +121,8 @@ struct single_zone_elvira2d_test
 
     auto coordsetView = views::make_explicit_coordset<float, 2>::view(n_coordset);
     auto matsetView = views::make_unibuffer_matset<int, float, 3>::view(n_matset);
-    const auto expectedFragments = matsetView.numberOfMaterials(0);
+    const int expectedFragments = axom::bump::utilities::hostReadInt(n_matset["sizes"]);
+
     if(cleanMats)
     {
       EXPECT_EQ(expectedFragments, 1);
