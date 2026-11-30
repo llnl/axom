@@ -309,6 +309,9 @@ public:
   //! @brief Sets the number of extra copies allowed per object-owning rank.
   void setMaxReplicationFactor(int count) { m_maxReplicationFactor = count; }
 
+  //! @brief Enables sorting of query points before BVH query.
+  void setSortQueryPoints(bool on) { m_enableSorting = on; }
+
   /*!
     @brief Set which output data fields to generate.
   */
@@ -540,6 +543,7 @@ protected:
   bool m_dynamicDistanceFiltering = true;
   bool m_replicateObjectDomains = true;
   int m_maxReplicationFactor = -1;
+  bool m_enableSorting = false;
 
   bool m_outputRank = true;
   bool m_outputIndex = true;
@@ -1231,9 +1235,8 @@ public:
   double computeLocalClosestPoints(conduit::Node& xferNode) const
   {
     using axom::primal::squared_distance;
-    // Only enable Morton-based sorting on GPU-enabled runs.
-    // Sorting provides no performance benefit on serial/OpenMP CPU runs.
-    constexpr bool EnableSorting = axom::execution_space<ExecSpace>::onDevice();
+
+    bool enableSorting = m_enableSorting;
 
     // Note: There is some additional computation the first time this function
     // is called for a query node, even if the local object mesh is empty
@@ -1322,7 +1325,7 @@ public:
         auto ptDomainIdsView = m_objectPtDomainIds.view();
 
         IndexArray query_order;
-        if(EnableSorting)
+        if(enableSorting)
         {
           query_order = mortonSortQueryPoints(query_pts);
         }
@@ -1338,7 +1341,7 @@ public:
           axom::ReduceMax<ExecSpace, double> maxSqDistance(currentMaxSqDistance);
           axom::for_all<ExecSpace>(qPtCount, [=] AXOM_HOST_DEVICE(std::int32_t sorted_idx) {
             IndexType idx = sorted_idx;
-            if(EnableSorting)
+            if(enableSorting)
             {
               idx = query_order_view[sorted_idx];
             }
@@ -1398,7 +1401,7 @@ public:
           AXOM_ANNOTATE_SCOPE("ComputeClosestPoints");
           axom::for_all<ExecSpace>(qPtCount, [=] AXOM_HOST_DEVICE(std::int32_t sorted_idx) {
             IndexType idx = sorted_idx;
-            if(EnableSorting)
+            if(enableSorting)
             {
               idx = query_order_view[sorted_idx];
             }
