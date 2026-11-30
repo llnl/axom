@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: (BSD-3-Clause)
 
 #include "axom/bump/views/MaterialView.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 
 namespace axom
 {
@@ -17,10 +18,12 @@ MaterialInformation materials(const conduit::Node& matset)
   MaterialInformation info;
   if(matset.has_child("material_map"))
   {
-    const conduit::Node& mm = matset["material_map"];
-    for(conduit::index_t i = 0; i < mm.number_of_children(); i++)
+    conduit::Node hostMM;
+    axom::bump::utilities::copy<axom::SEQ_EXEC>(hostMM, matset["material_map"]);
+
+    for(conduit::index_t i = 0; i < hostMM.number_of_children(); i++)
     {
-      info.push_back(Material {mm[i].to_int(), mm[i].name()});
+      info.push_back(Material {hostMM[i].to_int(), hostMM[i].name()});
     }
   }
   return info;
