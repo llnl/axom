@@ -297,8 +297,8 @@ TEST(quest_gregory_mesh, retains_degenerate_triangle_with_shared_vertices)
 TEST(quest_gregory_mesh, rejects_invalid_inputs)
 {
   axom::slic::ScopedAbortToThrow abort_guard;
-  const auto expect_constructor_error = [](const conduit::Node& mesh, const char* description) {
-    SCOPED_TRACE(description);
+  const auto expect_constructor_error = [](const conduit::Node& mesh, const char* trace_label) {
+    SCOPED_TRACE(trace_label);
     EXPECT_THROW((void)quest::GregoryMesh(mesh), axom::slic::SlicAbortException);
   };
 
@@ -306,11 +306,12 @@ TEST(quest_gregory_mesh, rejects_invalid_inputs)
   conduit::Node empty_mesh;
   expect_constructor_error(empty_mesh, "empty mesh");
 
-  // Blueprint verification rejects connectivity that references a missing point.
+  // Blueprint verification rejects a topology that references a missing coordset.
   conduit::Node invalid_blueprint;
   setCoords(invalid_blueprint, {0., 1., 0.}, {0., 0., 1.}, {0., 0., 0.});
-  setTopology(invalid_blueprint, "surface", "tri", {0, 1, 3});
-  expect_constructor_error(invalid_blueprint, "invalid Blueprint connectivity");
+  setTopology(invalid_blueprint, "surface", "tri", {0, 1, 2});
+  invalid_blueprint["topologies/surface/coordset"] = "missing";
+  expect_constructor_error(invalid_blueprint, "invalid Blueprint coordset reference");
 
   // A valid mesh with no supported surface topology cannot produce Gregory facets.
   conduit::Node line_mesh;
@@ -321,8 +322,8 @@ TEST(quest_gregory_mesh, rejects_invalid_inputs)
   // A supported topology still requires an explicit coordinate set.
   conduit::Node non_explicit_mesh;
   non_explicit_mesh["coordsets/coords/type"] = "uniform";
-  non_explicit_mesh["coordsets/coords/values/dims/i"] = 2;
-  non_explicit_mesh["coordsets/coords/values/dims/j"] = 2;
+  non_explicit_mesh["coordsets/coords/dims/i"] = 2;
+  non_explicit_mesh["coordsets/coords/dims/j"] = 2;
   setTopology(non_explicit_mesh, "surface", "tri", {0, 1, 2});
   expect_constructor_error(non_explicit_mesh, "non-explicit coordinates");
 
