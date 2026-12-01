@@ -24,7 +24,7 @@ namespace axom::bump::views
  */
 ///@{
 template <typename ExecSpace, typename ViewType>
-inline bool hasCompatibleMemory(const ViewType& view)
+inline bool hasCompatibleMemory([[maybe_unused]] const ViewType& view)
 {
 #if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
   return view.hasCompatibleMemory(axom::execution_space<ExecSpace>::usesAllocId);
@@ -34,7 +34,7 @@ inline bool hasCompatibleMemory(const ViewType& view)
 }
 
 template <typename ExecSpace, typename T>
-inline bool hasCompatibleMemory(const axom::ArrayView<T>& view)
+inline bool hasCompatibleMemory([[maybe_unused]] const axom::ArrayView<T>& view)
 {
 #if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
   return view.empty() ? true : axom::execution_space<ExecSpace>::usesAllocId(view.getAllocatorID());
