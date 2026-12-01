@@ -408,6 +408,47 @@ TEST(bump_views, explicit_coordsetview)
 
 //------------------------------------------------------------------------------
 template <typename ExecSpace>
+void test_has_compatible_memory()
+{
+  conduit::Node hostMesh, mesh;
+  std::vector<int> dims {3, 3};
+  axom::blueprint::testing::data::braid("quads", dims, hostMesh);
+  utils::copy<ExecSpace>(mesh, hostMesh);
+
+  axom::Array<axom::IndexType> values(4,
+                                      4,
+                                      axom::execution_space<ExecSpace>::allocatorID());
+  const bool seqCompatible =
+    axom::execution_space<axom::SEQ_EXEC>::usesAllocId(values.getAllocatorID());
+
+  auto coordsetView = views::make_explicit_coordset<double, 2>::view(mesh["coordsets/coords"]);
+  auto topoView =
+    views::make_unstructured_single_shape_topology<views::QuadShape<int>>::view(
+      mesh["topologies/mesh"]);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(values.view()));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(values.view()), seqCompatible);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(coordsetView));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(coordsetView), seqCompatible);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(topoView));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(topoView), seqCompatible);
+}
+
+TEST(bump_views, has_compatible_memory_seq) { test_has_compatible_memory<seq_exec>(); }
+#if defined(AXOM_USE_OPENMP)
+TEST(bump_views, has_compatible_memory_omp) { test_has_compatible_memory<omp_exec>(); }
+#endif
+#if defined(AXOM_USE_CUDA)
+TEST(bump_views, has_compatible_memory_cuda) { test_has_compatible_memory<cuda_exec>(); }
+#endif
+#if defined(AXOM_USE_HIP)
+TEST(bump_views, has_compatible_memory_hip) { test_has_compatible_memory<hip_exec>(); }
+#endif
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
 struct test_structured_topology_view_rectilinear
 {
   static void test()
