@@ -115,8 +115,8 @@ TEST(quest_gregory_mesh, preserves_named_mixed_topologies_and_node_ids)
   // Check the facet geometry
   const auto& tri = surfaces[0].facets[0];
   const auto& quad = surfaces[0].facets[1];
-  EXPECT_EQ(tri.shape, quest::GregoryFacetShape::Tri);
-  EXPECT_EQ(quad.shape, quest::GregoryFacetShape::Quad);
+  EXPECT_EQ(tri.shape(), quest::GregoryFacetShape::Tri);
+  EXPECT_EQ(quad.shape(), quest::GregoryFacetShape::Quad);
   EXPECT_EQ(tri.node_ids[0], 0);
   EXPECT_EQ(tri.node_ids[1], 1);
   EXPECT_EQ(tri.node_ids[2], 2);
@@ -126,15 +126,11 @@ TEST(quest_gregory_mesh, preserves_named_mixed_topologies_and_node_ids)
   EXPECT_EQ(quad.node_ids[3], 2);
 
   // Check the facet ordering
-  EXPECT_EQ(surfaces[1].facets[0].shape, quest::GregoryFacetShape::Quad);
+  EXPECT_EQ(surfaces[1].facets[0].shape(), quest::GregoryFacetShape::Quad);
   EXPECT_EQ(surfaces[1].facets[0].node_ids[0], 5);
   EXPECT_EQ(surfaces[1].facets[0].node_ids[1], 6);
   EXPECT_EQ(surfaces[1].facets[0].node_ids[2], 8);
   EXPECT_EQ(surfaces[1].facets[0].node_ids[3], 7);
-
-  // Check the variant status
-  EXPECT_TRUE(std::holds_alternative<axom::primal::GregoryTriangle<double>>(tri.geometry));
-  EXPECT_TRUE(std::holds_alternative<axom::primal::GregoryPatch<double>>(quad.geometry));
 }
 
 TEST(quest_gregory_mesh, facet_evaluation_and_bounds_dispatch)
@@ -268,7 +264,7 @@ TEST(quest_gregory_mesh, retains_degenerate_triangle_and_later_surface)
   ASSERT_EQ(surfaces.size(), 2);
   EXPECT_EQ(surfaces[0].name, "flat");
   ASSERT_EQ(surfaces[0].facets.size(), 1);
-  EXPECT_EQ(surfaces[0].facets[0].shape, quest::GregoryFacetShape::Tri);
+  EXPECT_EQ(surfaces[0].facets[0].shape(), quest::GregoryFacetShape::Tri);
   EXPECT_EQ(surfaces[0].facets[0].node_ids[0], 0);
   EXPECT_EQ(surfaces[0].facets[0].node_ids[1], 1);
   EXPECT_EQ(surfaces[0].facets[0].node_ids[2], 2);
@@ -288,7 +284,7 @@ TEST(quest_gregory_mesh, retains_degenerate_triangle_with_shared_vertices)
   ASSERT_EQ(surfaces.size(), 1);
   ASSERT_EQ(surfaces[0].facets.size(), 3);
   const auto& flat = surfaces[0].facets[0];
-  EXPECT_EQ(flat.shape, quest::GregoryFacetShape::Tri);
+  EXPECT_EQ(flat.shape(), quest::GregoryFacetShape::Tri);
   EXPECT_EQ(flat.node_ids[0], 0);
   EXPECT_EQ(flat.node_ids[1], 1);
   EXPECT_EQ(flat.node_ids[2], 2);

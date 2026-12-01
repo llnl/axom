@@ -52,11 +52,17 @@ struct GregoryFacet
   // Store a list of coordinate IDs to simplify identification of adjacent facets.
   std::array<int, 4> node_ids {};
 
-  // Store a variant for the type of gregory facet
-  GregoryFacetShape shape {GregoryFacetShape::Tri};
+  // The geometry variant determines the facet shape.
   GeometryType geometry;
 
-  int numVertices() const { return shape == GregoryFacetShape::Tri ? 3 : 4; }
+  /// \brief Return the shape of the active Gregory geometry.
+  GregoryFacetShape shape() const
+  {
+    return std::holds_alternative<GregoryTriangle>(geometry) ? GregoryFacetShape::Tri
+                                                             : GregoryFacetShape::Quad;
+  }
+
+  int numVertices() const { return shape() == GregoryFacetShape::Tri ? 3 : 4; }
 
   // Visit-based methods which dispatch to the respective geometry type
   PointType evaluate(double u, double v) const

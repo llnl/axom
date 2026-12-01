@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     for(const auto& facet : surface.facets)
     {
       surface_bounds.addBox(facet.boundingBox());
-      if(facet.shape == axom::quest::GregoryFacetShape::Tri)
+      if(facet.shape() == axom::quest::GregoryFacetShape::Tri)
       {
         ++triangles;
       }

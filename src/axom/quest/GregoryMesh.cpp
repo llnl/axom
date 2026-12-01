@@ -229,7 +229,6 @@ GregorySurface buildSurface(const std::string& name,
   {
     const int num_nodes = static_cast<int>(node_ids.size());
     GregoryFacet facet;
-    facet.shape = num_nodes == 3 ? GregoryFacetShape::Tri : GregoryFacetShape::Quad;
 
     axom::Array<PointType> corners(0, num_nodes);
     axom::Array<VectorType> normals(0, num_nodes);
@@ -434,7 +433,7 @@ void GregoryMesh::writeVtkFile(const std::string& file_path, int subdivisions) c
     for(const GregoryFacet& facet : m_surfaces[surface_index].facets)
     {
       const int facet_id = next_facet_id++;
-      if(facet.shape == GregoryFacetShape::Tri)
+      if(facet.shape() == GregoryFacetShape::Tri)
       {
         // Add the coordinates of each subdivision...
         std::vector<axom::IndexType> nodes;
