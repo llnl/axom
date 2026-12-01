@@ -12,6 +12,7 @@
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/bump/views/dispatch_unstructured_topology.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/MakeUnstructured.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
@@ -29,6 +30,14 @@ namespace bump
 {
 namespace details
 {
+
+template <typename ExecSpace, typename ViewType>
+inline void checkCompatibleMemory(ViewType nodesView)
+{
+  SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(nodesView),
+                "Nodes are not compatible with execution space.");
+}
+
 /*!
  * \brief Implementation for building the node to zone relation.
  */
@@ -55,6 +64,7 @@ struct BuildRelationImpl
   {
     AXOM_ANNOTATE_SCOPE("FillZonesAndOffsets");
     SLIC_ASSERT(nodesView.size() == zonesView.size());
+    checkCompatibleMemory<ExecSpace>(nodesView);
 
     using value_type = typename ViewType::value_type;
     using MaskType = typename axom::bump::utilities::mask_traits<ExecSpace, axom::IndexType>::type;
@@ -140,6 +150,7 @@ struct BuildRelationImpl<axom::SEQ_EXEC, ViewType>
     AXOM_ANNOTATE_SCOPE("FillZonesAndOffsets");
 
     SLIC_ASSERT(nodesView.size() == zonesView.size());
+    checkCompatibleMemory<ExecSpace>(nodesView);
     using value_type = typename ViewType::value_type;
 
     // NOTE: Make it more "native" for a little more performance.

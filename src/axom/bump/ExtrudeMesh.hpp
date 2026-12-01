@@ -90,6 +90,11 @@ public:
   {
     namespace utils = axom::bump::utilities;
     namespace views = axom::bump::views;
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+      "The coordset view is not compatible with execution space.");
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+      "The topology view is not compatible with execution space.");
+
     AXOM_ANNOTATE_SCOPE("Extrude::execute");
     int nz = n_options.has_child("nz") ? utils::hostReadInt(n_options["nz"]) : 2;
 

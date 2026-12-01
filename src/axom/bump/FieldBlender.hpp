@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/BlendData.hpp"
@@ -180,6 +181,8 @@ private:
   {
     using value_type = typename decltype(comp_view)::value_type;
     using accum_type = typename utilities::accumulation_traits<value_type>::type;
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(comp_view),
+      "The component view is not compatible with execution space.");
 
     // We're allowing selectedIndicesView to be used to select specific blend groups.
     // If the user did not provide that, use all blend groups.

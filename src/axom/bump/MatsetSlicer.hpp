@@ -11,6 +11,7 @@
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/FieldSlicer.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
 #include <conduit.hpp>
@@ -75,6 +76,11 @@ public:
     namespace utils = axom::bump::utilities;
     const axom::ArrayView<axom::IndexType>& selectedZonesView = slice.m_indicesView;
     SLIC_ASSERT(selectedZonesView.size() > 0);
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
 
     // Copy the material_map if it exists.
     const char* keys[] = {"topology", "material_map"};

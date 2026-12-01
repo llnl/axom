@@ -14,6 +14,7 @@
 #include "axom/bump/views/dispatch_material.hpp"
 #include "axom/bump/views/dispatch_material_field.hpp"
 #include "axom/bump/views/dispatch_unstructured_topology.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
@@ -91,6 +92,16 @@ public:
     {
       SLIC_ASSERT_MSG(ok, "Unsupported inputs were provided.");
       return;
+    }
+
+    for(size_t i = 0; i < inputs.size(); i++)
+    {
+      SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeMapView),
+                    axom::fmt::format("Input {} node map is not compatible with execution space.",
+                                      i));
+      SLIC_ERROR_IF(
+        !axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeSliceView),
+        axom::fmt::format("Input {} node slice is not compatible with execution space.", i));
     }
 
     if(inputs.size() == 1)

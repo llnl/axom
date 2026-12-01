@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
@@ -113,10 +114,20 @@ private:
         const auto conduit_allocator_id =
           axom::sidre::ConduitMemory::axomAllocIdToConduit(getAllocatorID());
         const auto rel_size = sizes_view.size();
+
+        SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(rel_view),
+                      "Relation values are not compatible with execution space.");
+        SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(sizes_view),
+                      "Relation sizes are not compatible with execution space.");
+        SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(offsets_view),
+                      "Relation offsets are not compatible with execution space.");
+
         n_out.set_allocator(conduit_allocator_id);
         n_out.set(conduit::DataType(n_comp.dtype().id(), rel_size));
 
         views::nodeToArrayViewSame(n_out, n_comp, [&](auto out_view, auto comp_view) {
+          SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(comp_view),
+                        "Input values are not compatible with execution space.");
           recenterSingleComponentImpl(rel_view, sizes_view, offsets_view, out_view, comp_view);
         });
       });

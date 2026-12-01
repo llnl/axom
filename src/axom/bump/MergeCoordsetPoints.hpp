@@ -11,6 +11,7 @@
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/CoordsetSlicer.hpp"
 #include "axom/bump/CoordsetExtents.hpp"
 
@@ -155,6 +156,9 @@ public:
     namespace utils = axom::bump::utilities;
     const axom::bump::Options opts(n_options);
     const int allocatorID = getAllocatorID();
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
 
     // If the coordset is not explicit then there is nothing to do.
     if(utils::coordsetType(n_coordset) != "explicit")

@@ -22,6 +22,7 @@
 #include "axom/bump/Unique.hpp"
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/bump/views/Shapes.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/views/view_traits.hpp"
 #include "axom/slic.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
@@ -741,7 +742,15 @@ public:
     // Make the selected zones and get the size.
     ExtractorOptions opts(n_options);
     SelectedZones selectedZones(m_topologyView.numberOfZones(), n_options, "selectedZones", allocatorID);
-    const auto nzones = selectedZones.view().size();
+    const auto selectedZonesView = selectedZones.view();
+    const auto nzones = selectedZonesView.size();
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
 
     // Give the intersector a chance to further initialize.
     {

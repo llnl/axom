@@ -15,6 +15,7 @@
 #include "axom/bump/Options.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/views/view_traits.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
 namespace axom
@@ -107,8 +108,16 @@ public:
                const conduit::Node& n_options,
                conduit::Node& n_output)
   {
-    AXOM_ANNOTATE_SCOPE("ExtractZones");
     namespace utils = axom::bump::utilities;
+    namespace views = axom::bump::views;
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+      "The coordset view is not compatible with execution space.");
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+      "The topology view is not compatible with execution space.");
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+      "The selected zones view is not compatible with execution space.");
+
+    AXOM_ANNOTATE_SCOPE("ExtractZones");
 
     // Determine the dataSizes and map/slice information for nodes.
     axom::Array<ConnectivityType> old2new;
