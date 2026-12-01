@@ -528,6 +528,17 @@ public:
     AXOM_ANNOTATE_SCOPE("TopologyMapper::execute");
     namespace utils = axom::bump::utilities;
 
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_srcView.m_topologyView),
+                  "Source topology view memory is not compatible with the execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_srcView.m_coordsetView),
+                  "Source coordset view memory is not compatible with the execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_srcMatsetView),
+                  "Source matset view memory is not compatible with the execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_targetView.m_topologyView),
+                  "Target topology view memory is not compatible with the execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_targetView.m_coordsetView),
+                  "Target coordset view memory is not compatible with the execution space.");
+
     // Pick output matset types (use input types)
     using MatIntType = typename SrcMatsetView::IndexType;
     using MatFloatType = typename SrcMatsetView::FloatType;
