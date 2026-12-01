@@ -92,10 +92,10 @@ TEST(quest_gregory_mesh, preserves_named_mixed_topologies_and_node_ids)
   panel["elements/shape"] = "mixed";
   panel["elements/shape_map/tri"] = 5;
   panel["elements/shape_map/quad"] = 9;
-  panel["elements/shapes"].set(std::vector<int> {5, 9});
-  panel["elements/sizes"].set(std::vector<int> {3, 4});
-  panel["elements/offsets"].set(std::vector<int> {0, 3});
-  panel["elements/connectivity"].set(std::vector<int> {0, 1, 2, 1, 3, 4, 2});
+  panel["elements/shapes"].set(std::vector<conduit::int64> {5, 9});
+  panel["elements/sizes"].set(std::vector<conduit::int64> {3, 4});
+  panel["elements/offsets"].set(std::vector<conduit::int64> {0, 3});
+  panel["elements/connectivity"].set(std::vector<conduit::int64> {0, 1, 2, 1, 3, 4, 2});
 
   // Set the quad topology with the helper
   setTopology(mesh, "island", "quad", {5, 6, 8, 7});

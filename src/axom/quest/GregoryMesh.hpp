@@ -22,8 +22,8 @@
 #include "axom/primal/geometry/GregoryPatch.hpp"
 #include "axom/primal/geometry/GregoryTriangle.hpp"
 
-#ifndef AXOM_USE_CONDUIT
-  #error "GregoryMesh usage requires Conduit"
+#if !defined(AXOM_USE_CONDUIT) || !defined(AXOM_USE_BUMP)
+  #error "GregoryMesh usage requires Conduit and Bump"
 #endif
 
 #include "conduit_node.hpp"

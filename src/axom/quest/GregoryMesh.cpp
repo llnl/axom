@@ -17,12 +17,13 @@
 
 #include "axom/quest/GregoryMesh.hpp"
 
+#include "axom/bump/views/dispatch_unstructured_topology.hpp"
 #include "axom/core/ArrayView.hpp"
 #include "axom/core/FlatMap.hpp"
 #include "axom/slic.hpp"
 
-#ifndef AXOM_USE_CONDUIT
-  #error "GregoryMesh usage requires Conduit"
+#if !defined(AXOM_USE_CONDUIT) || !defined(AXOM_USE_BUMP)
+  #error "GregoryMesh usage requires Conduit and Bump"
 #endif
 
 #include "conduit_blueprint.hpp"
@@ -49,96 +50,59 @@ using VectorType = GregoryMesh::VectorType;
 using PointType = GregoryMesh::PointType;
 
 /*!
- * \brief Append one facet's Blueprint connectivity to the construction records.
- *
- * The original coordinate indices are retained for later normal construction
- * and adjacency checks.
- *
- * \param[in,out] facet_node_ids The list of facet connectivities for this topology.
- * \param[in] connectivity Input Blueprint element connectivity.
- * \param[in] offset First connectivity entry for this facet.
- * \param[in] num_nodes Number of vertices in the facet.
- * \param[in] num_points Number of points in the Blueprint coordinate set.
- */
-void appendFacet(axom::Array<axom::Array<int>>& facet_node_ids,
-                 const conduit::index_t_accessor& connectivity,
-                 conduit::index_t offset,
-                 int num_nodes)
-{
-  // Keep original coordinate indices for normal sharing and later adjacency checks.
-  axom::Array<int> this_facet_ids(0, num_nodes);
-  for(int i = 0; i < num_nodes; ++i)
-  {
-    const conduit::index_t node_id = connectivity[offset + i];
-    this_facet_ids.push_back(static_cast<int>(node_id));
-  }
-
-  facet_node_ids.push_back(std::move(this_facet_ids));
-}
-
-/*!
  * \brief Decode one Blueprint topology into temporary triangle and quad index arrays.
  *
- * Handles either fixed-shape or mixed connectivity during GregoryMesh construction.
- * An unsupported shape or mixed element causes the topology/surface to be skipped.
+ * Bump handles fixed and mixed connectivity. An unsupported shape or mixed
+ * element causes the topology/surface to be skipped.
  *
  * \param[in] topology Blueprint topology to decode.
- * \param[in] num_points Number of points in the shared Blueprint coordinate set.
  *
  * \return An array of facet node IDs for a single surface/topology
  */
 axom::Array<axom::Array<int>> readFacets(const conduit::Node& topology)
 {
-  const std::string name = topology.name();
-  const conduit::Node& elements = topology.fetch_existing("elements");
-  const std::string shape = elements.fetch_existing("shape").as_string();
-  const auto connectivity = elements.fetch_existing("connectivity").as_index_t_accessor();
+  namespace views = axom::bump::views;
+  const std::string shape = topology.fetch_existing("elements/shape").as_string();
+  if(shape != "tri" && shape != "quad" && shape != "mixed")
+  {
+    SLIC_WARNING("Topology '" << topology.name() << "' has an unsupported shape. Skipping.");
+    return {};
+  }
+
   axom::Array<axom::Array<int>> facet_node_ids;
-
-  if(shape == "mixed")
-  {
-    // Only needed for mixed topology
-    const auto shapes = elements.fetch_existing("shapes").as_index_t_accessor();
-    const auto sizes = elements.fetch_existing("sizes").as_index_t_accessor();
-    const auto offsets = elements.fetch_existing("offsets").as_index_t_accessor();
-
-    // Mixed elements supply a shape and connectivity offset for each facet.
-    const conduit::Node& shape_map = elements.fetch_existing("shape_map");
-    const conduit::index_t tri_shape =
-      shape_map.has_child("tri") ? shape_map.fetch_existing("tri").to_index_t() : -1;
-    const conduit::index_t quad_shape =
-      shape_map.has_child("quad") ? shape_map.fetch_existing("quad").to_index_t() : -1;
-
-    facet_node_ids.reserve(shapes.number_of_elements());
-    for(conduit::index_t i = 0; i < shapes.number_of_elements(); ++i)
-    {
-      const int num_nodes = shapes[i] == tri_shape ? 3 : shapes[i] == quad_shape ? 4 : 0;
-      if(num_nodes == 0 || sizes[i] != num_nodes)
+  bool supported = true;
+  constexpr int surface_shapes =
+    views::select_shapes(views::Tri_ShapeID, views::Quad_ShapeID, views::Mixed_ShapeID);
+  views::dispatch_unstructured_topology<surface_shapes>(
+    topology,
+    [&](const auto& AXOM_UNUSED_PARAM(shape_name), auto zone_view) {
+      facet_node_ids.reserve(zone_view.numberOfZones());
+      for(axom::IndexType i = 0; i < zone_view.numberOfZones(); ++i)
       {
-        SLIC_WARNING("Topology '" << name << "' has an unsupported mixed element. Skipping.");
-        return {};
+        const auto zone = zone_view.zone(i);
+        const int num_nodes = zone.id() == views::Tri_ShapeID ? 3
+          : zone.id() == views::Quad_ShapeID                  ? 4
+                                                              : 0;
+        if(num_nodes == 0 || zone.numberOfNodes() != num_nodes)
+        {
+          supported = false;
+          break;
+        }
+
+        axom::Array<int> node_ids(0, num_nodes);
+        for(const auto node_id : zone.getIds())
+        {
+          node_ids.push_back(static_cast<int>(node_id));
+        }
+        facet_node_ids.push_back(std::move(node_ids));
       }
+    });
 
-      appendFacet(facet_node_ids, connectivity, offsets[i], num_nodes);
-    }
-  }
-  else
+  if(!supported)
   {
-    // Fixed-shape connectivity stores facet node IDs consecutively in one array.
-    const int num_nodes = shape == "tri" ? 3 : shape == "quad" ? 4 : 0;
-    if(num_nodes == 0 || connectivity.number_of_elements() % num_nodes != 0)
-    {
-      SLIC_WARNING("Topology '" << name << "' has an unsupported shape or connectivity. Skipping.");
-      return {};
-    }
-
-    facet_node_ids.reserve(connectivity.number_of_elements() / num_nodes);
-    for(conduit::index_t offset = 0; offset < connectivity.number_of_elements(); offset += num_nodes)
-    {
-      appendFacet(facet_node_ids, connectivity, offset, num_nodes);
-    }
+    SLIC_WARNING("Topology '" << topology.name() << "' has an unsupported mixed element. Skipping.");
+    return {};
   }
-
   return facet_node_ids;
 }
 
@@ -368,6 +332,11 @@ GregoryMesh::GregoryMesh(const conduit::Node& mesh)
   m_surfaces.reserve(topologies.number_of_children());
   for(const conduit::Node& topology : topologies.children())
   {
+    if(topology.fetch_existing("type").as_string() != "unstructured")
+    {
+      continue;
+    }
+
     // Skip any topology which doesn't use the first valid one seen
     if(topology.fetch_existing("coordset").as_string() != coordset_name)
     {

@@ -587,7 +587,7 @@ if(AXOM_ENABLE_MPI AND AXOM_ENABLE_SIDRE AND HDF5_FOUND)
 endif()
 
 # Gregory mesh example ---------------------------------------------
-if(CONDUIT_FOUND)
+if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
     axom_add_executable(
         NAME        quest_gregory_mesh_ex
         SOURCES     quest_gregory_mesh_example.cpp

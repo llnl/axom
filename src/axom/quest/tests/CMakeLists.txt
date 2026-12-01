@@ -67,7 +67,7 @@ endforeach()
 # Tests that use Conduit when available
 #------------------------------------------------------------------------------
 
-if(CONDUIT_FOUND)
+if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
     axom_add_executable(
         NAME       quest_gregory_mesh_test
         SOURCES    quest_gregory_mesh.cpp
