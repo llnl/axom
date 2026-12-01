@@ -25,6 +25,7 @@
 #include "axom/bump/ZoneListBuilder.hpp"
 #include "axom/bump/views/dispatch_coordset.hpp"
 #include "axom/bump/views/MaterialView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include <conduit/conduit.hpp>
 
@@ -140,6 +141,12 @@ protected:
     AXOM_ANNOTATE_SCOPE("EquizAlgorithm");
     SLIC_ERROR_IF(m_topologyView.numberOfZones() != m_matsetView.numberOfZones(),
                   "The mesh and the material do not have the same number of zones.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
 
     // Copy the options.
     const axom::bump::Options opts(n_options);
@@ -336,6 +343,8 @@ protected:
     {
       auto selectedZonesView =
         utils::make_array_view<axom::IndexType>(n_options.fetch_existing(m_selectionKey));
+      SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                    "Selected zones are not compatible with execution space.");
       zlb.execute(m_coordsetView.numberOfNodes(), selectedZonesView, cleanZones, mixedZones);
       expectedSize = selectedZonesView.size();
     }

@@ -23,6 +23,7 @@
 #include "axom/bump/ZoneListBuilder.hpp"
 #include "axom/bump/views/MaterialView.hpp"
 #include "axom/bump/views/StructuredTopologyView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include "axom/primal/operators/compute_bounding_box.hpp"
 #include "axom/primal/operators/clip.hpp"
@@ -183,6 +184,12 @@ protected:
     AXOM_ANNOTATE_SCOPE("ElviraAlgorithm");
     SLIC_ERROR_IF(m_topologyView.numberOfZones() != m_matsetView.numberOfZones(),
                   "The mesh and the material do not have the same number of zones.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
 
     // Copy the options to make sure they are in the right memory space.
     const ELVIRAOptions opts(n_options);
@@ -197,6 +204,8 @@ protected:
                                                  "selectedZones",
                                                  getAllocatorID());
     const auto selectedZonesView = selectedZones.view();
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
     // _bump_utilities_selectedzones_end
 
     // Partition the selected zones into clean, mixed lists.
