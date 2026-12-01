@@ -415,16 +415,13 @@ void test_has_compatible_memory()
   axom::blueprint::testing::data::braid("quads", dims, hostMesh);
   utils::copy<ExecSpace>(mesh, hostMesh);
 
-  axom::Array<axom::IndexType> values(4,
-                                      4,
-                                      axom::execution_space<ExecSpace>::allocatorID());
+  axom::Array<axom::IndexType> values(4, 4, axom::execution_space<ExecSpace>::allocatorID());
   const bool seqCompatible =
     axom::execution_space<axom::SEQ_EXEC>::usesAllocId(values.getAllocatorID());
 
   auto coordsetView = views::make_explicit_coordset<double, 2>::view(mesh["coordsets/coords"]);
-  auto topoView =
-    views::make_unstructured_single_shape_topology<views::QuadShape<int>>::view(
-      mesh["topologies/mesh"]);
+  auto topoView = views::make_unstructured_single_shape_topology<views::QuadShape<int>>::view(
+    mesh["topologies/mesh"]);
 
   EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(values.view()));
   EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(values.view()), seqCompatible);
@@ -993,12 +990,7 @@ struct test_single_zone_unibuffer_mat
   {
     conduit::Node hostMesh, deviceMesh;
     const axom::StackArray<axom::IndexType, 2> zoneDims {1, 1};
-    axom::blueprint::testing::data::make_matset("unibuffer",
-                                                "mesh",
-                                                zoneDims,
-                                                clean_mats,
-                                                false,
-                                                hostMesh);
+    axom::blueprint::testing::data::make_matset("unibuffer", "mesh", zoneDims, clean_mats, false, hostMesh);
     utils::copy<ExecSpace>(deviceMesh, hostMesh);
 
     auto matsetView = views::make_unibuffer_matset<int, float, 3>::view(deviceMesh["matsets/mat"]);

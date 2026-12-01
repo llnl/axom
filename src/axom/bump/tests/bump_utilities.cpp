@@ -29,8 +29,7 @@ struct test_conduit_allocate
   static void test()
   {
     const int allocatorID = axom::execution_space<ExecSpace>::allocatorID();
-    const auto conduitAllocatorId = axom::sidre::ConduitMemory::axomAllocIdToConduit(
-      allocatorID);
+    const auto conduitAllocatorId = axom::sidre::ConduitMemory::axomAllocIdToConduit(allocatorID);
 
     EXPECT_TRUE(conduitAllocatorId > 0);
 
@@ -67,8 +66,7 @@ struct test_conduit_allocate
     tree.set_allocator(conduitAllocatorId);
 
     auto expectAllocator = [allocatorID](const conduit::Node& node) {
-      EXPECT_EQ(axom::sidre::ConduitMemory::conduitAllocIdToAxom(node.allocator()),
-                allocatorID);
+      EXPECT_EQ(axom::sidre::ConduitMemory::conduitAllocIdToAxom(node.allocator()), allocatorID);
     };
 
     conduit::Node& nested = tree["nested"];
@@ -316,8 +314,7 @@ struct test_conduit_host_read_nested_copy
 
     EXPECT_EQ(utils::hostReadInt(copied["metadata/count"]), 42);
     EXPECT_DOUBLE_EQ(utils::hostReadDouble(copied["metadata/scale"]), 3.25);
-    EXPECT_EQ(utils::hostReadString(copied["metadata/label"]),
-              std::string("nested_host_read"));
+    EXPECT_EQ(utils::hostReadString(copied["metadata/label"]), std::string("nested_host_read"));
 
     const auto ids = utils::hostReadArray<int>(copied["fields/ids"]);
     ASSERT_EQ(ids.size(), 4);
@@ -373,8 +370,7 @@ struct test_blueprint_find_reference_node
     conduit::Node copied;
     utils::copy<ExecSpace>(copied, host);
 
-    const conduit::Node* coordset =
-      utils::findReferenceNode(copied["topologies/mesh"], "coordset");
+    const conduit::Node* coordset = utils::findReferenceNode(copied["topologies/mesh"], "coordset");
     ASSERT_NE(coordset, nullptr);
     EXPECT_EQ(coordset->path(), "coordsets/coords");
     EXPECT_EQ(utils::hostReadString(coordset->fetch_existing("type")), std::string("uniform"));

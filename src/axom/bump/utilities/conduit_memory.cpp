@@ -19,7 +19,7 @@ bool isDeviceAllocated(const conduit::Node& n)
 #endif
 }
 
-int getAllocatorIDFromNode(const conduit::Node &n)
+int getAllocatorIDFromNode(const conduit::Node& n)
 {
   // We use Node::data_ptr() here on purpose. The data_ptr() may be a base pointer
   // for multiple nodes that were allocated at the same time.
@@ -29,9 +29,7 @@ int getAllocatorIDFromNode(const conduit::Node &n)
 namespace internal
 {
 
-void copyImpl(conduit::Node& dest,
-              const conduit::Node& src,
-              int destConduitAllocatorID)
+void copyImpl(conduit::Node& dest, const conduit::Node& src, int destConduitAllocatorID)
 {
   if(src.number_of_children() > 0)
   {
@@ -57,5 +55,5 @@ void copyImpl(conduit::Node& dest,
   }
 }
 
-} // end namespace internal
-} // end namespace axom::bump::utilities
+}  // end namespace internal
+}  // end namespace axom::bump::utilities

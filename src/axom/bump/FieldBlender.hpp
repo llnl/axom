@@ -182,7 +182,7 @@ private:
     using value_type = typename decltype(comp_view)::value_type;
     using accum_type = typename utilities::accumulation_traits<value_type>::type;
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(comp_view),
-      "The component view is not compatible with execution space.");
+                  "The component view is not compatible with execution space.");
 
     // We're allowing selectedIndicesView to be used to select specific blend groups.
     // If the user did not provide that, use all blend groups.

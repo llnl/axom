@@ -32,8 +32,7 @@ namespace axom::bump::utilities
  * reads the reference string with `hostReadString()` so it remains safe when the
  * referenced leaf storage is device-resident.
  */
-const conduit::Node* findReferenceNode(const conduit::Node& node,
-                                       const std::string& refKey);
+const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey);
 
 /*!
  * \brief Find a referenced Blueprint sibling node using a device-safe read of the
@@ -87,7 +86,7 @@ void validateVertexFieldIndexing(const conduit::Node& n_topology,
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string coordsetType(const conduit::Node &n_coordset);
+std::string coordsetType(const conduit::Node& n_coordset);
 
 /*!
  * \brief Return the coordset dimension.
@@ -96,7 +95,7 @@ std::string coordsetType(const conduit::Node &n_coordset);
  * 
  * \return The coordset dimension.
  */
-int coordsetDimension(const conduit::Node &n_coordset);
+int coordsetDimension(const conduit::Node& n_coordset);
 
 /*!
  * \brief Return the coordset length.
@@ -105,7 +104,7 @@ int coordsetDimension(const conduit::Node &n_coordset);
  * 
  * \return The coordset length.
  */
-conduit::index_t coordsetLength(const conduit::Node &n_coordset);
+conduit::index_t coordsetLength(const conduit::Node& n_coordset);
 
 /*!
  * \brief Get the topology type string.
@@ -116,7 +115,7 @@ conduit::index_t coordsetLength(const conduit::Node &n_coordset);
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string topologyType(const conduit::Node &n_topo);
+std::string topologyType(const conduit::Node& n_topo);
 
 /*!
  * \brief Get the topology coordset string.
@@ -127,7 +126,7 @@ std::string topologyType(const conduit::Node &n_topo);
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string topologyCoordset(const conduit::Node &n_topo);
+std::string topologyCoordset(const conduit::Node& n_topo);
 
 /*!
  * \brief Return the topology dimension.
@@ -136,7 +135,7 @@ std::string topologyCoordset(const conduit::Node &n_topo);
  * 
  * \return The topology dimension.
  */
-int topologyDimension(const conduit::Node &n_topo);
+int topologyDimension(const conduit::Node& n_topo);
 
 /*!
  * \brief Return the ShapeType for the topology.
@@ -147,7 +146,7 @@ int topologyDimension(const conduit::Node &n_topo);
  *
  * \note This function uses helpers that are tolerant of strings in device memory.
  */
-conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node &n_topo);
+conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node& n_topo);
 
 /*!
  * \brief Get the unstructured topology shape string.
@@ -158,7 +157,7 @@ conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string unstructuredTopologyShape(const conduit::Node &n_topo);
+std::string unstructuredTopologyShape(const conduit::Node& n_topo);
 
 /*!
  * \brief Get the matset topology string.
@@ -169,7 +168,7 @@ std::string unstructuredTopologyShape(const conduit::Node &n_topo);
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string matsetTopology(const conduit::Node &n_matset);
+std::string matsetTopology(const conduit::Node& n_matset);
 
 /*!
  * \brief Get the field topology string.
@@ -180,7 +179,7 @@ std::string matsetTopology(const conduit::Node &n_matset);
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string fieldTopology(const conduit::Node &n_field);
+std::string fieldTopology(const conduit::Node& n_field);
 
 /*!
  * \brief Get the field association string.
@@ -191,6 +190,6 @@ std::string fieldTopology(const conduit::Node &n_field);
  *
  * \note We use hostReadString in case the string is in device memory.
  */
-std::string fieldAssociation(const conduit::Node &n_field);
+std::string fieldAssociation(const conduit::Node& n_field);
 
 }  // end namespace axom::bump::utilities

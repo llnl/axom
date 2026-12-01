@@ -160,9 +160,7 @@ public:
     const auto compatible = [usesAllocId](const auto& view) {
       return view.empty() ? true : usesAllocId(view.getAllocatorID());
     };
-    return compatible(m_connectivityView) &&
-           compatible(m_sizesView) &&
-           compatible(m_offsetsView);
+    return compatible(m_connectivityView) && compatible(m_sizesView) && compatible(m_offsetsView);
   }
 
 private:

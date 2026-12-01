@@ -91,16 +91,17 @@ public:
     namespace utils = axom::bump::utilities;
     namespace views = axom::bump::views;
     SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
-      "The coordset view is not compatible with execution space.");
+                  "The coordset view is not compatible with execution space.");
     SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_topologyView),
-      "The topology view is not compatible with execution space.");
+                  "The topology view is not compatible with execution space.");
 
     AXOM_ANNOTATE_SCOPE("Extrude::execute");
     int nz = n_options.has_child("nz") ? utils::hostReadInt(n_options["nz"]) : 2;
 
     // Get some properties from the options.
-    const std::string srcTopoName =
-      n_options.has_child("topologyName") ? utils::hostReadString(n_options["topologyName"]) : "main";
+    const std::string srcTopoName = n_options.has_child("topologyName")
+      ? utils::hostReadString(n_options["topologyName"])
+      : "main";
     const conduit::Node& n_srcTopo = n_mesh.fetch_existing("topologies/" + srcTopoName);
     const std::string srcCoordsetName = utils::topologyCoordset(n_srcTopo);
     const std::string outputTopoName = n_options.has_child("outputTopologyName")

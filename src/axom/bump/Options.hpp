@@ -114,7 +114,10 @@ public:
    * \brief Get the name of the matset on which we'll operate.
    * \return The name of the matset.
    */
-  std::string matset() const { return utilities::hostReadString(options().fetch_existing("matset")); }
+  std::string matset() const
+  {
+    return utilities::hostReadString(options().fetch_existing("matset"));
+  }
 
   /**
    * \brief Return the name of the matset to make in the output.

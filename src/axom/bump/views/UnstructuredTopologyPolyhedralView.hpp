@@ -89,12 +89,9 @@ public:
       const auto compatible = [usesAllocId](const auto& view) {
         return view.empty() ? true : usesAllocId(view.getAllocatorID());
       };
-      return compatible(m_subelement_conn) &&
-             compatible(m_subelement_sizes) &&
-             compatible(m_subelement_offsets) &&
-             compatible(m_element_conn) &&
-             compatible(m_element_sizes) &&
-             compatible(m_element_offsets);
+      return compatible(m_subelement_conn) && compatible(m_subelement_sizes) &&
+        compatible(m_subelement_offsets) && compatible(m_element_conn) &&
+        compatible(m_element_sizes) && compatible(m_element_offsets);
     }
 
     ConnectivityView m_subelement_conn;

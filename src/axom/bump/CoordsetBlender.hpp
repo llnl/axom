@@ -64,7 +64,7 @@ public:
     namespace utils = axom::bump::utilities;
 
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(view),
-      "The coordset view is not compatible with execution space.");
+                  "The coordset view is not compatible with execution space.");
 
     // Get the axis names for the output coordset. For uniform, prefer x,y,z
     // instead of i,j,k since we're making an explicit coordset.

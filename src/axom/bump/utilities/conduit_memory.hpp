@@ -79,7 +79,7 @@ bool isDeviceAllocated(const conduit::Node& n);
  *       buffer. We use Node::data_ptr() to check in the event that the storage
  *       was allocated in one block.
  */
-int getAllocatorIDFromNode(const conduit::Node &n);
+int getAllocatorIDFromNode(const conduit::Node& n);
 
 //------------------------------------------------------------------------------
 namespace internal
@@ -95,9 +95,7 @@ namespace internal
  * \param src The source node to be copied.
  * \param destConduitAllocatorID A Conduit allocator ID.
  */
-void copyImpl(conduit::Node& dest,
-              const conduit::Node& src,
-              int destConduitAllocatorID);
+void copyImpl(conduit::Node& dest, const conduit::Node& src, int destConduitAllocatorID);
 
 }  // end namespace internal
 
@@ -117,7 +115,8 @@ void copy(conduit::Node& dest,
           const conduit::Node& src,
           int destAllocatorID = axom::execution_space<ExecSpace>::allocatorID())
 {
-  const int destConduitAllocatorID = axom::sidre::ConduitMemory::axomAllocIdToConduit(destAllocatorID);
+  const int destConduitAllocatorID =
+    axom::sidre::ConduitMemory::axomAllocIdToConduit(destAllocatorID);
   dest.reset();
   internal::copyImpl(dest, src, destConduitAllocatorID);
   axom::synchronize<ExecSpace>();
@@ -191,8 +190,7 @@ T hostRead(const conduit::Node& n)
 {
   const auto& dtype = n.dtype();
   const auto dtypeID = dtype.id();
-  SLIC_ERROR_IF(dtypeID == conduit::DataType::EMPTY_ID ||
-                  dtypeID == conduit::DataType::OBJECT_ID ||
+  SLIC_ERROR_IF(dtypeID == conduit::DataType::EMPTY_ID || dtypeID == conduit::DataType::OBJECT_ID ||
                   dtypeID == conduit::DataType::LIST_ID,
                 "hostRead only supports Conduit leaf nodes.");
   SLIC_ERROR_IF(!dtype.is_string() && dtype.number_of_elements() != 1,
@@ -231,9 +229,8 @@ axom::Array<T> hostReadArray(const conduit::Node& n)
   const auto& dtype = n.dtype();
   const auto dtypeID = dtype.id();
 
-  SLIC_ERROR_IF(dtypeID == conduit::DataType::EMPTY_ID ||
-                dtypeID == conduit::DataType::OBJECT_ID ||
-                dtypeID == conduit::DataType::LIST_ID,
+  SLIC_ERROR_IF(dtypeID == conduit::DataType::EMPTY_ID || dtypeID == conduit::DataType::OBJECT_ID ||
+                  dtypeID == conduit::DataType::LIST_ID,
                 "hostReadArray only supports Conduit leaf nodes.");
 
   axom::Array<T> values(dtype.number_of_elements(), dtype.number_of_elements());
@@ -298,10 +295,7 @@ inline double hostReadDouble(const conduit::Node& n) { return hostRead<double>(n
  *
  * \return The node value converted to `std::string`.
  */
-inline std::string hostReadString(const conduit::Node& n)
-{
-  return hostRead<std::string>(n);
-}
+inline std::string hostReadString(const conduit::Node& n) { return hostRead<std::string>(n); }
 
 //------------------------------------------------------------------------------
 /*!
@@ -343,8 +337,8 @@ bool fillFromNode(const conduit::Node& n, const std::string& key, ArrayType& arr
       const auto numRequired = static_cast<axom::IndexType>(arr.size());
 
       SLIC_ERROR_IF(numValues < numRequired,
-                    "Node '" << key << "' has " << numValues << " values, but "
-                             << numRequired << " are required.");
+                    "Node '" << key << "' has " << numValues << " values, but " << numRequired
+                             << " are required.");
 
       for(axom::IndexType i = 0; i < numRequired; i++)
       {

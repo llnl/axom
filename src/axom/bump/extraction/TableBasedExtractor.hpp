@@ -953,8 +953,7 @@ public:
         const conduit::Node& n_field = n_fields.fetch_existing(it->first);
         if(utils::fieldTopology(n_field) == n_topo.name())
         {
-          numElementFields +=
-            (utils::fieldAssociation(n_field) == "element") ? 1 : 0;
+          numElementFields += (utils::fieldAssociation(n_field) == "element") ? 1 : 0;
         }
       }
     }
@@ -966,8 +965,7 @@ public:
         const conduit::Node& n_field = n_fields[i];
         if(utils::fieldTopology(n_field) == n_topo.name())
         {
-          numElementFields +=
-            (utils::fieldAssociation(n_field) == "element") ? 1 : 0;
+          numElementFields += (utils::fieldAssociation(n_field) == "element") ? 1 : 0;
 
           fieldsToProcess[n_field.name()] = n_field.name();
         }

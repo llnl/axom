@@ -32,7 +32,10 @@ public:
    * \brief Return the name of the field used for clipping.
    * \return The name of the field used for clipping.
    */
-  std::string clipField() const { return axom::bump::utilities::hostReadString(options().fetch_existing("clipField")); }
+  std::string clipField() const
+  {
+    return axom::bump::utilities::hostReadString(options().fetch_existing("clipField"));
+  }
 
   /**
    * \brief Return the clip value.
@@ -40,7 +43,9 @@ public:
    */
   float clipValue() const
   {
-    return options().has_child("clipValue") ? axom::bump::utilities::hostReadFloat(options().fetch_existing("clipValue")) : 0.f;
+    return options().has_child("clipValue")
+      ? axom::bump::utilities::hostReadFloat(options().fetch_existing("clipValue"))
+      : 0.f;
   }
 
   /**
@@ -50,7 +55,8 @@ public:
   std::string colorField() const
   {
     std::string name("color");
-    if(options().has_child("colorField")) name = axom::bump::utilities::hostReadString(options().fetch_existing("colorField"));
+    if(options().has_child("colorField"))
+      name = axom::bump::utilities::hostReadString(options().fetch_existing("colorField"));
     return name;
   }
 
@@ -62,7 +68,8 @@ public:
   {
     std::string name("originalElements");
     if(options().has_child("originalElementsField"))
-      name = axom::bump::utilities::hostReadString(options().fetch_existing("originalElementsField"));
+      name =
+        axom::bump::utilities::hostReadString(options().fetch_existing("originalElementsField"));
     return name;
   }
 
@@ -85,7 +92,9 @@ public:
    */
   bool inside() const
   {
-    return options().has_path("inside") ? (axom::bump::utilities::hostReadInt(options().fetch_existing("inside")) > 0) : true;
+    return options().has_path("inside")
+      ? (axom::bump::utilities::hostReadInt(options().fetch_existing("inside")) > 0)
+      : true;
   }
 
   /**
@@ -94,7 +103,9 @@ public:
    */
   bool outside() const
   {
-    return options().has_path("outside") ? (axom::bump::utilities::hostReadInt(options().fetch_existing("outside")) > 0) : false;
+    return options().has_path("outside")
+      ? (axom::bump::utilities::hostReadInt(options().fetch_existing("outside")) > 0)
+      : false;
   }
 
 protected:

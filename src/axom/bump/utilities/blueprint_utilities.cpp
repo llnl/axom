@@ -20,8 +20,7 @@
 namespace axom::bump::utilities
 {
 
-const conduit::Node* findReferenceNode(const conduit::Node& node,
-                                       const std::string& refKey)
+const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey)
 {
   SLIC_ERROR_IF(refKey.empty(), "Reference key must not be empty.");
 
@@ -56,8 +55,8 @@ const conduit::Node* findReferenceNode(const conduit::Node& node,
 
 conduit::Node* findReferenceNode(conduit::Node& node, const std::string& refKey)
 {
-  return const_cast<conduit::Node*>(findReferenceNode(static_cast<const conduit::Node&>(node),
-                                                      refKey));
+  return const_cast<conduit::Node*>(
+    findReferenceNode(static_cast<const conduit::Node&>(node), refKey));
 }
 
 std::vector<std::string> coordsetAxes(const conduit::Node& n_coordset)
@@ -76,7 +75,7 @@ std::vector<std::string> coordsetAxes(const conduit::Node& n_coordset)
   {
     if(isDeviceAllocated(n_coordset.fetch_existing("type")))
     {
-      const conduit::Node &n_values = n_coordset.fetch_existing("values");
+      const conduit::Node& n_values = n_coordset.fetch_existing("values");
       for(conduit::index_t i = 0; i < n_values.number_of_children(); i++)
       {
         axes.push_back(n_values[i].name());
@@ -184,19 +183,19 @@ void validateVertexFieldIndexing(const conduit::Node& n_topology,
   }
 }
 
-std::string coordsetType(const conduit::Node &n_coordset)
+std::string coordsetType(const conduit::Node& n_coordset)
 {
   SLIC_ERROR_IF(!n_coordset.has_path("type"), "The coordset must contain \"type\".");
   return hostReadString(n_coordset["type"]);
 }
 
-int coordsetDimension(const conduit::Node &n_coordset)
+int coordsetDimension(const conduit::Node& n_coordset)
 {
   const auto axes = coordsetAxes(n_coordset);
   return static_cast<int>(axes.size());
 }
 
-conduit::index_t coordsetLength(const conduit::Node &n_coordset)
+conduit::index_t coordsetLength(const conduit::Node& n_coordset)
 {
   conduit::index_t coordset_length = 1;
 
@@ -206,13 +205,14 @@ conduit::index_t coordsetLength(const conduit::Node &n_coordset)
   {
     if(type == "uniform")
     {
-      coordset_length *= static_cast<conduit::index_t>(hostReadInt(n_coordset["dims"][conduit::blueprint::mesh::utils::LOGICAL_AXES[i]]));
+      coordset_length *= static_cast<conduit::index_t>(
+        hostReadInt(n_coordset["dims"][conduit::blueprint::mesh::utils::LOGICAL_AXES[i]]));
     }
     else if(type == "rectilinear")
     {
       coordset_length *= n_coordset["values"][axes[i]].dtype().number_of_elements();
     }
-    else // if(type == "explicit")
+    else  // if(type == "explicit")
     {
       coordset_length = n_coordset["values"][axes[i]].dtype().number_of_elements();
     }
@@ -221,25 +221,25 @@ conduit::index_t coordsetLength(const conduit::Node &n_coordset)
   return coordset_length;
 }
 
-std::string topologyType(const conduit::Node &n_topo)
+std::string topologyType(const conduit::Node& n_topo)
 {
   SLIC_ERROR_IF(!n_topo.has_path("type"), "The topology must contain \"type\".");
   return hostReadString(n_topo["type"]);
 }
 
-std::string topologyCoordset(const conduit::Node &n_topo)
+std::string topologyCoordset(const conduit::Node& n_topo)
 {
   SLIC_ERROR_IF(!n_topo.has_path("coordset"), "The topology must contain \"coordset\".");
   return hostReadString(n_topo["coordset"]);
 }
 
-int topologyDimension(const conduit::Node &n_topo)
+int topologyDimension(const conduit::Node& n_topo)
 {
   int dims = 0;
   const auto type = topologyType(n_topo);
   if(type != "unstructured")
   {
-    const conduit::Node *n_coordset = findReferenceNode(n_topo, "coordset");
+    const conduit::Node* n_coordset = findReferenceNode(n_topo, "coordset");
     SLIC_ERROR_IF(n_coordset == nullptr, "Coordset not found.");
     dims = coordsetDimension(*n_coordset);
   }
@@ -268,7 +268,7 @@ int topologyDimension(const conduit::Node &n_topo)
   return dims;
 }
 
-conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node &n_topo)
+conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node& n_topo)
 {
   // NOTE: This function is based on ShapeType::ShapeType(const std::string &).
   conduit::blueprint::mesh::utils::ShapeType S;
@@ -290,32 +290,32 @@ conduit::blueprint::mesh::utils::ShapeType topologyShapeType(const conduit::Node
   }
   else
   {
-    const char *dimShapes[] = {"point", "line", "quad", "hex"};
+    const char* dimShapes[] = {"point", "line", "quad", "hex"};
     S = conduit::blueprint::mesh::utils::ShapeType(dimShapes[dim]);
   }
 
   return S;
 }
 
-std::string unstructuredTopologyShape(const conduit::Node &n_topo)
+std::string unstructuredTopologyShape(const conduit::Node& n_topo)
 {
   SLIC_ERROR_IF(!n_topo.has_path("elements/shape"), "The topology must contain \"elements/shape\".");
   return hostReadString(n_topo["elements/shape"]);
 }
 
-std::string matsetTopology(const conduit::Node &n_matset)
+std::string matsetTopology(const conduit::Node& n_matset)
 {
   SLIC_ERROR_IF(!n_matset.has_path("topology"), "The matset must contain \"topology\".");
   return hostReadString(n_matset["topology"]);
 }
 
-std::string fieldAssociation(const conduit::Node &n_field)
+std::string fieldAssociation(const conduit::Node& n_field)
 {
   SLIC_ERROR_IF(!n_field.has_path("association"), "The field must contain \"association\".");
   return hostReadString(n_field["association"]);
 }
 
-std::string fieldTopology(const conduit::Node &n_field)
+std::string fieldTopology(const conduit::Node& n_field)
 {
   SLIC_ERROR_IF(!n_field.has_path("topology"), "The field must contain \"topology\".");
   return hostReadString(n_field["topology"]);

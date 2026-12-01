@@ -80,7 +80,7 @@ public:
     n_values.set(conduit::DataType::float64(m_adaptor.numberOfZones()));
     auto valuesView = bump::utilities::make_array_view<double>(n_values);
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(valuesView),
-      "Values are not compatible with execution space.");
+                  "Values are not compatible with execution space.");
 
     // Use the Adaptor on device to compute area or volume.
     const Adaptor deviceAdaptor(m_adaptor);

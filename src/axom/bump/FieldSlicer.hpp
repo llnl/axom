@@ -162,7 +162,7 @@ private:
                                 OutputView output_view) const
   {
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(values_view),
-      "The component view is not compatible with execution space.");
+                  "The component view is not compatible with execution space.");
     IndexingPolicy device_indexing(m_indexing);
     SliceData device_slice(slice);
     axom::for_all<ExecSpace>(output_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {

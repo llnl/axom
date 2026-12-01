@@ -311,11 +311,8 @@ public:
     const auto compatible = [usesAllocId](const auto& view) {
       return view.empty() ? true : usesAllocId(view.getAllocatorID());
     };
-    return compatible(m_material_ids) &&
-           compatible(m_volume_fractions) &&
-           compatible(m_sizes) &&
-           compatible(m_offsets) &&
-           compatible(m_indices);
+    return compatible(m_material_ids) && compatible(m_volume_fractions) && compatible(m_sizes) &&
+      compatible(m_offsets) && compatible(m_indices);
   }
 
 private:

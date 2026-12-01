@@ -200,7 +200,8 @@ void dispatch_unstructured_mixed_topology(const conduit::Node& n_topo, FuncType&
 
                                // Get the allocator that allocated the connectivity. The shape map data
                                // need to go into the same memory space.
-                               const int allocatorID = utils::getAllocatorIDFromNode(n_topo["elements/connectivity"]);
+                               const int allocatorID =
+                                 utils::getAllocatorIDFromNode(n_topo["elements/connectivity"]);
 
                                // Make the shape map.
                                axom::Array<IndexType> values, ids;

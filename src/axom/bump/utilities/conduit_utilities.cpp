@@ -95,7 +95,7 @@ bool pathMatchesPattern(std::string_view path, const PathPattern& pattern)
 
   return segment_index == pattern.m_size;
 }
-} // end namespace detail
+}  // end namespace detail
 
 bool hasArrayValuedBlueprintPath(std::string_view path)
 {
@@ -110,4 +110,4 @@ bool hasArrayValuedBlueprintPath(std::string_view path)
   return false;
 }
 
-} // end namespace axom::bump::utilities
+}  // end namespace axom::bump::utilities

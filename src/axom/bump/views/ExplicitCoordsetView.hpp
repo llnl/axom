@@ -110,8 +110,7 @@ public:
     const auto compatible = [usesAllocId](const auto& view) {
       return view.empty() ? true : usesAllocId(view.getAllocatorID());
     };
-    return compatible(m_coordinates[0]) &&
-           compatible(m_coordinates[1]);
+    return compatible(m_coordinates[0]) && compatible(m_coordinates[1]);
   }
 
 private:
@@ -208,9 +207,8 @@ public:
     const auto compatible = [usesAllocId](const auto& view) {
       return view.empty() ? true : usesAllocId(view.getAllocatorID());
     };
-    return compatible(m_coordinates[0]) &&
-           compatible(m_coordinates[1]) &&
-           compatible(m_coordinates[2]);
+    return compatible(m_coordinates[0]) && compatible(m_coordinates[1]) &&
+      compatible(m_coordinates[2]);
   }
 
 private:

@@ -86,13 +86,11 @@ struct single_zone_elvira3d_test
     constexpr conduit::index_t NRIGHT = 1;
 
     const axom::StackArray<axom::IndexType, 3> zoneDims {1, 1, 1};
-    const axom::StackArray<conduit::index_t, 3> nodeDims =
-      stridedStructured ? axom::StackArray<conduit::index_t, 3> {zoneDims[0] + 1 + NLEFT + NRIGHT,
-                                                                 zoneDims[1] + 1 + NLEFT + NRIGHT,
-                                                                 zoneDims[2] + 1 + NLEFT + NRIGHT}
-                        : axom::StackArray<conduit::index_t, 3> {zoneDims[0] + 1,
-                                                                 zoneDims[1] + 1,
-                                                                 zoneDims[2] + 1};
+    const axom::StackArray<conduit::index_t, 3> nodeDims = stridedStructured
+      ? axom::StackArray<conduit::index_t, 3> {zoneDims[0] + 1 + NLEFT + NRIGHT,
+                                               zoneDims[1] + 1 + NLEFT + NRIGHT,
+                                               zoneDims[2] + 1 + NLEFT + NRIGHT}
+      : axom::StackArray<conduit::index_t, 3> {zoneDims[0] + 1, zoneDims[1] + 1, zoneDims[2] + 1};
 
     makeSingleZoneCoordset3D(n_mesh, "coords", nodeDims);
 
@@ -110,12 +108,7 @@ struct single_zone_elvira3d_test
       n_topology["elements/dims/strides"].set(strides.data(), strides.size());
     }
 
-    axom::blueprint::testing::data::make_matset("unibuffer",
-                                                "mesh",
-                                                zoneDims,
-                                                cleanMats,
-                                                false,
-                                                n_mesh);
+    axom::blueprint::testing::data::make_matset("unibuffer", "mesh", zoneDims, cleanMats, false, n_mesh);
   }
 
   static void test(bool stridedStructured, bool cleanMats)
@@ -198,8 +191,8 @@ struct single_zone_elvira3d_test
     }
     else
     {
-      auto mirTopoView = views::make_unstructured_polyhedral_topology<axom::IndexType>::view(
-        n_mir_topology);
+      auto mirTopoView =
+        views::make_unstructured_polyhedral_topology<axom::IndexType>::view(n_mir_topology);
       EXPECT_EQ(mirTopoView.numberOfZones(), expectedFragments);
       bump::MakeZoneVolumes<ExecSpace, decltype(mirTopoView), decltype(mirCoordsetView)> makeVolume(
         mirTopoView,

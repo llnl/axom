@@ -81,10 +81,10 @@ struct single_zone_elvira2d_test
     constexpr conduit::index_t NRIGHT = 1;
 
     const axom::StackArray<axom::IndexType, 2> zoneDims {1, 1};
-    const axom::StackArray<conduit::index_t, 2> nodeDims =
-      stridedStructured ? axom::StackArray<conduit::index_t, 2> {zoneDims[0] + 1 + NLEFT + NRIGHT,
-                                                                 zoneDims[1] + 1 + NLEFT + NRIGHT}
-                        : axom::StackArray<conduit::index_t, 2> {zoneDims[0] + 1, zoneDims[1] + 1};
+    const axom::StackArray<conduit::index_t, 2> nodeDims = stridedStructured
+      ? axom::StackArray<conduit::index_t, 2> {zoneDims[0] + 1 + NLEFT + NRIGHT,
+                                               zoneDims[1] + 1 + NLEFT + NRIGHT}
+      : axom::StackArray<conduit::index_t, 2> {zoneDims[0] + 1, zoneDims[1] + 1};
 
     makeSingleZoneCoordset2D(n_mesh, "coords", nodeDims);
 
@@ -101,12 +101,7 @@ struct single_zone_elvira2d_test
       n_topology["elements/dims/strides"].set(strides.data(), strides.size());
     }
 
-    axom::blueprint::testing::data::make_matset("unibuffer",
-                                                "mesh",
-                                                zoneDims,
-                                                cleanMats,
-                                                false,
-                                                n_mesh);
+    axom::blueprint::testing::data::make_matset("unibuffer", "mesh", zoneDims, cleanMats, false, n_mesh);
   }
 
   static void test(bool stridedStructured, bool cleanMats)

@@ -96,9 +96,9 @@ public:
 
     for(size_t i = 0; i < inputs.size(); i++)
     {
-      SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeMapView),
-                    axom::fmt::format("Input {} node map is not compatible with execution space.",
-                                      i));
+      SLIC_ERROR_IF(
+        !axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeMapView),
+        axom::fmt::format("Input {} node map is not compatible with execution space.", i));
       SLIC_ERROR_IF(
         !axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeSliceView),
         axom::fmt::format("Input {} node slice is not compatible with execution space.", i));

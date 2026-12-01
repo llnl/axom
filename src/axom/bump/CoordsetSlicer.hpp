@@ -73,7 +73,7 @@ public:
   void execute(const SliceData& slice, const conduit::Node& n_input, conduit::Node& n_output)
   {
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
-      "The coordset view is not compatible with execution space.");
+                  "The coordset view is not compatible with execution space.");
 
     AXOM_ANNOTATE_SCOPE("CoordsetSlicer");
     using value_type = typename CoordsetView::value_type;

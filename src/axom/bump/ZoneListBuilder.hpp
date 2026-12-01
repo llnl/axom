@@ -81,7 +81,7 @@ public:
   void execute(axom::IndexType nnodes,
                axom::Array<axom::IndexType>& cleanIndices,
                axom::Array<axom::IndexType>& mixedIndices) const
-  {   
+  {
     AXOM_ANNOTATE_SCOPE("ZoneListBuilder.1");
     validateInputs();
     const int allocatorID = getAllocatorID();
@@ -493,16 +493,16 @@ private:
   void validateInputs() const
   {
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
-      "The topology view data is not compatible with the execution space.");
+                  "The topology view data is not compatible with the execution space.");
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
-      "The matset view data is not compatible with the execution space.");
+                  "The matset view data is not compatible with the execution space.");
   }
   void validateInputs(const SelectedZonesView selectedZonesView) const
   {
     validateInputs();
     SLIC_ERROR_IF(selectedZonesView.empty(), "No selected zones.");
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
-      "The selected zones view data is not compatible with the execution space.");
+                  "The selected zones view data is not compatible with the execution space.");
   }
 
   TopologyView m_topologyView;

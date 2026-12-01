@@ -177,7 +177,7 @@ public:
   void execute(double extents[NVALUES]) const
   {
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
-      "The coordset view is not compatible with execution space.");
+                  "The coordset view is not compatible with execution space.");
     const int allocatorID = getAllocatorID();
     axom::Array<double> deviceExtents(NVALUES, NVALUES, allocatorID);
     auto deviceExtentsView = deviceExtents.view();

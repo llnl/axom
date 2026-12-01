@@ -209,6 +209,7 @@ public:
   {
     return true;
   }
+
 private:
   IndexingPolicy m_zoneIndexing;
   IndexingPolicy m_nodeIndexing;
