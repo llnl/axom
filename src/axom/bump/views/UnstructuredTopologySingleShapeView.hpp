@@ -148,6 +148,23 @@ public:
   }
   /// @}
 
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_connectivityView) &&
+           compatible(m_sizesView) &&
+           compatible(m_offsetsView);
+  }
+
 private:
   ConnectivityView m_connectivityView;
   ConnectivityView m_sizesView;

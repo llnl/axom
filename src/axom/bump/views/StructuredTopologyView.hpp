@@ -10,6 +10,7 @@
 #include "axom/slic.hpp"
 #include "axom/bump/views/Shapes.hpp"
 
+#include <functional>
 #include <type_traits>
 
 namespace axom
@@ -197,6 +198,17 @@ public:
     return shape;
   }
 
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> AXOM_UNUSED_PARAM(usesAllocId)) const
+  {
+    return true;
+  }
 private:
   IndexingPolicy m_zoneIndexing;
   IndexingPolicy m_nodeIndexing;

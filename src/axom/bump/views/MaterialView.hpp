@@ -299,6 +299,25 @@ public:
     return const_iterator(this, zi, m_sizes[zi]);
   }
 
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_material_ids) &&
+           compatible(m_volume_fractions) &&
+           compatible(m_sizes) &&
+           compatible(m_offsets) &&
+           compatible(m_indices);
+  }
+
 private:
   axom::ArrayView<MaterialID> m_material_ids;
   axom::ArrayView<FloatType> m_volume_fractions;
@@ -585,6 +604,26 @@ private:
       }
     }
     return index;
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    bool retval = true;
+    for(axom::IndexType i = 0; i < m_volume_fractions.size(); i++)
+    {
+      retval = retval && compatible(m_volume_fractions[i]);
+    }
+    return retval;
   }
 
   axom::StaticArray<axom::ArrayView<FloatType>, MAXMATERIALS> m_volume_fractions {};
@@ -897,6 +936,26 @@ public:
     const axom::IndexType miIndex = m_size;
     const axom::IndexType index = (m_size > 0) ? (m_volume_fractions[m_size - 1].size()) : 0;
     return const_iterator(this, zi, miIndex, index);
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    bool retval = true;
+    for(axom::IndexType i = 0; i < m_size; i++)
+    {
+      retval = retval && compatible(m_element_ids[i]) && compatible(m_volume_fractions[i]);
+    }
+    return retval;
   }
 
 private:

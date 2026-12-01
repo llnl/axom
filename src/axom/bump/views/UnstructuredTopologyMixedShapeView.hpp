@@ -12,6 +12,7 @@
 #include "axom/bump/views/Shapes.hpp"
 
 #include <conduit/conduit.hpp>
+#include <functional>
 
 namespace axom
 {
@@ -68,6 +69,22 @@ public:
   {
     const auto index = axom::utilities::binary_search(m_shape_values, value);
     return (index >= 0) ? m_shape_ids[index] : 0;
+  }
+
+  /*!
+   * \brief Checks whether the map contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_shape_values) &&
+           compatible(m_shape_ids);
   }
 
 private:
@@ -184,6 +201,25 @@ public:
     SLIC_ASSERT(isValidShapeID(shapeID));
 
     return ShapeType(shapeID, shapeData);
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_connectivity) &&
+           compatible(m_shapes) &&
+           compatible(m_sizes) &&
+           compatible(m_offsets) &&
+           m_shapeMap.hasCompatibleMemory(usesAllocId);
   }
 
 private:

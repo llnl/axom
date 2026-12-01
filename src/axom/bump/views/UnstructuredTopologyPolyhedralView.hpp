@@ -11,6 +11,8 @@
 #include "axom/bump/views/BasicIndexing.hpp"
 #include "axom/bump/views/Shapes.hpp"
 
+#include <functional>
+
 namespace axom
 {
 namespace bump
@@ -73,6 +75,27 @@ public:
       , m_element_offsets(obj.m_element_offsets)
       , m_indexing(obj.m_indexing)
     { }
+
+    /*!
+     * \brief Checks whether the polyhedron data contains data whose allocators match
+     *        using the supplied function.
+     *
+     * \param usesAllocId A function that returns whether an allocator matches.
+     *
+     * \return True if the view data are compatible; false otherwise.
+     */
+    AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+    {
+      const auto compatible = [usesAllocId](const auto& view) {
+        return view.empty() ? true : usesAllocId(view.getAllocatorID());
+      };
+      return compatible(m_subelement_conn) &&
+             compatible(m_subelement_sizes) &&
+             compatible(m_subelement_offsets) &&
+             compatible(m_element_conn) &&
+             compatible(m_element_sizes) &&
+             compatible(m_element_offsets);
+    }
 
     ConnectivityView m_subelement_conn;
     ConnectivityView m_subelement_sizes;
@@ -273,6 +296,19 @@ public:
     SLIC_ASSERT(zoneIndex < numberOfZones());
 
     return ShapeType(m_data, zoneIndex);
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match
+   *        using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    return m_data.hasCompatibleMemory(usesAllocId);
   }
 
 private:
