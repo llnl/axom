@@ -9,8 +9,6 @@
 #include "axom/core/execution/execution_space.hpp"
 #include "axom/core/ArrayView.hpp"
 
-#include <functional>
-
 namespace axom::bump::views
 {
 
@@ -27,13 +25,21 @@ namespace axom::bump::views
 template <typename ExecSpace, typename ViewType>
 inline bool hasCompatibleMemory(const ViewType &view)
 {
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
   return view.hasCompatibleMemory(axom::execution_space<ExecSpace>::usesAllocId);
+#else
+  return true;
+#endif
 }
 
 template <typename ExecSpace, typename T>
 inline bool hasCompatibleMemory(const axom::ArrayView<T> &view)
 {
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
   return view.empty() ? true : axom::execution_space<ExecSpace>::usesAllocId(view.getAllocatorID());
+#else
+  return true;
+#endif
 }
 
 } // end namespace axom::bump::views
