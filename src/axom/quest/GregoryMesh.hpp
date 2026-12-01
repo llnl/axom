@@ -8,7 +8,13 @@
 
 /*!
  * \file GregoryMesh.hpp
- * \brief Named collections of Gregory facets built from a Blueprint surface mesh.
+ * \brief A collection of named GregorySurfaces, each of which is composed
+ *  of a connected components of individual GregoryFacets (quad or triangles).
+ * 
+ * Each internal connection between GregoryFacets in a GregorySurface has G1 continuity,
+ * and each GregorySurface is topologically disjoint. While each GregorySurface typically 
+ * has only one connected component, it is possible for a single named surface to have 
+ * multiple connected components, between which no connectivity is enforced. 
  */
 
 #include "axom/core/Array.hpp"
@@ -79,8 +85,7 @@ struct GregoryFacet
 /*!
  * \brief A named collection of Gregory facets (quads or tris).
  *
- * Each surface is derived from a single Blueprint topology, which may
- *  contain multiple disconnected pieces.
+ * Each surface may contain multiple disconnected pieces.
  */
 struct GregorySurface
 {
@@ -89,7 +94,7 @@ struct GregorySurface
 };
 
 /*!
- * \brief A collection of Gregory surfaces constructed from a Blueprint mesh.
+ * \brief A collection of named Gregory surfaces.
  */
 class GregoryMesh
 {
@@ -98,9 +103,9 @@ public:
   using VectorType = GregoryFacet::VectorType;
 
   /*!
-   * \brief Build named Gregory surfaces from a Blueprint mesh.
+   * \brief Build named Gregory surfaces.
    *
-   * Assumes the surfaces share one explicit 3D coordinate set with possibly multiple
+   * Assumes all surfaces share one explicit 3D coordinate set, with possibly multiple
    * unstructured tri, quad, or mixed tri/quad topologies. If multiple domains
    * are supplied, only the first is used. Unsupported or degenerate topologies
    * are skipped with a warning. Blueprint-invalid domains and unusable shared
@@ -114,16 +119,18 @@ public:
   const axom::Array<GregorySurface>& getSurfaces() const { return m_surfaces; }
 
   /*!
-   * \brief Write a triangulated view of the Gregory surfaces to a VTK file.
+   * \brief Write a triangulated visualization of the Gregory surfaces to a VTK file.
    *
    * Each facet is sampled independently. The cell centered `surface_id` field
    * contains the zero based index into getSurfaces(), which identifies the
    * original Blueprint topology name. The cell centered `facet_id` field
    * contains a zero based facet index across surfaces in that order.
    *
+   * This method is primarily for visualization. To better see curvature of 
+   * individual Gregory surfaces, increase teh `subdivisions` parameter.
+   * 
    * \param[in] file_path Output VTK file path.
-   * \param[in] subdivisions Number of subdivisions along each parameter edge;
-   *                         must be positive.
+   * \param[in] subdivisions Number of subdivisions along each parameter edge.
    */
   void writeVtkFile(const std::string& file_path, int subdivisions = 8) const;
 

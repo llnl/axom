@@ -6,7 +6,13 @@
 
 /*!
  * \file GregoryMesh.cpp
- * \brief Build Gregory surfaces from a Blueprint mesh and write sampled VTK output.
+ * \brief A collection of named GregorySurfaces, each of which is composed
+ *  of a connected components of individual GregoryFacets (quad or triangles).
+ * 
+ * Each internal connection between GregoryFacets in a GregorySurface has G1 continuity,
+ * and each GregorySurface is topologically disjoint. While each GregorySurface typically 
+ * has only one connected component, it is possible for a single named surface to have 
+ * multiple connected components, between which no connectivity is enforced. 
  */
 
 #include "axom/quest/GregoryMesh.hpp"
@@ -37,6 +43,7 @@ namespace
 {
 ///@{
 //! @name Methods in an anonymous namespace to facilitate GregoryMesh initialization
+//         from a conduit blueprint mesh.
 
 using VectorType = GregoryMesh::VectorType;
 using PointType = GregoryMesh::PointType;
