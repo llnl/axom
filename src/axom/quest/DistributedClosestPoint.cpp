@@ -55,6 +55,7 @@ DistributedClosestPoint::~DistributedClosestPoint()
 void DistributedClosestPoint::setDefaultAllocatorID()
 {
   int defaultAllocatorID = axom::INVALID_ALLOCATOR_ID;
+  bool sortQueryPoints = false;
   switch(m_runtimePolicy)
   {
   case RuntimePolicy::seq:
@@ -71,6 +72,7 @@ void DistributedClosestPoint::setDefaultAllocatorID()
   #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
   case RuntimePolicy::cuda:
     defaultAllocatorID = axom::execution_space<axom::CUDA_EXEC<256>>::allocatorID();
+    sortQueryPoints = true;
     break;
   #endif
 #endif
@@ -78,6 +80,7 @@ void DistributedClosestPoint::setDefaultAllocatorID()
 #if defined(AXOM_RUNTIME_POLICY_USE_HIP)
   case RuntimePolicy::hip:
     defaultAllocatorID = axom::execution_space<axom::HIP_EXEC<256>>::allocatorID();
+    sortQueryPoints = true;
     break;
 #endif
   }
@@ -87,6 +90,7 @@ void DistributedClosestPoint::setDefaultAllocatorID()
       axom::fmt::format("There is no default allocator for runtime policy {}", m_runtimePolicy));
   }
   setAllocatorID(defaultAllocatorID);
+  setSortQueryPoints(sortQueryPoints);
 }
 
 void DistributedClosestPoint::setAllocatorID(int allocatorID)
@@ -140,6 +144,15 @@ void DistributedClosestPoint::setDynamicDistanceFiltering(bool on)
 }
 
 void DistributedClosestPoint::setMaxReplicationFactor(int count) { m_maxReplicationFactor = count; }
+
+void DistributedClosestPoint::setSortQueryPoints(bool on)
+{
+  m_sortQueryPoints = on;
+  if(m_impl)
+  {
+    m_impl->setSortQueryPoints(on);
+  }
+}
 
 void DistributedClosestPoint::setOutput(const std::string& field, bool on)
 {
