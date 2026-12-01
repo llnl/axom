@@ -48,6 +48,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 ### Deprecated
 
 ### Changed
+- Bump/Mir: Algorithms now check that Blueprint data arrays are in the correct memory space for the selected execution space.
+- Bump: `axom::bump::utilities::copy()` will now copy all strings and scalar values to the target execution space's memory.
 - Removed `AXOM_LAMBDA` macros and migrated call sites to `[=] AXOM_HOST_DEVICE(...)` or `[=] AXOM_HOST(...)`.
 - Mir: The `axom::mir::ElviraAlgorithm` can now accept an integer "cleanmesh" option via its `conduit::Node` options that can turn off the algorithm phase for cleaning up the 3D mesh output so it can skip merging vertices and mesh faces.
 - Python: Adds Sidre binding argument names for keyword calls, IDE completion, and signature help.
@@ -62,6 +64,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   including layouts that specify only one of those keys.
 
 ### Fixed
+- Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
 - Spin:`BVH::getBounds()` now returns an invalid bounding box instead of one that covers the whole coordinate range,
   when an empty BVH is constructed.
