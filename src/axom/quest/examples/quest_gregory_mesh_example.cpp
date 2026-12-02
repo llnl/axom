@@ -16,6 +16,7 @@
 #endif
 
 #include "axom/CLI11.hpp"
+#include "axom/core/utilities/StringUtilities.hpp"
 #include "axom/quest/GregoryMesh.hpp"
 #include "axom/slic.hpp"
 
@@ -70,9 +71,17 @@ int main(int argc, char** argv)
     return app.exit(error);
   }
 
-  // Read in the mesh
+  // Blueprint's load_mesh reads a root file and its associated data files.
+  // The sample YAML files contain the mesh directly and use Relay's YAML loader.
   conduit::Node blueprint_mesh;
-  conduit::relay::io::blueprint::load_mesh(input.inputFile, blueprint_mesh);
+  if(axom::utilities::string::endsWith(input.inputFile, ".root"))
+  {
+    conduit::relay::io::blueprint::load_mesh(input.inputFile, blueprint_mesh);
+  }
+  else
+  {
+    conduit::relay::io::load(input.inputFile, "yaml", blueprint_mesh);
+  }
 
   // Construct the Gregory mesh
   const axom::quest::GregoryMesh gregory_mesh(blueprint_mesh);
