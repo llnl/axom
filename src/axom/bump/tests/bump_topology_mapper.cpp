@@ -263,8 +263,8 @@ struct test_TopologyMapper_SingleZone
     utils::copy<ExecSpace>(n_dev, n_mesh);
 
     auto srcCoordset = views::make_explicit_coordset<float, 3>::view(n_dev["coordsets/coords"]);
-    auto srcTopo =
-      views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(n_dev["topologies/topo"]);
+    auto srcTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+      n_dev["topologies/topo"]);
     auto srcMatset = views::make_unibuffer_matset<int, float, 3>::view(n_dev["matsets/mat"]);
 
     auto targetCoordset =
@@ -286,16 +286,19 @@ struct test_TopologyMapper_SingleZone
     n_opts["target/matsetName"] = "target_matset";
     mapper.execute(n_dev, n_opts, n_dev);
 
-    auto targetMatset = views::make_unibuffer_matset<int, float, 4>::view(n_dev["matsets/target_matset"]);
+    auto targetMatset =
+      views::make_unibuffer_matset<int, float, 4>::view(n_dev["matsets/target_matset"]);
     axom::ReduceSum<ExecSpace, float> vfSum(0.f);
     axom::ReduceSum<ExecSpace, int> materialCount(0);
-    axom::for_all<ExecSpace>(targetMatset.numberOfZones(), [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      for(auto it = targetMatset.beginZone(zoneIndex); it != targetMatset.endZone(zoneIndex); it++)
-      {
-        vfSum += it.volume_fraction();
-        materialCount += 1;
-      }
-    });
+    axom::for_all<ExecSpace>(
+      targetMatset.numberOfZones(),
+      [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        for(auto it = targetMatset.beginZone(zoneIndex); it != targetMatset.endZone(zoneIndex); it++)
+        {
+          vfSum += it.volume_fraction();
+          materialCount += 1;
+        }
+      });
 
     EXPECT_EQ(targetMatset.numberOfZones(), 1);
     EXPECT_EQ(materialCount.get(), 1);
@@ -312,13 +315,14 @@ void test_TopologyMapper_rejects_host_memory()
   hostResult.set(n_mesh);
 
   auto srcCoordset = views::make_explicit_coordset<float, 3>::view(n_mesh["coordsets/coords"]);
-  auto srcTopo =
-    views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(n_mesh["topologies/topo"]);
+  auto srcTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+    n_mesh["topologies/topo"]);
   auto srcMatset = views::make_unibuffer_matset<int, float, 3>::view(n_mesh["matsets/mat"]);
 
-  auto targetCoordset = views::make_explicit_coordset<float, 3>::view(n_mesh["coordsets/target_coords"]);
-  auto targetTopo =
-    views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(n_mesh["topologies/target"]);
+  auto targetCoordset =
+    views::make_explicit_coordset<float, 3>::view(n_mesh["coordsets/target_coords"]);
+  auto targetTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+    n_mesh["topologies/target"]);
 
   EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(srcCoordset));
   EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(srcTopo));

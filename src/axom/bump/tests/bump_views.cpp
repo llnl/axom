@@ -415,12 +415,7 @@ struct test_single_zone_device_views
     axom::blueprint::testing::data::make_one_hex(hostMesh);
 
     const axom::StackArray<axom::IndexType, 3> zoneDims {1, 1, 1};
-    axom::blueprint::testing::data::make_matset("unibuffer",
-                                                "topo",
-                                                zoneDims,
-                                                false,
-                                                false,
-                                                hostMesh);
+    axom::blueprint::testing::data::make_matset("unibuffer", "topo", zoneDims, false, false, hostMesh);
 
     hostMesh["fields/zone_value/topology"] = "topo";
     hostMesh["fields/zone_value/association"] = "element";
@@ -433,18 +428,18 @@ struct test_single_zone_device_views
     initialize(hostMesh);
     utils::copy<ExecSpace>(deviceMesh, hostMesh);
 
-    auto coordsetView = views::make_explicit_coordset<float, 3>::view(deviceMesh["coordsets/coords"]);
-    auto topoView =
-      views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(deviceMesh["topologies/topo"]);
+    auto coordsetView =
+      views::make_explicit_coordset<float, 3>::view(deviceMesh["coordsets/coords"]);
+    auto topoView = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+      deviceMesh["topologies/topo"]);
     auto matsetView = views::make_unibuffer_matset<int, float, 3>::view(deviceMesh["matsets/mat"]);
     auto fieldView = utils::make_array_view<float>(deviceMesh["fields/zone_value/values"]);
 
     axom::ReduceSum<ExecSpace, float> coordSum(0.f);
-    axom::for_all<ExecSpace>(coordsetView.size(),
-                             [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-                               const auto pt = coordsetView[index];
-                               coordSum += pt[0] + pt[1] + pt[2];
-                             });
+    axom::for_all<ExecSpace>(coordsetView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+      const auto pt = coordsetView[index];
+      coordSum += pt[0] + pt[1] + pt[2];
+    });
 
     axom::ReduceSum<ExecSpace, int> topologySum(0);
     axom::for_all<ExecSpace>(topoView.numberOfZones(),
@@ -458,18 +453,20 @@ struct test_single_zone_device_views
 
     axom::ReduceSum<ExecSpace, float> matsetVFSum(0.f);
     axom::ReduceSum<ExecSpace, int> matsetMaterialCount(0);
-    axom::for_all<ExecSpace>(matsetView.numberOfZones(),
-                             [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-                               for(auto it = matsetView.beginZone(zoneIndex); it != matsetView.endZone(zoneIndex); it++)
-                               {
-                                 matsetVFSum += it.volume_fraction();
-                                 matsetMaterialCount += 1;
-                               }
-                             });
+    axom::for_all<ExecSpace>(
+      matsetView.numberOfZones(),
+      [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        for(auto it = matsetView.beginZone(zoneIndex); it != matsetView.endZone(zoneIndex); it++)
+        {
+          matsetVFSum += it.volume_fraction();
+          matsetMaterialCount += 1;
+        }
+      });
 
     axom::ReduceSum<ExecSpace, float> fieldSum(0.f);
-    axom::for_all<ExecSpace>(fieldView.size(),
-                             [=] AXOM_HOST_DEVICE(axom::IndexType index) { fieldSum += fieldView[index]; });
+    axom::for_all<ExecSpace>(fieldView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+      fieldSum += fieldView[index];
+    });
 
     EXPECT_FLOAT_EQ(coordSum.get(), 12.f);
     EXPECT_EQ(topologySum.get(), 28);
@@ -484,7 +481,10 @@ TEST(bump_views, single_zone_device_views_seq) { test_single_zone_device_views<s
 TEST(bump_views, single_zone_device_views_omp) { test_single_zone_device_views<omp_exec>::test(); }
 #endif
 #if defined(AXOM_USE_CUDA)
-TEST(bump_views, single_zone_device_views_cuda) { test_single_zone_device_views<cuda_exec>::test(); }
+TEST(bump_views, single_zone_device_views_cuda)
+{
+  test_single_zone_device_views<cuda_exec>::test();
+}
 #endif
 #if defined(AXOM_USE_HIP)
 TEST(bump_views, single_zone_device_views_hip) { test_single_zone_device_views<hip_exec>::test(); }
