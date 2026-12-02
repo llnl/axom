@@ -42,6 +42,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Spin: Adds policy-specific `BVH::BuildParameters` to the BVH constructor and `initialize()`.
   The linear BVH's `ordering` option selects `SpaceFillingCurve::Morton`
   or `SpaceFillingCurve::Hilbert` in 2D and 3D; Morton remains the default.
+- Spin: Adds a host-only `LinearBVHTraverser::traverse_leaves()` for actions that receive the original primitive ID directly.
+- Quest: Adds support for replicating object ranks across empty processors to spread out communication.
+  This is controlled via a `DistributedClosestPoint::setMaxReplicationFactor()` method.
 - Quest: `MarchingCubes` now has an optional Bump backend. Select it by calling
   `setUseBumpBackend(true)` before `setMesh()`. It supports `uniform`, `rectilinear`,
   and single-shape `unstructured` topologies with quads in 2D or hexes in 3D.
@@ -63,6 +66,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   components. For example, `values/2` now reads the second entry of `values = {5.0, 6.0}`.
 - Bump: Supports Blueprint `offsets` and `strides` on structured and strided-structured topologies and fields,
   including layouts that specify only one of those keys.
+- Spin: Replaces `LinearBVHTraverser::reduce_tree()` with `reduce_leaves()` and passes the original primitive ID to its leaf action.
 
 ### Fixed
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
@@ -75,6 +79,14 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   after the `Inlet` and `LuaReader` are destroyed.
 - Inlet: Redeclaring a nested function through a parent `Container`, e.g. `addFunction("group/f", ...)`
   after `group.addFunction("f", ...)`, returns the existing function instead of reporting a SLIC error.
+- Slic: Adds the `AXOM_ENABLE_SLIC_DEBUG_MACROS` CMake setting with `DEFAULT`,
+  `ON`, and `OFF` values to control the `SLIC_ASSERT`, `SLIC_CHECK`, and
+  `SLIC_DEBUG` macro families independently of `AXOM_DEBUG`. Downstream CMake
+  projects can override the setting exported by Axom. With `DEFAULT`, the
+  macros are enabled when `AXOM_DEBUG` is defined and compiled to no-ops
+  otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
+  provides the effective `0` or `1` state for source-code guards; it must not be
+  defined directly.
 - Bump: Structured-topology dispatch now detects strided-structured topologies.
   It previously looked for `offsets` and `strides` at the topology root,
   but Blueprint stores them under `elements/dims`.
@@ -170,6 +182,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Status-returning reader/writer operations in `C2CReader`, `MFEMReader`, `ProEReader`,
   `STEPReader`, `STLReader`, `STLWriter`, and their parallel variants are now marked `[[nodiscard]]`.
   Callers that previously ignored returned status values must check them to avoid compiler diagnostics.
+- No longer exporting CMake targets of external projects (mfem, scr, c2c, hdf5, lua, opencascade)
 
 ### Fixed
 - MIR/Bump: `MergeCoordsetPoints` now only emits its node-merge `SLIC_INFO` when MIR `verbose` is enabled on the Conduit options passed through ELVIRA.

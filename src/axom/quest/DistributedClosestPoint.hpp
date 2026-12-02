@@ -111,6 +111,32 @@ public:
    */
   void setDynamicDistanceFiltering(bool on);
 
+  /**
+   * \brief Limits the number of extra ranks holding each object rank's points.
+   *
+   * \param [in] count Maximum number of replicas per object-owning rank,
+   * excluding the original. Use 0 for no extra copies. Negative values
+   * remove the limit. The default is -1 (unlimited). Only empty ranks
+   * receive replicas.
+   *
+   * Set the same value on all ranks before calling generateBVHTree().
+   */
+  void setMaxReplicationFactor(int count);
+
+  /**
+   * \brief Enables or disables sorting of query points, before being passed into
+   *  the local BVH query.
+   *
+   *  By default, we only pre-sort query points for GPU-based execution policies, while
+   *  CPU-based execution policies skip this step.
+   *  This method allows for overriding that behavior, such as enabling sorting
+   *  on the CPU or disabling it on the GPU.
+   *
+   *  This method should be called after setRuntimePolicy(), which overwrites any prior
+   *  value set for this parameter.
+   */
+  void setSortQueryPoints(bool on);
+
   /*!
     @brief Set what fields to output.
 
@@ -207,6 +233,8 @@ private:
   bool m_isVerbose {false};
   double m_sqDistanceThreshold;
   bool m_dynamicDistanceFiltering {true};
+  int m_maxReplicationFactor {-1};
+  bool m_sortQueryPoints {false};
 
   bool m_outputRank = true;
   bool m_outputIndex = true;
