@@ -9,9 +9,9 @@
  *
  * @brief Tests the Bump backend of quest::MarchingCubes.
  *
- * The tests cover structured meshes and single-shape unstructured hex meshes
- * in each enabled execution space. They check analytic residuals, parent-cell IDs,
- * crossing cells, and edge incidence in the welded output.
+ * Tests cover structured and single-shape unstructured quad and hex meshes
+ * under each enabled runtime policy. They check field residuals, parent cell ids,
+ * crossing cells and welded edge incidence.
  */
 
 #include "axom/config.hpp"
@@ -22,17 +22,14 @@
 #ifndef AXOM_USE_BUMP
   #error "quest_marching_cubes_bump.cpp requires bump"
 #endif
-#ifndef AXOM_USE_SIDRE
-  #error "quest_marching_cubes_bump.cpp requires sidre"
-#endif
 
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/primal.hpp"
-#include "axom/sidre.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/mint/mesh/UnstructuredMesh.hpp"
 #include "axom/quest/MarchingCubes.hpp"
+#include "axom/quest/detail/MarchingCubesBumpAdaptor.hpp"
 #include "axom/quest/util/mesh_helpers.hpp"
 
 #include "conduit_blueprint.hpp"
@@ -56,7 +53,7 @@ namespace mctest = axom::quest::testing::marching_cubes;
 
 using mctest::copyBlueprintToHost;
 using mctest::copyBlueprintToPolicy;
-using mctest::enabledPolicies;
+using mctest::forEachEnabledPolicy;
 using mctest::GyroidField;
 using mctest::hostAllocatorID;
 using mctest::PlanarField;
@@ -66,16 +63,6 @@ using mctest::SinusoidalWarp;
 
 using RuntimePolicy = axom::runtime_policy::Policy;
 
-template <typename Func>
-void forEachEnabledPolicy(Func&& func)
-{
-  for(const auto policy : enabledPolicies())
-  {
-    SCOPED_TRACE(policyName(policy));
-    func(policy);
-  }
-}
-
 //---------------------------------------------------------------------------
 // Edge-manifold checks
 //---------------------------------------------------------------------------
@@ -84,9 +71,7 @@ void forEachEnabledPolicy(Func&& func)
 struct EdgeManifoldResult
 {
   int maxMultiplicity = 0;
-  axom::IndexType edgesUsed3PlusTimes = 0;
   axom::IndexType boundaryEdges = 0;  // used exactly once
-  axom::IndexType interiorEdges = 0;  // used exactly twice
 };
 
 /// Count edge incidence directly from a welded Blueprint contour.
@@ -128,14 +113,6 @@ EdgeManifoldResult checkBlueprintEdgeManifold3D(const conduit::Node& contourDom)
     if(kv.second == 1)
     {
       res.boundaryEdges++;
-    }
-    else if(kv.second == 2)
-    {
-      res.interiorEdges++;
-    }
-    else if(kv.second >= 3)
-    {
-      res.edgesUsed3PlusTimes++;
     }
   }
   return res;
@@ -388,7 +365,7 @@ void runAndVerify(conduit::Node& mesh,
 
   const int allocatorID = axom::policyToDefaultAllocatorID(policy);
   quest::MarchingCubes mc(policy, allocatorID, quest::MarchingCubesDataParallelism::byPolicy);
-  mc.setUseBumpBackend(true);
+  mc.setBackend(quest::MarchingCubesBackend::bump);
 
   conduit::Node execMesh;
   copyBlueprintToPolicy(execMesh, mesh, policy, allocatorID);
@@ -404,7 +381,7 @@ void runAndVerify(conduit::Node& mesh,
   mc.populateContourMeshBlueprint(contourBpExec);
   conduit::Node contourBp;
   copyBlueprintToHost(contourBp, contourBpExec);
-  // Check the welded Blueprint output and the fixed-stride compatibility arrays.
+  // Check welded Blueprint output and fixed-stride arrays.
   ASSERT_TRUE(conduit::blueprint::mesh::is_multi_domain(contourBp));
   ASSERT_EQ(conduit::blueprint::mesh::number_of_domains(contourBp), 1);
   const conduit::Node& contourDom = contourBp.child(0);
@@ -454,8 +431,6 @@ void runAndVerify(conduit::Node& mesh,
   const axom::IndexType nFacets = mc.getContourCellCount();
 
   ASSERT_GT(nFacets, 0) << "Expected a non-empty contour.";
-  EXPECT_LE(mc.getContourNodeCount(), nFacets * DIM)
-    << "Bump output did not reuse contour vertices.";
   for(axom::IndexType fIdx = 0; fIdx < nFacets; ++fIdx)
   {
     for(int c = 0; c < DIM; ++c)
@@ -483,10 +458,11 @@ void runAndVerify(conduit::Node& mesh,
   if(DIM == 3)
   {
     const auto em = checkBlueprintEdgeManifold3D(contourDom);
-    EXPECT_EQ(em.edgesUsed3PlusTimes, 0) << "A contour edge is shared by at least three facets.";
     EXPECT_LE(em.maxMultiplicity, 2) << "Contour edge multiplicity exceeds two.";
     if(expect_closed_interior)
     {
+      EXPECT_LT(mc.getContourNodeCount(), nFacets * DIM)
+        << "Closed contour did not reuse vertices.";
       EXPECT_EQ(em.boundaryEdges, 0) << "Closed contour has boundary edges.";
     }
   }
@@ -519,9 +495,7 @@ void test_structured_round(RuntimePolicy policy)
   conduit::Node mesh;
   RoundField f {{0.5, 0.5, 0.5}, 0.25};  // sphere fully inside [0,1]^3
   mctest::buildStructured<3>(mesh, 16, f, "fcn");
-  // The sphere is inside the domain, so the contour is closed.
-  // The contour is exact for the linearly interpolated nodal field, so the
-  // analytic signed-distance residual is O(h^2), not roundoff.
+  // The contour is closed. Linear interpolation gives an O(h^2) signed-distance residual.
   runAndVerify<3>(mesh, f, 0.0, policy, "fcn", /*expect_closed_interior=*/true, 5.0e-3);
 }
 
@@ -532,9 +506,7 @@ void test_structured_planar_mask(RuntimePolicy policy)
   PlanarField f {{0.5, 0.5, 0.30}, {0.0, 0.0, 1.0}};  // horizontal plane z=0.30
   mctest::buildStructured<3>(mesh, n, f, "fcn");
 
-  // Select only the lower k-slab. Since z=0.30 lies in that selected half,
-  // the contour should be non-empty, and runAndVerify checks every reported
-  // parent cell has the selected mask value.
+  // The plane crosses the selected lower k-slab. Check that every parent cell matches the mask.
   mctest::addCellField<3>(mesh, [=](int, int, int k) { return k < n / 2 ? 7 : 3; }, "mask");
   runAndVerify<3>(mesh,
                   f,
@@ -599,7 +571,7 @@ void test_strided_planar_mask_with_field_layout(RuntimePolicy policy)
   axom::quest::MarchingCubes mc(policy,
                                 allocatorID,
                                 axom::quest::MarchingCubesDataParallelism::byPolicy);
-  mc.setUseBumpBackend(true);
+  mc.setBackend(axom::quest::MarchingCubesBackend::bump);
 
   conduit::Node execMesh;
   copyBlueprintToPolicy(execMesh, mesh, policy, allocatorID);
@@ -610,7 +582,7 @@ void test_strided_planar_mask_with_field_layout(RuntimePolicy policy)
 
   const axom::Array<axom::IndexType> parentsHost(mc.getContourFacetParents(), hostAllocatorID());
   const auto parents = parentsHost.view();
-  // Each selected cell produces two contour facets. Every facet must retain a parent in the mask.
+  // Each selected cell produces two facets. Check their parent cells against the mask.
   EXPECT_EQ(parents.size(), axom::IndexType(n) * n);
   for(const auto parent : parents)
   {
@@ -619,24 +591,14 @@ void test_strided_planar_mask_with_field_layout(RuntimePolicy policy)
   }
 }
 
-// The conversion helper operates on a Sidre group.
 void test_unstructured_hex_round(RuntimePolicy policy)
 {
-  axom::sidre::DataStore ds;
-  axom::sidre::Group* meshGrp = ds.getRoot()->createGroup("mesh");
-
-  conduit::Node structured;
-  RoundField f {{0.5, 0.5, 0.5}, 0.25};
-  mctest::buildStructured<3>(structured, 16, f, "fcn");
-  meshGrp->importConduitTree(structured);
-
-  // Keep the mesh in host memory for the analytic checks in runAndVerify().
-  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured_3d(meshGrp,
-                                                                              "mesh",
-                                                                              RuntimePolicy::seq);
-
   conduit::Node unstructured;
-  meshGrp->createNativeLayout(unstructured);
+  RoundField f {{0.5, 0.5, 0.5}, 0.25};
+  mctest::buildStructured<3>(unstructured, 16, f, "fcn");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(unstructured,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
 
   ASSERT_EQ(unstructured["topologies/mesh/type"].as_string(), std::string("unstructured"));
   runAndVerify<3>(unstructured,
@@ -648,23 +610,39 @@ void test_unstructured_hex_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
+void test_unstructured_quad_round(RuntimePolicy policy)
+{
+  conduit::Node unstructured;
+  RoundField f {{0.5, 0.5, 0.0}, 0.25};  // circle fully inside [0,1]^2
+  mctest::buildStructured<2>(unstructured, 16, f, "fcn");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(unstructured,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+
+  ASSERT_EQ(unstructured["topologies/mesh/type"].as_string(), std::string("unstructured"));
+  ASSERT_EQ(unstructured["topologies/mesh/elements/shape"].as_string(), std::string("quad"));
+  conduit::Node info;
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(unstructured, info)) << info.to_yaml();
+
+  // The 2D check ignores expect_closed_interior.
+  runAndVerify<2>(unstructured,
+                  f,
+                  0.0,
+                  policy,
+                  "fcn",
+                  /*expect_closed_interior=*/true,
+                  5.0e-3);
+}
+
 // Exercise physical-edge interpolation on a curvilinear hex mesh.
 void test_unstructured_hex_round_warped(RuntimePolicy policy)
 {
-  axom::sidre::DataStore ds;
-  axom::sidre::Group* meshGrp = ds.getRoot()->createGroup("mesh");
-
-  conduit::Node structured;
-  RoundField f {{0.5, 0.5, 0.5}, 0.22};  // stays inside the warped mesh
-  mctest::buildStructured<3>(structured, 16, f, "fcn", SinusoidalWarp {0.015});
-  meshGrp->importConduitTree(structured);
-
-  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured_3d(meshGrp,
-                                                                              "mesh",
-                                                                              RuntimePolicy::seq);
-
   conduit::Node unstructured;
-  meshGrp->createNativeLayout(unstructured);
+  RoundField f {{0.5, 0.5, 0.5}, 0.22};  // stays inside the warped mesh
+  mctest::buildStructured<3>(unstructured, 16, f, "fcn", SinusoidalWarp {0.015});
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(unstructured,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
 
   ASSERT_EQ(unstructured["topologies/mesh/type"].as_string(), std::string("unstructured"));
   // Cell distortion increases the piecewise-linear contour's residual.
@@ -704,7 +682,7 @@ void test_accumulated_analytic_fields(RuntimePolicy policy)
   copyBlueprintToPolicy(exec_mesh, mesh, policy, allocator_id);
 
   quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
-  mc.setUseBumpBackend(true);
+  mc.setBackend(quest::MarchingCubesBackend::bump);
   mc.setMesh(exec_mesh, "mesh");
 
   mc.setFunctionField("plane");
@@ -765,10 +743,103 @@ void test_accumulated_analytic_fields(RuntimePolicy policy)
                             gyroid_end);
 }
 
+// Check memory copies for a contour crossing one cell.
+template <int DIM>
+void test_single_crossing_cell(RuntimePolicy policy)
+{
+  namespace quest = axom::quest;
+
+  constexpr int n = 4;
+  conduit::Node mesh;
+  mctest::buildStructured<DIM>(mesh, n, [](double, double, double) { return 1.0; }, "fcn");
+  // Node 0 is a corner of the domain and belongs only to cell 0.
+  mesh["fields/fcn/values"].as_float64_ptr()[0] = -1.0;
+
+  const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+  conduit::Node exec_mesh;
+  copyBlueprintToPolicy(exec_mesh, mesh, policy, allocator_id);
+
+  quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+  mc.setBackend(quest::MarchingCubesBackend::bump);
+  mc.setMesh(exec_mesh, "mesh");
+  mc.setFunctionField("fcn");
+  mc.computeIsocontour(0.0);
+
+  // The contour is one segment in 2D and one triangle in 3D.
+  ASSERT_EQ(mc.getContourFacetCount(), 1);
+  const axom::Array<axom::IndexType> parents_host(mc.getContourFacetParents(), hostAllocatorID());
+  EXPECT_EQ(parents_host[0], 0);
+
+  conduit::Node bp_exec;
+  mc.populateContourMeshBlueprint(bp_exec);
+  conduit::Node bp;
+  copyBlueprintToHost(bp, bp_exec);
+  ASSERT_EQ(conduit::blueprint::mesh::number_of_domains(bp), 1);
+  const auto orig =
+    bp.child(0).fetch_existing("fields/originalElements/values").as_index_t_accessor();
+  ASSERT_EQ(orig.number_of_elements(), 1);
+  EXPECT_EQ(orig[0], 0);
+}
+
+// Put the empty domain first to check that omitting it preserves the remaining domain ids.
+template <int DIM>
+void test_multidomain_with_empty_domain(RuntimePolicy policy)
+{
+  namespace quest = axom::quest;
+
+  constexpr int n = 6;
+  PlanarField plane {{0.5, 0.5, DIM == 3 ? 0.5 : 0.0}, {1.0, 0.0, 0.0}};  // x = 0.5
+
+  conduit::Node emptyDom, crossingDom;
+  mctest::buildStructured<DIM>(emptyDom, n, plane, "fcn");
+  // Shift the coordinates to x in [1,2] and resample, so the plane misses this domain.
+  mctest::translateExplicitCoordsX(emptyDom, 1.0);
+  mctest::addVertexField<DIM>(emptyDom, plane, "fcn");
+  emptyDom["state/domain_id"] = 5;
+  mctest::buildStructured<DIM>(crossingDom, n, plane, "fcn");
+  crossingDom["state/domain_id"] = 3;
+
+  conduit::Node mdMesh;
+  mdMesh.append().set_external(emptyDom);
+  mdMesh.append().set_external(crossingDom);
+  conduit::Node info;
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(mdMesh, info)) << info.to_yaml();
+
+  const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+  conduit::Node exec_mesh;
+  copyBlueprintToPolicy(exec_mesh, mdMesh, policy, allocator_id);
+  quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+  mc.setBackend(quest::MarchingCubesBackend::bump);
+  mc.setMesh(exec_mesh, "mesh");
+  mc.setFunctionField("fcn");
+  mc.computeIsocontour(0.0);
+  ASSERT_GT(mc.getContourFacetCount(), 0);
+
+  const auto expectOnlyCrossingDomain = [&](const conduit::Node& bp_exec, const char* label) {
+    SCOPED_TRACE(label);
+    conduit::Node bp;
+    copyBlueprintToHost(bp, bp_exec);
+    conduit::Node bp_info;
+    EXPECT_TRUE(conduit::blueprint::mesh::verify(bp, bp_info)) << bp_info.to_yaml();
+    ASSERT_EQ(conduit::blueprint::mesh::number_of_domains(bp), 1);
+    EXPECT_EQ(bp.child(0).fetch_existing("state/domain_id").to_int64(), 3);
+  };
+
+  conduit::Node polygons;
+  mc.populateContourMeshBlueprint(polygons);
+  expectOnlyCrossingDomain(polygons, "populate");
+
+  conduit::Node triangles;
+  mc.populateContourMeshBlueprint(triangles, /*triangulate=*/true);
+  expectOnlyCrossingDomain(triangles, "populate, triangulated");
+
+  conduit::Node relinquished;
+  mc.relinquishContourDataBlueprint(relinquished);
+  expectOnlyCrossingDomain(relinquished, "relinquish");
+}
+
 //---------------------------------------------------------------------------
-// Multi-domain accumulation.
-// Separate runs provide counts without output offsets.
-// A combined run exercises offsets in the shared output arrays.
+// Multi-domain output offsets.
 //---------------------------------------------------------------------------
 
 template <int DIM>
@@ -802,7 +873,7 @@ void test_multidomain_planar(RuntimePolicy policy)
     conduit::Node exec_domain;
     copyBlueprintToPolicy(exec_domain, *domain, policy, allocator_id);
     quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
-    mc.setUseBumpBackend(true);
+    mc.setBackend(quest::MarchingCubesBackend::bump);
     mc.setMesh(exec_domain, "mesh");
     mc.setFunctionField("fcn");
     mc.computeIsocontour(0.0);
@@ -820,7 +891,7 @@ void test_multidomain_planar(RuntimePolicy policy)
   conduit::Node exec_mesh;
   copyBlueprintToPolicy(exec_mesh, mdMesh, policy, allocator_id);
   quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
-  mc.setUseBumpBackend(true);
+  mc.setBackend(quest::MarchingCubesBackend::bump);
   mc.setMesh(exec_mesh, "mesh");
   mc.setFunctionField("fcn");
   mc.computeIsocontour(0.0);
@@ -878,6 +949,73 @@ void test_multidomain_planar(RuntimePolicy policy)
 // gtest registration
 //---------------------------------------------------------------------------
 
+TEST(quest_marching_cubes_bump, triangulation_preserves_fields)
+{
+  const auto policy = RuntimePolicy::seq;
+  namespace bumpviews = axom::bump::views;
+  conduit::Node mesh;
+  mesh["coordsets/coords/type"] = "explicit";
+  mesh["coordsets/coords/values/x"].set(std::vector<double> {0., 1., 1., 0., -1.});
+  mesh["coordsets/coords/values/y"].set(std::vector<double> {0., 0., 1., 1., 0.});
+  mesh["coordsets/coords/values/z"].set(std::vector<double>(5, 0.));
+  mesh["topologies/surface/type"] = "unstructured";
+  mesh["topologies/surface/coordset"] = "coords";
+  auto& elements = mesh["topologies/surface/elements"];
+  elements["shape"] = "mixed";
+  elements["shape_map/tri"] = bumpviews::Tri_ShapeID;
+  elements["shape_map/quad"] = bumpviews::Quad_ShapeID;
+  elements["shapes"].set(
+    std::vector<axom::IndexType> {bumpviews::Tri_ShapeID, bumpviews::Quad_ShapeID});
+  elements["sizes"].set(std::vector<axom::IndexType> {3, 4});
+  elements["offsets"].set(std::vector<axom::IndexType> {0, 3});
+  elements["connectivity"].set(std::vector<axom::IndexType> {0, 1, 2, 0, 2, 3, 4});
+  auto& scalar = mesh["fields/scalar"];
+  scalar["association"] = "element";
+  scalar["topology"] = "surface";
+  scalar["units"] = "ids";
+  scalar["values"].set(std::vector<conduit::int32> {7, 11});
+  auto& vector = mesh["fields/vector"];
+  vector["association"] = "element";
+  vector["topology"] = "surface";
+  vector["values/x"].set(std::vector<float> {1.5f, 2.5f});
+  vector["values/y"].set(std::vector<float> {3.5f, 4.5f});
+  auto& vertex = mesh["fields/vertex"];
+  vertex["association"] = "vertex";
+  vertex["topology"] = "surface";
+  vertex["values"].set(std::vector<double> {0., 1., 2., 3., 4.});
+  conduit::Node info;
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(mesh, info)) << info.to_yaml();
+
+  const int allocatorID = axom::policyToDefaultAllocatorID(policy);
+  conduit::Node execMesh;
+  copyBlueprintToPolicy(execMesh, mesh, policy, allocatorID);
+  axom::quest::detail::marching_cubes::triangulateBlueprintMesh<3, axom::SEQ_EXEC>(execMesh,
+                                                                                   allocatorID);
+  conduit::Node triangles;
+  copyBlueprintToHost(triangles, execMesh);
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(triangles, info)) << info.to_yaml();
+  EXPECT_EQ(conduit::blueprint::mesh::topology::length(triangles["topologies/surface"]), 3);
+  EXPECT_FALSE(mesh["coordsets"].diff(triangles["coordsets"], info)) << info.to_yaml();
+  EXPECT_FALSE(vertex.diff(triangles["fields/vertex"], info)) << info.to_yaml();
+  EXPECT_EQ(triangles["fields/scalar/units"].as_string(), "ids");
+  EXPECT_TRUE(triangles["fields/scalar/values"].dtype().is_int32());
+  EXPECT_TRUE(triangles["fields/vector/values/x"].dtype().is_float32());
+  const auto parentValues = triangles["fields/scalar/values"].as_int32_accessor();
+  const auto xValues = triangles["fields/vector/values/x"].as_float_accessor();
+  const auto yValues = triangles["fields/vector/values/y"].as_float_accessor();
+  ASSERT_EQ(parentValues.number_of_elements(), 3);
+  ASSERT_EQ(xValues.number_of_elements(), 3);
+  ASSERT_EQ(yValues.number_of_elements(), 3);
+  std::multiset<conduit::int32> source_values;
+  for(conduit::index_t triangle = 0; triangle < 3; ++triangle)
+  {
+    source_values.insert(parentValues[triangle]);
+    EXPECT_EQ(xValues[triangle], parentValues[triangle] == 7 ? 1.5f : 2.5f);
+    EXPECT_EQ(yValues[triangle], parentValues[triangle] == 7 ? 3.5f : 4.5f);
+  }
+  EXPECT_EQ(source_values, (std::multiset<conduit::int32> {7, 11, 11}));
+}
+
 TEST(quest_marching_cubes_bump, structured_planar_seq)
 {
   test_structured_planar(RuntimePolicy::seq);
@@ -895,9 +1033,29 @@ TEST(quest_marching_cubes_bump, unstructured_hex_round)
 {
   forEachEnabledPolicy(test_unstructured_hex_round);
 }
+TEST(quest_marching_cubes_bump, unstructured_quad_round)
+{
+  forEachEnabledPolicy(test_unstructured_quad_round);
+}
 TEST(quest_marching_cubes_bump, unstructured_hex_round_warped)
 {
   forEachEnabledPolicy(test_unstructured_hex_round_warped);
+}
+TEST(quest_marching_cubes_bump, single_crossing_cell_2d)
+{
+  forEachEnabledPolicy([](RuntimePolicy policy) { test_single_crossing_cell<2>(policy); });
+}
+TEST(quest_marching_cubes_bump, single_crossing_cell_3d)
+{
+  forEachEnabledPolicy([](RuntimePolicy policy) { test_single_crossing_cell<3>(policy); });
+}
+TEST(quest_marching_cubes_bump, multidomain_with_empty_domain_2d)
+{
+  forEachEnabledPolicy([](RuntimePolicy policy) { test_multidomain_with_empty_domain<2>(policy); });
+}
+TEST(quest_marching_cubes_bump, multidomain_with_empty_domain_3d)
+{
+  forEachEnabledPolicy([](RuntimePolicy policy) { test_multidomain_with_empty_domain<3>(policy); });
 }
 TEST(quest_marching_cubes_bump, multidomain_planar_2d)
 {

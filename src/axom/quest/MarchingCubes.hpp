@@ -10,6 +10,8 @@
  * @file MarchingCubes.hpp
  *
  * @brief Extracts 2D and 3D isocontours from scalar fields on Blueprint meshes.
+ *
+ * @note The legacy backend is the default. See MarchingCubesBackend for supported topologies.
  */
 
 #include "axom/config.hpp"
@@ -41,14 +43,27 @@ class MarchingCubesSingleDomain;
  * \c fullParallel processes more data but has no serial loop.
  * \c byPolicy chooses between them based on the runtime policy.
  *
- * @note This setting controls only the legacy structured-mesh backend.
- *       Bump manages its own parallelism for the selected runtime policy.
+ * @note Bump ignores this setting and manages parallelism through the runtime policy.
  */
 enum class MarchingCubesDataParallelism
 {
   byPolicy = 0,
   hybridParallel = 1,
   fullParallel = 2
+};
+
+/*!
+ * @brief Selects the MarchingCubes implementation.
+ *
+ * \c legacy supports structured meshes, including strided layouts.
+ * \c bump uses Bump's CutField. It supports those structured layouts, uniform and
+ * rectilinear topologies, and single-shape unstructured quads in 2D or hexes in 3D.
+ * Only \c bump provides welded Blueprint contour output.
+ */
+enum class MarchingCubesBackend
+{
+  legacy = 0,
+  bump = 1
 };
 
 /*!
@@ -82,8 +97,6 @@ enum class MarchingCubesDataParallelism
  *   }
  * @endverbatim
  *
- * The input is the parent mesh, and the generated output is the contour mesh.
- *
  * Output is available as arrays or an \c axom::mint::UnstructuredMesh.
  * The arrays identify the parent cell and domain of each facet.
  * The Bump backend can also return its welded Blueprint mesh.
@@ -102,14 +115,10 @@ public:
   /*!
    * @brief Configure the execution policy, allocator, and legacy scan strategy.
    *
-   * @param [in] runtimePolicy A value from RuntimePolicy.
-   *             The simplest policy is RuntimePolicy::seq, which specifies
-   *             running sequentially on the CPU.
-   * @param [in] allocatorId Data allocator ID. Choose one compatible with \c runtimePolicy.
+   * @param [in] runtimePolicy Execution policy. RuntimePolicy::seq runs sequentially on the CPU.
+   * @param [in] allocatorId Allocator ID compatible with \a runtimePolicy.
    *             See \c execution_space.
-   * @param [in] dataParallelism Data-parallel implementation choice for the legacy backend.
-   *             The Bump backend accepts but ignores this setting because
-   *             Bump manages its own parallelism.
+   * @param [in] dataParallelism Legacy scan strategy. Bump ignores this setting.
    */
   MarchingCubes(RuntimePolicy runtimePolicy,
                 int allocatorId,
@@ -150,20 +159,16 @@ public:
   void setMaskValue(int maskVal) { m_maskVal = maskVal; }
 
   /*!
-   * @brief Enable or disable the \c bump::extraction::CutField backend.
-   * @param [in] useBump If true, use Bump. If false, use the legacy backend.
+   * @brief Select the backend implementation.
+   * @param [in] backend Backend to use. Defaults to MarchingCubesBackend::legacy.
    *
-   * The legacy backend accepts structured meshes. Bump also accepts uniform
-   * and rectilinear topologies and single-shape unstructured quad or hex meshes.
-   * Enabling Bump requires \c AXOM_USE_BUMP.
-   *
-   * Call this method before setMesh(), which constructs backend-specific
-   * workers for the input domains.
-   *
-   * @note The MarchingCubesDataParallelism constructor argument selects the
-   *       legacy backend's scan strategy. Bump ignores it.
+   * Call this before setMesh(). If the backend changes, call setMesh() again to
+   * rebuild the domain workers. Otherwise extraction and Blueprint output report an error.
    */
-  void setUseBumpBackend(bool useBump);
+  void setBackend(MarchingCubesBackend backend);
+
+  //! @brief Return the selected backend.
+  MarchingCubesBackend getBackend() const { return m_backend; }
 
   /*!
    * @brief Compute the isocontour.
@@ -171,7 +176,8 @@ public:
    *
    * Each call appends to the array output used by populateContourMesh().
    * Call clearOutput() first to replace prior results.
-   * Bump's Blueprint output contains only the most recent call for each domain.
+   * The Blueprint output methods hold one contour per domain,
+   * so they require exactly one call since the last clearOutput().
    */
   void computeIsocontour(double contourVal = 0.0);
 
@@ -187,21 +193,17 @@ public:
   //!@name Access to output contour mesh
   /*!
    * @brief Copy the generated contour into a mint::UnstructuredMesh.
-   * @param mesh Output contour mesh.
-   * @param cellIdField Name of field to store the flat parent cell ids.
-   *        If empty, the data is not provided.
-   * @param domainIdField Name of field to store the parent domain ids.
-   *        The type of this data is \c DomainIdType.
-   *        If omitted, the data is not provided.
+   * @param [in,out] mesh Mesh to receive the contour nodes, cells and requested fields.
+   * @param [in] cellIdField Field name for flat parent cell ids. Empty means no field.
+   * @param [in] domainIdField Field name for parent domain ids of type \c DomainIdType.
+   *        Empty means no field.
    *
-   *  The method creates the requested fields when they do not exist.
+   * This method creates missing fields.
    *
-   *  mint::UnstructuredMesh supports only host memory, so this method always
-   *  deep-copies data to the host. Use the array or Blueprint output methods
-   *  to avoid that copy.
+   * mint::UnstructuredMesh requires host memory, so this method copies data to the host.
+   * Use the array or Blueprint output methods to avoid that copy.
    *
-   *  Bump may produce polygonal faces in 3D. This method fan-triangulates
-   *  those faces and reuses Bump's welded vertices.
+   * In 3D, this method fan-triangulates Bump's polygons and reuses its welded vertices.
    */
   void populateContourMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& mesh,
                            const std::string& cellIdField = {},
@@ -210,16 +212,17 @@ public:
   /*!
    * @brief Copy Bump's welded contour into a Blueprint multi-domain mesh.
    * @param [out] bpMesh Output Blueprint multi-domain mesh.
-   * @param [in] triangulate If true, convert 3D polygonal surface elements
-   *        into triangles while preserving Bump's welded coordset.
+   * @param [in] triangulate If true, fan-triangulate 3D polygons. Coordinates remain welded.
    *
-   * This method requires the Bump backend. Without triangulation, it preserves
-   * Bump's welded segments in 2D and polygonal faces in 3D. The topology stores
-   * Blueprint connectivity, sizes, and offsets.
+   * Requires the Bump backend. Output contains welded segments in 2D and polygons
+   * in 3D unless \a triangulate is true. The topology includes connectivity, sizes and offsets.
    *
-   * Arrays in \a bpMesh use the allocator supplied to the constructor.
-   * Callers must copy device data to host before reading it on the host.
-   * The mesh contains only the most recent computeIsocontour() result for each input domain.
+   * Arrays use the constructor's allocator. Copy device data to host before reading it there.
+   *
+   * @pre computeIsocontour() was called exactly once since the last clearOutput().
+   *
+   * Empty contours produce no output domain. Each output domain has \c state/domain_id.
+   * If all contours are empty, \a bpMesh is empty.
    */
   void populateContourMeshBlueprint(conduit::Node& bpMesh, bool triangulate = false) const;
 
@@ -276,9 +279,8 @@ public:
    *  @see getContourFacetDomainIds().
    *
    *  @pre computeIsocontour() must have been called.
-   *  @post The array accessors return empty views. Cached Bump Blueprint output
-   *        remains available until clearOutput() or
-   *        relinquishContourDataBlueprint() is called.
+   *  @post The array accessors return empty views. Cached Bump Blueprint output remains
+   *        available until clearOutput() or relinquishContourDataBlueprint() is called.
    */
   void relinquishContourData(axom::Array<axom::IndexType, 2>& facetNodeIds,
                              axom::Array<double, 2>& facetNodeCoords,
@@ -311,11 +313,9 @@ public:
    * @brief Transfer ownership of Bump's welded Blueprint contour to the caller.
    * @param [out] bpMesh Output Blueprint multi-domain mesh.
    *
-   * This moves the cached Bump output nodes without deep-copying them.
-   * It is available only for contours computed with the Bump backend
-   * and leaves this MarchingCubes object with no accessible contour output,
-   * as though clearOutput() had been called.
-   * Only the most recent computeIsocontour() call for each domain is moved.
+   * Requires the Bump backend. Moves cached output without copying its arrays,
+   * then clears this object's contour output as clearOutput() would.
+   * The precondition and empty-domain rules match populateContourMeshBlueprint().
    */
   void relinquishContourDataBlueprint(conduit::Node& bpMesh);
   ///@}
@@ -338,6 +338,9 @@ public:
 private:
   //! @brief Allocate output buffers corresponding to runtime policy.
   void allocateOutputBuffers();
+
+  //! @brief Report an error if the domain workers do not use the selected backend.
+  void checkBackendMatchesMesh() const;
 
 private:
   RuntimePolicy m_runtimePolicy;
@@ -372,8 +375,11 @@ private:
 
   int m_maskVal {1};
 
-  //! @brief Whether to use the Bump CutField backend.
-  bool m_useBumpBackend {false};
+  //! @brief Number of computeIsocontour() calls since the last clearOutput().
+  axom::IndexType m_contourCount {0};
+
+  //! @brief Selected backend implementation.
+  MarchingCubesBackend m_backend {MarchingCubesBackend::legacy};
 
   //! @brief First facet index from each parent domain.
   axom::Array<axom::IndexType> m_facetIndexOffsets;

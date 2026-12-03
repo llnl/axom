@@ -33,7 +33,7 @@ namespace detail
 namespace marching_cubes
 {
 /*!
- * @brief Implements the legacy backend for one dimension and execution space.
+ * @brief Implements Marching Cubes for one dimension and execution space.
  *
  * @tparam DIM Spatial dimension.
  * @tparam ExecSpace Execution space for parallel work.
@@ -101,6 +101,8 @@ public:
       m_maskView = m_mvu.template getConstFieldView<int>(maskFieldName, false);
     }
   }
+
+  MarchingCubesBackend getBackend() const override { return MarchingCubesBackend::legacy; }
 
   AXOM_HOST void setDataParallelism(MarchingCubesDataParallelism dataPar) override
   {

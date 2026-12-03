@@ -93,8 +93,9 @@ Legacy backend
   ``explicit`` coordset, including ghost-padded structured input.
 
 Bump backend
-  In a build configured with Bump, call ``setUseBumpBackend(true)`` before
-  ``setMesh``. This backend accepts the legacy formats, ``uniform`` and
+  In a build configured with Bump, call
+  ``setBackend(axom::quest::MarchingCubesBackend::bump)`` before ``setMesh``.
+  If you change the backend later, call ``setMesh`` again. This backend accepts the legacy formats, ``uniform`` and
   ``rectilinear`` topologies, and single-shape unstructured meshes made of
   quadrilaterals in 2D or hexahedra in 3D.
 
@@ -136,7 +137,7 @@ Bump the next lower ``float`` value. A direct
      axom::runtime_policy::Policy::seq,
      axom::getDefaultAllocatorID(),
      axom::quest::MarchingCubesDataParallelism::byPolicy);
-   mc.setUseBumpBackend(true);
+   mc.setBackend(axom::quest::MarchingCubesBackend::bump);
    mc.setMesh(blueprintMesh, "mesh");
    mc.setFunctionField("scalarFieldName");
 
@@ -157,8 +158,9 @@ When the Bump backend is enabled,
 provide the welded Blueprint output directly.
 
 Repeated calls to ``computeIsocontour`` append to the array and Mint outputs.
-The Blueprint methods return only the most recent extraction for each input
-domain. Call ``clearOutput`` before computing a replacement contour.
+The Blueprint methods hold one contour per input domain, so they require exactly
+one ``computeIsocontour`` call since the last ``clearOutput``.
+They omit domains whose contour is empty.
 
 When requested, ``populateContourMesh`` adds two scalar fields to the generated mesh:
 

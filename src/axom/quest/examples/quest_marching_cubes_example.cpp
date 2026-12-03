@@ -1081,7 +1081,8 @@ struct ContourTestBase
         mcPtr = std::make_unique<quest::MarchingCubes>(m_params.policy,
                                                        marchingCubesAllocatorId,
                                                        m_params.dataParallelism);
-        mcPtr->setUseBumpBackend(m_params.useBumpBackend);
+        mcPtr->setBackend(m_params.useBumpBackend ? quest::MarchingCubesBackend::bump
+                                                  : quest::MarchingCubesBackend::legacy);
         mcPtr->setMesh(computationalMesh.asConduitNode(), m_params.topologyName, s_maskFieldName);
         initializationTimer.stop();
       }
@@ -1163,6 +1164,13 @@ struct ContourTestBase
         SLIC_WARNING(
           "--blueprint-contour-file requires --useBumpBackend; the legacy kernel has no "
           "Blueprint contour output. Skipping.");
+      }
+      else if(m_params.maskCount > 1)
+      {
+        // Blueprint output holds one contour per domain, but each mask value adds a contour.
+        SLIC_WARNING(
+          "--blueprint-contour-file requires --maskCount 1; Blueprint output holds one "
+          "contour per domain. Skipping.");
       }
       else
       {

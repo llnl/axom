@@ -11,6 +11,7 @@
  *
  * CutField produces a welded, mixed-shape Blueprint mesh with this structure:
  *
+ * @verbatim
  *   <bp_root>
  *    ├── topologies
  *    │   └── <t>
@@ -29,6 +30,7 @@
  *    └── fields
  *        └──  originalElements
  *             └─• values              (element-associated, input zone per fragment)
+ * @endverbatim
  *
  * In 2D, each segment becomes one facet.
  * In 3D, a polygon with \c p corners becomes \c p-2 triangles.
@@ -56,6 +58,7 @@
 #include "axom/core/numerics/floating_point_limits.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 
+#include "axom/bump/FieldSlicer.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/views/NodeArrayView.hpp"
@@ -72,24 +75,25 @@ namespace axom::quest::detail::marching_cubes
 /*!
  * @brief Private name used to request parent-zone ids from Bump.
  *
- * CutField forwards an existing input field when its name matches the
- * requested output field. A private name prevents an input
- * \c originalElements field from replacing the zone indices.
+ * A private name prevents CutField from forwarding an input \c originalElements
+ * field instead of generating parent cell ids.
  */
 constexpr const char* kOriginalElementsField = "__axom_mc_originalElements";
 
 /*!
  * @brief Public name for the parent-zone field.
  *
- * MarchingCubes renames Bump's private output field before exposing the mesh.
+ * MarchingCubes renames the private field before returning Blueprint output.
  */
 constexpr const char* kPublicOriginalElementsField = "originalElements";
 
 /*!
- * @brief Number of fixed-stride facets a Bump zone contributes.
+ * @brief Count the contour facets contributed by a Bump zone.
  *
- * A 2D segment contributes one facet. In 3D, a polygon with \a nCorners
- * contributes \c nCorners-2 triangles, or zero if it is degenerate.
+ * @tparam DIM Spatial dimension, 2 or 3.
+ * @param[in] nCorners Number of corners in the Bump zone.
+ * @return One facet per segment in 2D or \c nCorners-2 triangles in 3D.
+ *         Returns zero if the zone has too few corners to form a facet.
  */
 template <int DIM>
 AXOM_HOST_DEVICE inline axom::IndexType facetsPerZone(axom::IndexType nCorners)
@@ -100,59 +104,6 @@ AXOM_HOST_DEVICE inline axom::IndexType facetsPerZone(axom::IndexType nCorners)
   }
   // DIM == 2: a line segment.
   return nCorners >= 2 ? 1 : 0;
-}
-
-template <typename ExecSpace, typename InValuesView, typename OutValuesView, typename CountsView, typename OffsetsView>
-void duplicateElementValuesForTriangulationViews(InValuesView inValues,
-                                                 OutValuesView outValues,
-                                                 CountsView zoneFacetCounts,
-                                                 OffsetsView zoneFacetOffsets)
-{
-  const axom::IndexType inputZoneCount = static_cast<axom::IndexType>(inValues.size());
-  axom::for_all<ExecSpace>(inputZoneCount, [=] AXOM_HOST_DEVICE(axom::IndexType z) {
-    const axom::IndexType outBegin = zoneFacetOffsets[z];
-    const axom::IndexType nOut = zoneFacetCounts[z];
-    for(axom::IndexType f = 0; f < nOut; ++f)
-    {
-      outValues[outBegin + f] = inValues[z];
-    }
-  });
-}
-
-template <typename ExecSpace, typename CountsView, typename OffsetsView>
-void duplicateElementValuesForTriangulation(conduit::Node& n_values,
-                                            axom::IndexType outputZoneCount,
-                                            CountsView zoneFacetCounts,
-                                            OffsetsView zoneFacetOffsets,
-                                            int allocatorID)
-{
-  namespace bpviews = axom::bump::views;
-
-  if(n_values.number_of_children() > 0)
-  {
-    for(conduit::index_t i = 0; i < n_values.number_of_children(); ++i)
-    {
-      duplicateElementValuesForTriangulation<ExecSpace>(n_values[i],
-                                                        outputZoneCount,
-                                                        zoneFacetCounts,
-                                                        zoneFacetOffsets,
-                                                        allocatorID);
-    }
-    return;
-  }
-
-  conduit::Node newValues;
-  newValues.set_allocator(axom::sidre::ConduitMemory::axomAllocIdToConduit(allocatorID));
-  newValues.set(conduit::DataType(n_values.dtype().id(), outputZoneCount));
-
-  bpviews::nodeToArrayViewSame(n_values, newValues, [&](auto inValues, auto outValues) {
-    duplicateElementValuesForTriangulationViews<ExecSpace>(inValues,
-                                                           outValues,
-                                                           zoneFacetCounts,
-                                                           zoneFacetOffsets);
-  });
-
-  n_values.move(newValues);
 }
 
 template <int DIM, typename ExecSpace, typename SizesView, typename OffsetsView, typename ConnView>
@@ -218,6 +169,8 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
   auto newSizesView = bputils::make_array_view<ConnectivityType>(newSizes);
   auto newOffsetsView = bputils::make_array_view<ConnectivityType>(newOffsets);
   auto newShapesView = bputils::make_array_view<ConnectivityType>(newShapes);
+  axom::Array<axom::IndexType> sourceZones(outputZoneCount, outputZoneCount, allocatorID);
+  auto sourceZonesView = sourceZones.view();
 
   axom::for_all<ExecSpace>(inputZoneCount, [=] AXOM_HOST_DEVICE(axom::IndexType z) {
     const axom::IndexType nFacets = zoneFacetCountsView[z];
@@ -234,11 +187,15 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
       newSizesView[tri] = static_cast<ConnectivityType>(3);
       newOffsetsView[tri] = static_cast<ConnectivityType>(outConn);
       newShapesView[tri] = static_cast<ConnectivityType>(bpviews::Tri_ShapeID);
+      sourceZonesView[tri] = z;
     }
   });
 
   if(n_output.has_child("fields"))
   {
+    axom::bump::FieldSlicer<ExecSpace> slicer;
+    slicer.setAllocatorID(allocatorID);
+    axom::bump::SliceData slice {sourceZonesView};
     conduit::Node& n_fields = n_output["fields"];
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); ++i)
     {
@@ -247,11 +204,9 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
          n_field.has_path("topology") && n_field["topology"].as_string() == topologyName &&
          n_field.has_child("values"))
       {
-        duplicateElementValuesForTriangulation<ExecSpace>(n_field["values"],
-                                                          outputZoneCount,
-                                                          zoneFacetCountsView,
-                                                          zoneFacetOffsetsView,
-                                                          allocatorID);
+        conduit::Node slicedField;
+        slicer.execute(slice, n_field, slicedField);
+        n_field["values"].move(slicedField["values"]);
       }
     }
   }
@@ -267,62 +222,69 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
 }
 
 /*!
- * @brief Convert a Bump CutField Blueprint domain from polygonal surface
- * elements to a welded triangle mesh in place.
+ * @brief Fan-triangulate a Bump Blueprint contour in place.
  *
- * This rewrites only topology connectivity and element-associated fields.
- * The coordset remains unchanged, and generated triangles reference the
- * existing welded vertex ids.
+ * @tparam DIM Spatial dimension, 2 or 3. Triangulation is a no-op in 2D.
+ * @tparam ExecSpace Axom execution space.
+ *
+ * @param[in,out] n_output Bump CutField output domain to triangulate.
+ * @param[in] allocatorID Allocator used for temporary arrays and triangle output.
+ *
+ * Rewrites the topology and element-associated fields. Triangles reuse the welded coordinates.
  */
 template <int DIM, typename ExecSpace>
 void triangulateBlueprintMesh(conduit::Node& n_output, int allocatorID)
 {
+  // Avoid instantiating the 3D connectivity dispatch for 2D segments.
   if constexpr(DIM != 3)
   {
-    return;
+    AXOM_UNUSED_VAR(n_output);
+    AXOM_UNUSED_VAR(allocatorID);
   }
-
-  namespace bputils = axom::bump::utilities;
-  namespace bpviews = axom::bump::views;
-
-  if(!n_output.has_child("topologies"))
+  else
   {
-    return;  // An isovalue outside the data range produces no topology.
-  }
-  const conduit::Node& n_topos = n_output.fetch_existing("topologies");
-  SLIC_ASSERT(n_topos.number_of_children() == 1);
-  const std::string topologyName = n_topos.child(0).name();
-  conduit::Node& n_topo = n_output["topologies"][topologyName];
-  conduit::Node& n_elems = n_topo.fetch_existing("elements");
+    namespace bputils = axom::bump::utilities;
+    namespace bpviews = axom::bump::views;
 
-  conduit::Node& n_conn = n_elems.fetch_existing("connectivity");
-  conduit::Node& n_sizes = n_elems.fetch_existing("sizes");
-  conduit::Node& n_offsets = n_elems.fetch_existing("offsets");
+    if(!n_output.has_child("topologies"))
+    {
+      return;  // An isovalue outside the data range produces no topology.
+    }
+    const conduit::Node& n_topos = n_output.fetch_existing("topologies");
+    SLIC_ASSERT(n_topos.number_of_children() == 1);
+    const std::string topologyName = n_topos.child(0).name();
+    conduit::Node& n_topo = n_output["topologies"][topologyName];
+    conduit::Node& n_elems = n_topo.fetch_existing("elements");
 
-  SLIC_ERROR_IF(
-    n_offsets.dtype().id() != n_sizes.dtype().id() || n_conn.dtype().id() != n_sizes.dtype().id(),
-    "MarchingCubes Bump Blueprint triangulation expects connectivity, "
-    "sizes, and offsets to use the same integer type.");
+    conduit::Node& n_conn = n_elems.fetch_existing("connectivity");
+    conduit::Node& n_sizes = n_elems.fetch_existing("sizes");
+    conduit::Node& n_offsets = n_elems.fetch_existing("offsets");
 
-  auto triangulateViews = [&](auto sizesView, auto offsetsView, auto connView) {
-    triangulateBlueprintMeshViews<DIM, ExecSpace>(n_output,
-                                                  n_conn,
-                                                  n_sizes,
-                                                  n_offsets,
-                                                  topologyName,
-                                                  sizesView,
-                                                  offsetsView,
-                                                  connView,
-                                                  allocatorID);
-  };
+    SLIC_ERROR_IF(
+      n_offsets.dtype().id() != n_sizes.dtype().id() || n_conn.dtype().id() != n_sizes.dtype().id(),
+      "MarchingCubes Bump Blueprint triangulation expects connectivity, "
+      "sizes, and offsets to use the same integer type.");
+
+    auto triangulateViews = [&](auto sizesView, auto offsetsView, auto connView) {
+      triangulateBlueprintMeshViews<DIM, ExecSpace>(n_output,
+                                                    n_conn,
+                                                    n_sizes,
+                                                    n_offsets,
+                                                    topologyName,
+                                                    sizesView,
+                                                    offsetsView,
+                                                    connView,
+                                                    allocatorID);
+    };
 
 #if defined(_WIN32)
-  triangulateViews(bputils::make_array_view<axom::IndexType>(n_sizes),
-                   bputils::make_array_view<axom::IndexType>(n_offsets),
-                   bputils::make_array_view<axom::IndexType>(n_conn));
+    triangulateViews(bputils::make_array_view<axom::IndexType>(n_sizes),
+                     bputils::make_array_view<axom::IndexType>(n_offsets),
+                     bputils::make_array_view<axom::IndexType>(n_conn));
 #else
-  bpviews::indexNodeToArrayViewSame(n_sizes, n_offsets, n_conn, std::move(triangulateViews));
+    bpviews::indexNodeToArrayViewSame(n_sizes, n_offsets, n_conn, std::move(triangulateViews));
 #endif
+  }
 }
 
 template <int DIM, typename ExecSpace, typename SizesView, typename OffsetsView, typename ConnView, typename OrigView>
@@ -344,7 +306,6 @@ void adaptCutFieldOutputViews(const conduit::Node& n_coords,
   const conduit::Node& n_y = n_coords.fetch_existing("values/y");
   auto xView = bputils::make_array_view<double>(n_x);
   auto yView = bputils::make_array_view<double>(n_y);
-  // The z coordinate exists only in 3D.
   axom::ArrayView<double> zView;
   if constexpr(DIM == 3)
   {
@@ -388,10 +349,8 @@ void adaptCutFieldOutputViews(const conduit::Node& n_coords,
     }
     const axom::IndexType connStart = static_cast<axom::IndexType>(offsetsView[z]);
 
-    // Parent-cell id for every facet of this zone.
     const axom::IndexType parentId = static_cast<axom::IndexType>(origView[z]);
 
-    // This zone's first facet within the whole concatenated output.
     const axom::IndexType facetBase = facetIndexOffset + zoneFacetOffsetsView[z];
 
     for(axom::IndexType f = 0; f < nFacets; ++f)
@@ -427,19 +386,17 @@ void adaptCutFieldOutputViews(const conduit::Node& n_coords,
 }
 
 /*!
- * @brief Convert one Bump CutField output domain into the
- * fixed-corners-per-facet buffers supplied by the parent MarchingCubes.
+ * @brief Copy one Bump contour domain into MarchingCubes' fixed-stride arrays.
  *
- * @tparam DIM Spatial dimension (2 or 3).
+ * @tparam DIM Spatial dimension, 2 or 3.
  * @tparam ExecSpace Axom execution space.
  *
  * @param[in] n_output Bump CutField output in \c ExecSpace memory.
  * @param[out] facetNodeIds View with shape \c (totalFacetCount,DIM).
  * @param[out] facetNodeCoords View with shape \c (totalNodeCount,DIM).
  * @param[out] facetParentIds View with shape \c (totalFacetCount).
- * @param[in] facetIndexOffset This domain's first facet index in the concatenated
- *   output (the parent's m_facetIndexOffsets[d]).
- * @param[in] nodeIndexOffset This domain's first node index in the concatenated output.
+ * @param[in] facetIndexOffset This domain's first facet index in the output arrays.
+ * @param[in] nodeIndexOffset This domain's first node index in the output arrays.
  * @param[in] thisDomainFacetCount Number of facets produced by this domain.
  * @param[in] objectAllocatorID Allocator used for temporary arrays.
  *
@@ -463,12 +420,10 @@ void adaptCutFieldOutput(const conduit::Node& n_output,
     return;
   }
 
-  // Read the single output topology and coordset.
   const conduit::Node& n_topos = n_output.fetch_existing("topologies");
   SLIC_ASSERT(n_topos.number_of_children() == 1);
   const conduit::Node& n_topo = n_topos.child(0);
 
-  // Bump emits explicit sizes, offsets, and connectivity for cut output.
   const conduit::Node& n_elems = n_topo.fetch_existing("elements");
   const conduit::Node& n_conn = n_elems.fetch_existing("connectivity");
   const conduit::Node& n_sizes = n_elems.fetch_existing("sizes");
@@ -478,7 +433,6 @@ void adaptCutFieldOutput(const conduit::Node& n_output,
   const conduit::Node& n_coords =
     n_output.fetch_existing(axom::fmt::format("coordsets/{}", coordsetName));
 
-  // Bump records one parent-zone id per output zone.
   const conduit::Node& n_orig =
     n_output.fetch_existing(axom::fmt::format("fields/{}/values", kPublicOriginalElementsField));
 

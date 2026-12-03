@@ -44,8 +44,12 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
   SLIC_ASSERT_MSG(!conduit::blueprint::mesh::is_multi_domain(dom),
                   "Internal error.  Attempt to set a multi-domain mesh in "
                   "MarchingCubesSingleDomain.");
-  // The Bump implementation validates its supported topology types
-  if(!m_mc.m_useBumpBackend)
+
+  SLIC_ERROR_IF(!dom.has_path("topologies/" + m_topologyName),
+                axom::fmt::format("MarchingCubes: the domain has no topology '{}'.", m_topologyName));
+
+  // Bump validates topology types in its implementation.
+  if(m_mc.m_backend != MarchingCubesBackend::bump)
   {
     const std::string topologyType =
       dom.fetch_existing("topologies/" + m_topologyName + "/type").as_string();
@@ -86,8 +90,8 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
                                   m_topologyName,
                                   m_ndim));
 
-  // The Bump coordset dispatcher validates its supported layouts
-  if(!m_mc.m_useBumpBackend)
+  // Bump validates coordinate layouts during dispatch.
+  if(m_mc.m_backend != MarchingCubesBackend::bump)
   {
     SLIC_ERROR_IF(
       conduit::blueprint::mcarray::is_interleaved(dom.fetch_existing(coordsetPath + "/values")),
