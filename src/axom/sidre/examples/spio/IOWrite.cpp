@@ -14,6 +14,8 @@
 #include "axom/slic.hpp"
 #include "axom/sidre.hpp"
 
+#include <string>
+
 using axom::sidre::DataStore;
 using axom::sidre::DataType;
 using axom::sidre::Group;
@@ -38,7 +40,7 @@ int main(int argc, char* argv[])
   std::string file_base;
   if(argc == 3)
   {
-    num_files = static_cast<size_t>(atoi(argv[1]));
+    num_files = static_cast<size_t>(std::stoi(argv[1]));
     file_base = argv[2];
   }
   else

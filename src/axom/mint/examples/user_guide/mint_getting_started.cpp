@@ -22,6 +22,8 @@
 
 // sphinx_tutorial_walkthrough_includes_end
 
+#include <string>
+
 // namespace aliases
 namespace mint = axom::mint;
 namespace numerics = axom::numerics;
@@ -174,7 +176,7 @@ void parse_args(int argc, char** argv)
 
     else if(strcmp(argv[i], "--resolution") == 0)
     {
-      Arguments.res = std::atoi(argv[++i]);
+      Arguments.res = std::stoi(argv[++i]);
     }
 
   }  // END for all arguments

@@ -394,61 +394,61 @@ void parse_arguments(Arguments& args, int argc, const char** argv)
     else if(std::strcmp(argv[i], "-s") == 0 || std::strcmp(argv[i], "-spacing") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.h = atof(argv[i + 1]);
+      args.h = std::stod(argv[i + 1]);
       i++;
     }
     else if(std::strcmp(argv[i], "-b") == 0 || std::strcmp(argv[i], "-bounds") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 4, "Not enough arguments.");
-      args.lower_bound[0] = atof(argv[i + 1]);
-      args.lower_bound[1] = atof(argv[i + 2]);
-      args.upper_bound[0] = atof(argv[i + 3]);
-      args.upper_bound[1] = atof(argv[i + 4]);
+      args.lower_bound[0] = std::stod(argv[i + 1]);
+      args.lower_bound[1] = std::stod(argv[i + 2]);
+      args.upper_bound[0] = std::stod(argv[i + 3]);
+      args.upper_bound[1] = std::stod(argv[i + 4]);
       i += 4;
     }
     else if(std::strcmp(argv[i], "-a") == 0 || std::strcmp(argv[i], "-amplitude") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.amplitude = atof(argv[i + 1]);
+      args.amplitude = std::stod(argv[i + 1]);
       i++;
     }
     else if(std::strcmp(argv[i], "-m") == 0 || std::strcmp(argv[i], "-mean") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 2, "Not enough arguments.");
-      args.mean[0] = atof(argv[i + 1]);
-      args.mean[1] = atof(argv[i + 2]);
+      args.mean[0] = std::stod(argv[i + 1]);
+      args.mean[1] = std::stod(argv[i + 2]);
       i += 2;
     }
     else if(std::strcmp(argv[i], "-c") == 0 || std::strcmp(argv[i], "-covariance") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 3, "Not enough arguments.");
-      args.covar[0] = atof(argv[i + 1]);
-      args.covar[1] = atof(argv[i + 2]);
-      args.covar[2] = atof(argv[i + 3]);
+      args.covar[0] = std::stod(argv[i + 1]);
+      args.covar[1] = std::stod(argv[i + 2]);
+      args.covar[2] = std::stod(argv[i + 3]);
       i += 3;
     }
     else if(std::strcmp(argv[i], "-alpha") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.alpha = atof(argv[i + 1]);
+      args.alpha = std::stod(argv[i + 1]);
       i++;
     }
     else if(std::strcmp(argv[i], "-dt") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.dt = atof(argv[i + 1]);
+      args.dt = std::stod(argv[i + 1]);
       i++;
     }
     else if(std::strcmp(argv[i], "-t") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.t_max = atof(argv[i + 1]);
+      args.t_max = std::stod(argv[i + 1]);
       i++;
     }
     else if(std::strcmp(argv[i], "-d") == 0 || std::strcmp(argv[i], "-dumpPeriod") == 0)
     {
       SLIC_ERROR_IF(i >= argc - 1, "Not enough arguments.");
-      args.period = atoi(argv[i + 1]);
+      args.period = std::stoi(argv[i + 1]);
       i++;
     }
     else

@@ -4,10 +4,10 @@
 //
 // SPDX-License-Identifier: (BSD-3-Clause)
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
-#include <stdio.h>
 
 #include "axom/inlet.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
@@ -77,7 +77,7 @@ int main()
   std::cout << "Successfully read 'test_string' from test file." << std::endl;
 
   // Clean up test file
-  remove(test_file_name.c_str());
+  std::filesystem::remove(test_file_name);
 
   return 0;
 }

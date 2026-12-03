@@ -26,6 +26,7 @@ namespace utilities = axom::utilities;
 #include <cstring>  // for strcmp()
 #include <fstream>  // for std::ofstream
 #include <sstream>  // for std::ostringstream
+#include <string>
 
 /*!
  * \brief Holds program arguments
@@ -192,19 +193,19 @@ void parse_arguments(int argc, char** argv)
   {
     if(strcmp(argv[i], "--dt") == 0)
     {
-      Arguments.dt = atof(argv[++i]);
+      Arguments.dt = std::stod(argv[++i]);
     }
     else if(strcmp(argv[i], "--ncycles") == 0)
     {
-      Arguments.ncycles = atoi(argv[++i]);
+      Arguments.ncycles = std::stoi(argv[++i]);
     }
     else if(strcmp(argv[i], "--nparts") == 0)
     {
-      Arguments.numParticles = atoi(argv[++i]);
+      Arguments.numParticles = std::stoi(argv[++i]);
     }
     else if(strcmp(argv[i], "--dump") == 0)
     {
-      Arguments.dumpFrequency = atoi(argv[++i]);
+      Arguments.dumpFrequency = std::stoi(argv[++i]);
     }
     else if(strcmp(argv[i], "--help") == 0)
     {

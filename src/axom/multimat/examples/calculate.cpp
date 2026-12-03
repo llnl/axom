@@ -26,6 +26,7 @@
 
 #include <unordered_map>
 #include <type_traits>
+#include <string>
 
 namespace slam = axom::slam;
 using namespace axom::multimat;
@@ -3245,8 +3246,8 @@ int main(int argc, char** argv)
   }
   else if(argc == 3)
   {
-    ncells_to_gen = atoi(argv[1]);
-    nmats_to_gen = atoi(argv[2]);
+    ncells_to_gen = std::stoi(argv[1]);
+    nmats_to_gen = std::stoi(argv[2]);
   }
 
   Robey_data data(fileName, ncells_to_gen, nmats_to_gen);
