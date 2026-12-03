@@ -45,6 +45,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Spin: Adds a host-only `LinearBVHTraverser::traverse_leaves()` for actions that receive the original primitive ID directly.
 - Quest: Adds support for replicating object ranks across empty processors to spread out communication.
   This is controlled via a `DistributedClosestPoint::setMaxReplicationFactor()` method.
+- Quest: `MarchingCubes` supports an optional Bump backend.
+  Select it by calling `setBackend(axom::quest::MarchingCubesBackend::bump)` before `setMesh()`.
+  It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 
 ### Removed
@@ -65,6 +68,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Bump: Supports Blueprint `offsets` and `strides` on structured and strided-structured topologies and fields,
   including layouts that specify only one of those keys.
 - Spin: Replaces `LinearBVHTraverser::reduce_tree()` with `reduce_leaves()` and passes the original primitive ID to its leaf action.
+- Build: Stop exporting CMake targets for external projects (mfem, scr, c2c, hdf5, lua, opencascade)
 - Quest: `MeshClipper` uses analytic sphere-tetrahedron overlap when tetrahedron screening is enabled,
   making that path independent of sphere refinement. Lower screening levels retain discretized clipping.
   CPU clipping also reduces traversal overhead and accelerates cone/cylinder screening.
@@ -179,7 +183,6 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Status-returning reader/writer operations in `C2CReader`, `MFEMReader`, `ProEReader`,
   `STEPReader`, `STLReader`, `STLWriter`, and their parallel variants are now marked `[[nodiscard]]`.
   Callers that previously ignored returned status values must check them to avoid compiler diagnostics.
-- No longer exporting CMake targets of external projects (mfem, scr, c2c, hdf5, lua, opencascade)
 
 ### Fixed
 - MIR/Bump: `MergeCoordsetPoints` now only emits its node-merge `SLIC_INFO` when MIR `verbose` is enabled on the Conduit options passed through ELVIRA.
