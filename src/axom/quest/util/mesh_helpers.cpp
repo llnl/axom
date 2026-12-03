@@ -16,6 +16,7 @@
 #if defined(AXOM_USE_CONDUIT) && defined(AXOM_USE_BUMP)
   #include "axom/bump/MakeExplicitCoordset.hpp"
   #include "axom/bump/MakeUnstructured.hpp"
+  #include "axom/bump/utilities/blueprint_utilities.hpp"
 #endif
 #include <iostream>
 
@@ -681,7 +682,7 @@ void convert_to_unstructured_impl(conduit::Node& n_topo,
   // Make sure the coordset is explicit, or do nothing if it is already explicit.
   axom::bump::MakeExplicitCoordset<ExecSpace>::execute(n_coordset);
 
-  if(n_topo["type"].as_string() != "unstructured")
+  if(axom::bump::utilities::topologyType(n_topo) != "unstructured")
   {
     // Make an unstructured version of the topology.
     conduit::Node newMesh;
@@ -701,8 +702,8 @@ void convert_blueprint_structured_explicit_to_unstructured(conduit::Node& n_mesh
   #if defined(AXOM_USE_BUMP)
   SLIC_ERROR_IF(!n_mesh.has_path("topologies/" + topologyName), "Cannot find topology");
   conduit::Node& n_topo = n_mesh.fetch_existing("topologies/" + topologyName);
-  conduit::Node* n_coordset = const_cast<conduit::Node*>(
-    conduit::blueprint::mesh::utils::find_reference_node(n_topo, "coordset"));
+  conduit::Node* n_coordset =
+    axom::bump::utilities::findReferenceNode(n_topo, "coordset");
   SLIC_ERROR_IF(n_coordset == nullptr, "Cannot find coordset");
 
   if(runtimePolicy == axom::runtime_policy::Policy::seq)
