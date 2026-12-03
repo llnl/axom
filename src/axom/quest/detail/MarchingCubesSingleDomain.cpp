@@ -15,6 +15,8 @@
 #include "axom/quest/detail/MarchingCubesSingleDomain.hpp"
 #include "axom/fmt.hpp"
 
+#include <type_traits>
+
 namespace axom::quest::detail::marching_cubes
 {
 namespace utils = axom::quest::util;
@@ -49,12 +51,16 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
                 axom::fmt::format("MarchingCubes: the domain has no topology '{}'.", m_topologyName));
 
   const conduit::Node& n_topo = dom.fetch_existing("topologies/" + m_topologyName);
-  const std::string topologyType = utils::topologyType(n_topo);
-  SLIC_ERROR_IF(topologyType != "structured",
-                axom::fmt::format("MarchingCubes requires a structured topology, "
-                                  "but topology '{}' has type '{}'.",
-                                  m_topologyName,
-                                  topologyType));
+  // Bump validates topology types in its implementation.
+  if(m_mc.m_backend != MarchingCubesBackend::bump)
+  {
+    const std::string topologyType = utils::topologyType(n_topo);
+    SLIC_ERROR_IF(topologyType != "structured",
+                  axom::fmt::format("MarchingCubes requires a structured topology, "
+                                    "but topology '{}' has type '{}'.",
+                                    m_topologyName,
+                                    topologyType));
+  }
 
   const std::string coordsetPath = "coordsets/" + utils::topologyCoordset(n_topo);
   SLIC_ERROR_IF(!dom.has_path(coordsetPath),
@@ -77,19 +83,20 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
 
   m_dom = &dom;
 
-  m_ndim = conduit::blueprint::mesh::topology::dims(
-    dom.fetch_existing(axom::fmt::format("topologies/{}", m_topologyName)));
+  m_ndim = conduit::blueprint::mesh::topology::dims(n_topo);
   SLIC_ERROR_IF(m_ndim < 2 || m_ndim > 3,
                 axom::fmt::format("MarchingCubes supports 2D and 3D meshes, "
                                   "but topology '{}' is {}D.",
                                   m_topologyName,
                                   m_ndim));
 
-  SLIC_ERROR_IF(
-    conduit::blueprint::mcarray::is_interleaved(dom.fetch_existing(coordsetPath + "/values")),
-    axom::fmt::format("MarchingCubes requires a contiguous coordinate layout, "
-                      "but '{}' is interleaved.",
-                      coordsetPath));
+  // Bump validates coordinate layouts during dispatch.
+  if(m_mc.m_backend != MarchingCubesBackend::bump)
+  {
+    SLIC_ERROR_IF(
+      conduit::blueprint::mcarray::is_interleaved(dom.fetch_existing(coordsetPath + "/values")),
+      "The legacy MarchingCubes backend requires a contiguous coordinate layout.");
+  }
 
   m_impl = newMarchingCubesImpl();
 
