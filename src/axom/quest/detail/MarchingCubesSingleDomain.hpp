@@ -25,6 +25,7 @@
 #include "axom/slic.hpp"
 #include "axom/mint/mesh/UnstructuredMesh.hpp"
 #include "axom/quest/MarchingCubes.hpp"
+#include "axom/quest/util/blueprint_utilities.hpp"
 
 // Conduit includes
 #include "conduit_node.hpp"
@@ -85,7 +86,8 @@ public:
     SLIC_ERROR_IF(!m_dom->has_path(m_fcnPath + "/values"),
                   axom::fmt::format("MarchingCubes: the domain has no field '{}'.", fcnField));
 
-    const std::string association = m_dom->fetch_existing(m_fcnPath + "/association").as_string();
+    const std::string association =
+      axom::quest::util::fieldAssociation(m_dom->fetch_existing(m_fcnPath));
     SLIC_ERROR_IF(association != "vertex",
                   axom::fmt::format("MarchingCubes requires a vertex-associated field, "
                                     "but field '{}' has association '{}'.",

@@ -17,6 +17,8 @@
 
 namespace axom::quest::detail::marching_cubes
 {
+namespace utils = axom::quest::util;
+
 MarchingCubesSingleDomain::MarchingCubesSingleDomain(MarchingCubes& mc)
   : m_mc(mc)
   , m_runtimePolicy(mc.m_runtimePolicy)
@@ -46,16 +48,15 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
   SLIC_ERROR_IF(!dom.has_path("topologies/" + m_topologyName),
                 axom::fmt::format("MarchingCubes: the domain has no topology '{}'.", m_topologyName));
 
-  const std::string topologyType =
-    dom.fetch_existing("topologies/" + m_topologyName + "/type").as_string();
+  const conduit::Node& n_topo = dom.fetch_existing("topologies/" + m_topologyName);
+  const std::string topologyType = utils::topologyType(n_topo);
   SLIC_ERROR_IF(topologyType != "structured",
                 axom::fmt::format("MarchingCubes requires a structured topology, "
                                   "but topology '{}' has type '{}'.",
                                   m_topologyName,
                                   topologyType));
 
-  const std::string coordsetPath =
-    "coordsets/" + dom.fetch_existing("topologies/" + m_topologyName + "/coordset").as_string();
+  const std::string coordsetPath = "coordsets/" + utils::topologyCoordset(n_topo);
   SLIC_ERROR_IF(!dom.has_path(coordsetPath),
                 axom::fmt::format("MarchingCubes: the domain has no '{}' for topology '{}'.",
                                   coordsetPath,
@@ -137,7 +138,7 @@ int32_t MarchingCubesSingleDomain::getDomainId(int32_t defaultId) const
   int rval = defaultId;
   if(m_dom->has_path("state/domain_id"))
   {
-    rval = m_dom->fetch_existing("state/domain_id").to_int32();
+    rval = utils::hostReadInt(m_dom->fetch_existing("state/domain_id"));
   }
   return rval;
 }
