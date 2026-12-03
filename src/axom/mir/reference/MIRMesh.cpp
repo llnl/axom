@@ -296,7 +296,7 @@ void MIRMesh::print()
 
 void MIRMesh::readMeshFromFile(std::string filename)
 {
-  printf("Mesh reading functionality not implemented yet. Can't read file: %s", filename.c_str());
+  SLIC_WARNING("Mesh reading functionality not implemented yet. Can't read file: " << filename);
 
   // Read in header
 
