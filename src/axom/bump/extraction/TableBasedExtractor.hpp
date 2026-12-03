@@ -733,18 +733,14 @@ public:
 
     const std::string newTopologyName = n_newTopo.name();
     // Reset the output nodes just in case they've been reused.
-    AXOM_ANNOTATE_BEGIN("TableBasedExtractor::outputReset");
     n_newTopo = conduit::Node();
     n_newCoordset = conduit::Node();
     n_newFields = conduit::Node();
-    AXOM_ANNOTATE_END("TableBasedExtractor::outputReset");
 
     // Make the selected zones and get the size.
-    AXOM_ANNOTATE_BEGIN("TableBasedExtractor::selectionSetup");
     ExtractorOptions opts(n_options);
     SelectedZones selectedZones(m_topologyView.numberOfZones(), n_options, "selectedZones", allocatorID);
     const auto nzones = selectedZones.view().size();
-    AXOM_ANNOTATE_END("TableBasedExtractor::selectionSetup");
 
     // Give the intersector a chance to further initialize.
     {
@@ -753,11 +749,9 @@ public:
     }
 
     // Load table data and make views.
-    AXOM_ANNOTATE_BEGIN("TableBasedExtractor::tableSetup");
     m_tableManager.load(m_topologyView.dimension());
     TableViews tableViews;
     createTableViews(tableViews, m_topologyView.dimension());
-    AXOM_ANNOTATE_END("TableBasedExtractor::tableSetup");
 
     // Allocate some memory and store views in ZoneData, FragmentData.
     AXOM_ANNOTATE_BEGIN("allocation");
@@ -778,12 +772,10 @@ public:
     NodeData nodeData;
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
     const auto nnodes = m_coordsetView.numberOfNodes();
-    AXOM_ANNOTATE_BEGIN("oldToNewNodeAllocation");
     axom::Array<IndexType> oldNodeToNewNode(axom::ArrayOptions::Uninitialized(),
                                             nnodes,
                                             nnodes,
                                             allocatorID);
-    AXOM_ANNOTATE_END("oldToNewNodeAllocation");
     nodeData.m_oldNodeToNewNodeView = oldNodeToNewNode.view();
 #endif
 
@@ -849,12 +841,10 @@ public:
     // Compute original node count that we're preserving, make node maps.
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
     const IndexType compactSize = countOriginalNodes(nodeData);
-    AXOM_ANNOTATE_BEGIN("compactNodeAllocation");
     axom::Array<IndexType> compactNodes(axom::ArrayOptions::Uninitialized(),
                                         compactSize,
                                         compactSize,
                                         allocatorID);
-    AXOM_ANNOTATE_END("compactNodeAllocation");
     nodeData.m_originalIdsView = compactNodes.view();
     createNodeMaps(nodeData);
 #endif
@@ -866,7 +856,7 @@ public:
     builder.computeBlendGroupOffsets();
 
     // Allocate memory for blend groups.
-    AXOM_ANNOTATE_BEGIN("blendMetadataAllocation");
+    AXOM_ANNOTATE_BEGIN("allocation2");
     axom::Array<KeyType> blendNames(axom::ArrayOptions::Uninitialized(),
                                     blendGroupsSize,
                                     blendGroupsSize,
@@ -879,8 +869,6 @@ public:
                                            blendGroupsSize,
                                            blendGroupsSize,
                                            allocatorID);
-    AXOM_ANNOTATE_END("blendMetadataAllocation");
-    AXOM_ANNOTATE_BEGIN("blendPayloadAllocation");
     axom::Array<IndexType> blendIds(axom::ArrayOptions::Uninitialized(),
                                     blendGroupLenSize,
                                     blendGroupLenSize,
@@ -896,7 +884,7 @@ public:
                           blendGroupStart.view(),
                           blendIds.view(),
                           blendCoeff.view());
-    AXOM_ANNOTATE_END("blendPayloadAllocation");
+    AXOM_ANNOTATE_END("allocation2");
     makeBlendGroups(tableViews, builder, zoneData, opts, selectedZones);
 
     // Make the blend groups unique
@@ -1049,6 +1037,7 @@ private:
    */
   struct NodeData
   {
+    //! Inclusive scan of node-use flags: a used node's new id is its value minus one.
     axom::ArrayView<IndexType> m_oldNodeToNewNodeView {};
     axom::ArrayView<IndexType> m_originalIdsView {};
   };
@@ -1358,9 +1347,8 @@ private:
   {
     AXOM_ANNOTATE_SCOPE("createNodeMaps");
 
+    // Make the compact node list from the scanned old-to-new map.
     const auto nnodes = nodeData.m_oldNodeToNewNodeView.size();
-    // Make the compact node list and oldToNew map.
-    AXOM_ANNOTATE_BEGIN("createNodeMaps::mapBuild");
     axom::for_all<ExecSpace>(nnodes, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
       const IndexType nodeEnd = nodeData.m_oldNodeToNewNodeView[index];
       const bool used =
@@ -1370,7 +1358,6 @@ private:
         nodeData.m_originalIdsView[nodeEnd - 1] = index;
       }
     });
-    AXOM_ANNOTATE_END("createNodeMaps::mapBuild");
 
   #if defined(AXOM_DEBUG_EXTRACTOR)
     SLIC_DEBUG(
