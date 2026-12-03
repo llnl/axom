@@ -535,7 +535,7 @@ size_t HMApplication::estimateMemoryPoolSize(const conduit::Node& n_mesh) const
   const size_t stencil_size = dimension == 3 ? 27 : 9;
   const size_t total_zones =
     static_cast<size_t>(m_dims[0]) * static_cast<size_t>(m_dims[1]) * static_cast<size_t>(m_dims[2]);
-  const size_t input_mesh_bytes = axom::bump::utilities::estimateNodeBytes(n_mesh);
+  const size_t input_mesh_bytes = static_cast<size_t>(n_mesh.total_bytes_allocated());
 
   if(m_method != "elvira")
   {
