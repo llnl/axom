@@ -634,6 +634,39 @@ void test_unstructured_quad_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
+// Contour an unstructured hex mesh whose connectivity, sizes and offsets are int32.
+void test_unstructured_hex_round_int32(RuntimePolicy policy)
+{
+  conduit::Node unstructured;
+  RoundField f {{0.5, 0.5, 0.5}, 0.25};
+  mctest::buildStructured<3>(unstructured, 16, f, "fcn");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(unstructured,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+
+  conduit::Node& n_elems = unstructured["topologies/mesh/elements"];
+  for(const char* name : {"connectivity", "sizes", "offsets"})
+  {
+    if(n_elems.has_child(name))
+    {
+      conduit::Node converted;
+      n_elems[name].to_int32_array(converted);
+      n_elems[name].set(converted);
+    }
+  }
+  ASSERT_TRUE(n_elems["connectivity"].dtype().is_int32());
+  conduit::Node info;
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(unstructured, info)) << info.to_yaml();
+
+  runAndVerify<3>(unstructured,
+                  f,
+                  0.0,
+                  policy,
+                  "fcn",
+                  /*expect_closed_interior=*/true,
+                  5.0e-3);
+}
+
 // Exercise physical-edge interpolation on a curvilinear hex mesh.
 void test_unstructured_hex_round_warped(RuntimePolicy policy)
 {
@@ -1032,6 +1065,10 @@ TEST(quest_marching_cubes_bump, strided_planar_mask_with_field_layout)
 TEST(quest_marching_cubes_bump, unstructured_hex_round)
 {
   forEachEnabledPolicy(test_unstructured_hex_round);
+}
+TEST(quest_marching_cubes_bump, unstructured_hex_round_int32)
+{
+  forEachEnabledPolicy(test_unstructured_hex_round_int32);
 }
 TEST(quest_marching_cubes_bump, unstructured_quad_round)
 {

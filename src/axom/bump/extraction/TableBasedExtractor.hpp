@@ -772,8 +772,11 @@ public:
     NodeData nodeData;
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
     const auto nnodes = m_coordsetView.numberOfNodes();
-    axom::Array<MaskType> nodeUsed(axom::ArrayOptions::Uninitialized(), nnodes, nnodes, allocatorID);
-    nodeData.m_nodeUsedView = nodeUsed.view();
+    axom::Array<IndexType> oldNodeToNewNode(axom::ArrayOptions::Uninitialized(),
+                                            nnodes,
+                                            nnodes,
+                                            allocatorID);
+    nodeData.m_oldNodeToNewNodeView = oldNodeToNewNode.view();
 #endif
 
     // Allocate some memory and store views in FragmentData.
@@ -837,15 +840,13 @@ public:
 
     // Compute original node count that we're preserving, make node maps.
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-    const int compactSize = countOriginalNodes(nodeData);
-    axom::Array<IndexType> compactNodes(compactSize, compactSize, allocatorID);
-    axom::Array<IndexType> oldNodeToNewNode(nnodes, nnodes, allocatorID);
+    const IndexType compactSize = scanOriginalNodes(nodeData);
+    axom::Array<IndexType> compactNodes(axom::ArrayOptions::Uninitialized(),
+                                        compactSize,
+                                        compactSize,
+                                        allocatorID);
     nodeData.m_originalIdsView = compactNodes.view();
-    nodeData.m_oldNodeToNewNodeView = oldNodeToNewNode.view();
     createNodeMaps(nodeData);
-
-    nodeUsed.clear();
-    nodeData.m_nodeUsedView = axom::ArrayView<MaskType>();
 #endif
 
     // Further initialize the blend group builder.
@@ -856,11 +857,26 @@ public:
 
     // Allocate memory for blend groups.
     AXOM_ANNOTATE_BEGIN("allocation2");
-    axom::Array<KeyType> blendNames(blendGroupsSize, blendGroupsSize, allocatorID);
-    axom::Array<IndexType> blendGroupSizes(blendGroupsSize, blendGroupsSize, allocatorID);
-    axom::Array<IndexType> blendGroupStart(blendGroupsSize, blendGroupsSize, allocatorID);
-    axom::Array<IndexType> blendIds(blendGroupLenSize, blendGroupLenSize, allocatorID);
-    axom::Array<float> blendCoeff(blendGroupLenSize, blendGroupLenSize, allocatorID);
+    axom::Array<KeyType> blendNames(axom::ArrayOptions::Uninitialized(),
+                                    blendGroupsSize,
+                                    blendGroupsSize,
+                                    allocatorID);
+    axom::Array<IndexType> blendGroupSizes(axom::ArrayOptions::Uninitialized(),
+                                           blendGroupsSize,
+                                           blendGroupsSize,
+                                           allocatorID);
+    axom::Array<IndexType> blendGroupStart(axom::ArrayOptions::Uninitialized(),
+                                           blendGroupsSize,
+                                           blendGroupsSize,
+                                           allocatorID);
+    axom::Array<IndexType> blendIds(axom::ArrayOptions::Uninitialized(),
+                                    blendGroupLenSize,
+                                    blendGroupLenSize,
+                                    allocatorID);
+    axom::Array<float> blendCoeff(axom::ArrayOptions::Uninitialized(),
+                                  blendGroupLenSize,
+                                  blendGroupLenSize,
+                                  allocatorID);
 
     // Make the blend groups.
     builder.setBlendViews(blendNames.view(),
@@ -1007,8 +1023,6 @@ public:
 private:
 #endif
   using FragmentData = detail::FragmentData;
-  using MaskType = typename axom::bump::utilities::mask_traits<ExecSpace, int>::type;
-
   /*!
    * \brief Contains some per-zone data that we want to hold onto between methods.
    */
@@ -1023,7 +1037,7 @@ private:
    */
   struct NodeData
   {
-    axom::ArrayView<MaskType> m_nodeUsedView {};
+    //! Inclusive scan of node-use flags: a used node's new id is its value minus one.
     axom::ArrayView<IndexType> m_oldNodeToNewNodeView {};
     axom::ArrayView<IndexType> m_originalIdsView {};
   };
@@ -1094,10 +1108,10 @@ private:
     auto blendGroupsView = builder.state().m_blendGroupsView;
     auto blendGroupsLenView = builder.state().m_blendGroupsLenView;
 
-    // Initialize nodeUsed data for nodes.
-    axom::for_all<ExecSpace>(nodeData.m_nodeUsedView.size(),
+    // Initialize node-use flags in the old-to-new map.
+    axom::for_all<ExecSpace>(nodeData.m_oldNodeToNewNodeView.size(),
                              [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-                               nodeData.m_nodeUsedView[index] = MaskType {0};
+                               nodeData.m_oldNodeToNewNodeView[index] = IndexType {0};
                              });
 
     const auto deviceIntersector = m_intersector.view();
@@ -1189,7 +1203,7 @@ private:
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
       // NOTE: We are not going to emit blend groups for P0..P7 points.
 
-      // If the zone uses a node, set that node in nodeUsedView.
+      // If the zone uses a node, mark it in the old-to-new map.
       for(IndexType pid = P0; pid <= PMAX; pid++)
       {
         if(axom::utilities::bitIsSet(ptused, pid))
@@ -1197,7 +1211,7 @@ private:
           const auto nodeId = zone.getId(pid);
 
           // NOTE: Multiple threads may write to this node but they all write the same value.
-          nodeData.m_nodeUsedView[nodeId] = MaskType {1};
+          nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
         }
       }
 #else
@@ -1303,21 +1317,25 @@ private:
 
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
   /*!
-   * \brief Counts the number of original nodes used by the selected fragments.
+   * \brief Scans the node-use flags in place, turning them into the old-to-new node map.
    *
    * \param nodeData The node data (passed by value on purpose)
    * \return The number of original nodes used by selected fragments.
    */
-  int countOriginalNodes(NodeData nodeData) const
+  IndexType scanOriginalNodes(NodeData nodeData) const
   {
-    AXOM_ANNOTATE_SCOPE("countOriginalNodes");
-    // Count the number of original nodes we'll use directly.
-    axom::ReduceSum<ExecSpace, int> nUsed_reducer(0);
-    const auto nodeUsedView = nodeData.m_nodeUsedView;
-    axom::for_all<ExecSpace>(nodeUsedView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-      nUsed_reducer += static_cast<int>(nodeUsedView[index]);
-    });
-    return nUsed_reducer.get();
+    AXOM_ANNOTATE_SCOPE("scanOriginalNodes");
+    axom::inclusive_scan_inplace<ExecSpace>(nodeData.m_oldNodeToNewNodeView);
+
+    IndexType compactSize = 0;
+    const auto nnodes = nodeData.m_oldNodeToNewNodeView.size();
+    if(nnodes > 0)
+    {
+      axom::copy(&compactSize,
+                 nodeData.m_oldNodeToNewNodeView.data() + nnodes - 1,
+                 sizeof(compactSize));
+    }
+    return compactSize;
   }
 
   /*!
@@ -1328,33 +1346,23 @@ private:
   void createNodeMaps(NodeData nodeData) const
   {
     AXOM_ANNOTATE_SCOPE("createNodeMaps");
-    const int allocatorID = getAllocatorID();
 
-    // Make offsets into a compact array.
-    const auto nnodes = nodeData.m_nodeUsedView.size();
-    axom::Array<axom::IndexType> nodeOffsets(axom::ArrayOptions::Uninitialized(),
-                                             nnodes,
-                                             nnodes,
-                                             allocatorID);
-    auto nodeOffsetsView = nodeOffsets.view();
-    axom::exclusive_scan<ExecSpace>(nodeData.m_nodeUsedView, nodeOffsetsView);
-
-    // Make the compact node list and oldToNew map.
+    // Make the compact node list from the scanned old-to-new map.
+    const auto nnodes = nodeData.m_oldNodeToNewNodeView.size();
     axom::for_all<ExecSpace>(nnodes, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-      IndexType newId = 0;
-      if(nodeData.m_nodeUsedView[index] > 0)
+      const IndexType nodeEnd = nodeData.m_oldNodeToNewNodeView[index];
+      const bool used =
+        index == 0 ? nodeEnd != 0 : nodeEnd != nodeData.m_oldNodeToNewNodeView[index - 1];
+      if(used)
       {
-        nodeData.m_originalIdsView[nodeOffsetsView[index]] = index;
-        newId = nodeOffsetsView[index];
+        nodeData.m_originalIdsView[nodeEnd - 1] = index;
       }
-      nodeData.m_oldNodeToNewNodeView[index] = newId;
     });
 
   #if defined(AXOM_DEBUG_EXTRACTOR)
     SLIC_DEBUG(
       "---------------------------- createNodeMaps "
       "----------------------------");
-    SLIC_DEBUG_PRINT_CONTAINER("nodeData.m_nodeUsedView", nodeData.m_nodeUsedView);
     SLIC_DEBUG_PRINT_CONTAINER("nodeData.m_originalIdsView", nodeData.m_originalIdsView);
     SLIC_DEBUG_PRINT_CONTAINER("nodeData.m_oldNodeToNewNodeView", nodeData.m_oldNodeToNewNodeView);
     SLIC_DEBUG(
@@ -1675,7 +1683,7 @@ private:
           if(axom::utilities::bitIsSet(ptused, pid))
           {
             const auto nodeId = zone.getId(pid);
-            point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId];
+            point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
           }
         }
 #else
@@ -1698,7 +1706,7 @@ private:
             if(groups.size() == 1)
             {
               const auto nodeId = groups.id(0);
-              point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId];
+              point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
             }
             else
             {

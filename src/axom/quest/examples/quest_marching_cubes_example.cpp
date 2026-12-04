@@ -11,14 +11,18 @@
 
 #include "axom/config.hpp"
 
-// Implementation requires Conduit.
+// Implementation requires Conduit and Bump.
 #ifndef AXOM_USE_CONDUIT
   #error "quest_marching_cubes_example.cpp requires conduit"
+#endif
+#ifndef AXOM_USE_BUMP
+  #error "quest_marching_cubes_example.cpp requires bump"
 #endif
 
 // Axom includes
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/mint/mesh/UnstructuredMesh.hpp"
 #include "axom/primal/geometry/BoundingBox.hpp"
 #include "axom/quest/MarchingCubes.hpp"
@@ -26,7 +30,6 @@
 #if defined(AXOM_USE_SIDRE)
   #include "axom/sidre.hpp"
 #endif
-#include "axom/core/Types.hpp"
 
 #include "conduit_blueprint.hpp"
 #include "conduit_relay_io_blueprint.hpp"
@@ -62,13 +65,15 @@ namespace mint = axom::mint;
 
 using RuntimePolicy = axom::runtime_policy::Policy;
 
-///////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // converts the input string into an 80 character string
 // padded on both sides with '=' symbols
+//-----------------------------------------------------------------------------
 std::string banner(const std::string& str) { return axom::fmt::format("{:=^80}", str); }
 
-///////////////////////////////////////////////////////////////
-/// Struct to parse and store the input parameters
+//-----------------------------------------------------------------------------
+// Struct to parse and store the input parameters
+//-----------------------------------------------------------------------------
 struct Input
 {
 public:
@@ -80,17 +85,25 @@ public:
   double contourVal {1.0};
 
   std::string outputName {"contour_mesh"};
+  bool skipContourOutput {false};
+  std::string blueprintContourFile;
 
   RuntimePolicy policy {RuntimePolicy::seq};
 
   quest::MarchingCubesDataParallelism dataParallelism = quest::MarchingCubesDataParallelism::byPolicy;
 
+  bool useBumpBackend {false};
+
+  // Optional Umpire pool for MarchingCubes allocations.
+  bool useDevicePool {false};
+  int devicePoolInitialSizeGiB {0};
+
   // Distinct MarchingCubes objects count.
-  int objectRepCount = 1;
-  // Contour generation count for each MarchingCubes objects.
-  int contourGenCount = 1;
+  int objectRepCount {1};
+  // Contour generation count for each MarchingCubes object.
+  int contourGenCount {1};
   // Number of masking cycles.
-  int maskCount = 1;
+  int maskCount {1};
 
   std::string annotationMode {"none"};
 
@@ -117,9 +130,25 @@ public:
       ->transform(axom::CLI::CheckedTransformer(axom::runtime_policy::s_nameToPolicy));
 
     app.add_option("--dataParallelism", dataParallelism)
-      ->description("Set full or partial data-parallelism, or by-policy")
+      ->description("Set full or partial data-parallelism, or by-policy (legacy backend only)")
       ->capture_default_str()
       ->transform(axom::CLI::CheckedTransformer(s_validImplChoices));
+
+    auto* bumpOption =
+      app.add_flag("--useBumpBackend", useBumpBackend)
+        ->description("Use the Bump backend, which also supports unstructured topologies")
+        ->capture_default_str();
+
+#if defined(AXOM_USE_UMPIRE)
+    app.add_flag("--useDevicePool", useDevicePool)
+      ->description("Use an Umpire pool for MarchingCubes allocations")
+      ->capture_default_str();
+
+    app.add_option("--devicePoolInitialSizeGiB", devicePoolInitialSizeGiB)
+      ->description("Initial size of the MarchingCubes pool in GiB")
+      ->capture_default_str()
+      ->check(axom::CLI::NonNegativeNumber);
+#endif
 
     app.add_option("-m,--mesh-file", meshFile)
       ->description("Path to a Conduit Blueprint computational mesh")
@@ -127,7 +156,7 @@ public:
       ->required();
 
     app.add_option("-t,--topology", topologyName)
-      ->description("Name of the structured Blueprint topology to contour")
+      ->description("Name of the Blueprint topology to contour")
       ->capture_default_str();
 
     auto* fieldOption = app.add_option("-f,--field", fieldName)
@@ -149,6 +178,14 @@ public:
     app.add_option("-o,--output", outputName)
       ->description("Base name of the output contour mesh files")
       ->capture_default_str();
+
+    app.add_flag("--skip-contour-output", skipContourOutput)
+      ->description("Skip converting and writing the contour mesh")
+      ->capture_default_str();
+
+    app.add_option("--blueprint-contour-file", blueprintContourFile)
+      ->description("Also write the Bump backend's Blueprint contour to this file")
+      ->needs(bumpOption);
 
     //
     // Number of repetitions to run
@@ -173,7 +210,7 @@ public:
 #ifdef AXOM_USE_CALIPER
     app.add_option("--caliper", annotationMode)
       ->description(
-        "caliper annotation mode. Valid options include 'none' and 'report'. "
+        "Caliper annotation mode. Valid options include 'none' and 'report'. "
         "Use 'help' to see full list.")
       ->capture_default_str()
       ->check(axom::utilities::ValidCaliperMode);
@@ -189,6 +226,12 @@ public:
       throw axom::CLI::RequiredError("--field");
     }
 
+    // Blueprint output needs exactly one computeIsocontour() call, but each mask value makes one.
+    if(!blueprintContourFile.empty() && maskCount > 1)
+    {
+      throw axom::CLI::ValidationError("--blueprint-contour-file", "requires --maskCount 1");
+    }
+
     slic::setLoggingMsgLevel(_verboseOutput ? slic::message::Debug : slic::message::Info);
   }
 };
@@ -196,25 +239,29 @@ public:
 //!@brief Our allocator id, based on execution policy.
 static int s_allocatorId = axom::INVALID_ALLOCATOR_ID;  // Set in main.
 
-//!@brief Put a conduit::Node array data into the specified memory space.
-template <typename T>
-void moveConduitDataToNewMemorySpace(conduit::Node& node, const std::string& path, int allocId)
+#if defined(AXOM_USE_UMPIRE)
+//!@brief Create an Umpire pool on top of \a allocatorId and return the pool's allocator id.
+int makeMarchingCubesPoolAllocator(int allocatorId, int initialPoolSizeGiB)
 {
-  conduit::Node& dataNode = node.fetch_existing(path);
-  SLIC_ASSERT(!dataNode.dtype().is_empty() && !dataNode.dtype().is_object() &&
-              !dataNode.dtype().is_list());
+  constexpr std::size_t nextPoolSize = 1 << 20;
+  constexpr std::size_t alignment = 256;
+  const std::size_t initialPoolSize =
+    initialPoolSizeGiB > 0 ? static_cast<std::size_t>(initialPoolSizeGiB) << 30 : 1;
 
-  std::size_t count = dataNode.dtype().number_of_elements();
-  T* oldPtr = static_cast<T*>(dataNode.data_ptr());
-  bool deleteOld = dataNode.is_data_external();
-  T* newPtr = axom::allocate<T>(count, allocId);
-  axom::copy(newPtr, oldPtr, count * sizeof(T));
-  dataNode.set_external(newPtr, count);
-  if(deleteOld)
-  {
-    axom::deallocate(oldPtr);
-  }
+  auto& resourceManager = umpire::ResourceManager::getInstance();
+  auto allocator = resourceManager.getAllocator(allocatorId);
+  const std::string poolName = allocator.getName() + "_MC_POOL";
+  auto pool = resourceManager.makeAllocator<umpire::strategy::QuickPool>(poolName,
+                                                                         allocator,
+                                                                         initialPoolSize,
+                                                                         nextPoolSize,
+                                                                         alignment);
+  SLIC_INFO(axom::fmt::format("Using MarchingCubes pool allocator {} with {} initial bytes",
+                              pool.getId(),
+                              initialPoolSize));
+  return pool.getId();
 }
+#endif
 
 namespace
 {
@@ -283,6 +330,18 @@ const std::string s_maskFieldName {"mask"};
 
 int myRank = -1, numRanks = -1;  // MPI stuff, set in main().
 
+/*!
+ * Conduit recognizes a Windows drive letter only when a backslash follows it ("C:\").
+ * Otherwise it reads the colon as a file:subpath separator, so use native separators.
+ */
+std::string conduitPath(std::string path)
+{
+#ifdef _WIN32
+  std::replace(path.begin(), path.end(), '/', '\\');
+#endif
+  return path;
+}
+
 /// Generic computational mesh, to hold cell and node data.
 struct BlueprintStructuredMesh
 {
@@ -294,10 +353,19 @@ public:
     , _topologyPath("topologies/" + topologyName)
   {
     readBlueprintMesh(meshFile);
-    for(int d = 0; d < _mdMesh.number_of_children(); ++d)
+    if(params.isVerbose())
     {
-      auto dl = domainLengths(d);
-      SLIC_INFO_IF(params.isVerbose(), axom::fmt::format("dom[{}] size={}", d, dl));
+      for(int d = 0; d < _mdMesh.number_of_children(); ++d)
+      {
+        if(isStructured(d))
+        {
+          SLIC_INFO(axom::fmt::format("dom[{}] size={}", d, domainLengths(d)));
+        }
+        else
+        {
+          SLIC_INFO(axom::fmt::format("dom[{}] cells={}, nodes={}", d, cellCount(d), nodeCount(d)));
+        }
+      }
     }
   }
 
@@ -352,7 +420,7 @@ public:
     const conduit::Node& dimsNode = dom.fetch_existing(_topologyPath + "/elements/dims");
     for(int i = 0; i < _ndims; ++i)
     {
-      lengths[i] = dimsNode[i].as_int();
+      lengths[i] = static_cast<axom::IndexType>(dimsNode[i].to_int64());
     }
   }
 
@@ -366,13 +434,8 @@ public:
   /// Returns the number of cells in a domain
   int cellCount(axom::IndexType domId) const
   {
-    auto shape = domainLengths(domId);
-    int rval = 1;
-    for(const auto& l : shape)
-    {
-      rval *= l;
-    }
-    return rval;
+    return static_cast<int>(
+      conduit::blueprint::mesh::topology::length(domain(domId).fetch_existing(_topologyPath)));
   }
 
   /// Returns the number of cells in all mesh domains
@@ -389,13 +452,18 @@ public:
   /// Returns the number of nodes in a domain
   int nodeCount(axom::IndexType domId) const
   {
-    auto shape = domainLengths(domId);
-    int rval = 1;
-    for(const auto& l : shape)
+    if(isStructured(domId))
     {
-      rval *= 1 + l;
+      auto shape = domainLengths(domId);
+      int rval = 1;
+      for(const auto& l : shape)
+      {
+        rval *= 1 + l;
+      }
+      return rval;
     }
-    return rval;
+    return static_cast<int>(
+      conduit::blueprint::mesh::coordset::length(domain(domId).fetch_existing(_coordsetPath)));
   }
 
   /// Returns the number of nodes in all mesh domains
@@ -411,7 +479,16 @@ public:
 
   int dimension() const { return _ndims; }
 
-  const std::string& coordsetPath() const { return _coordsetPath; }
+  bool isStructured(axom::IndexType domId) const
+  {
+    return domain(domId).fetch_existing(_topologyPath + "/type").as_string() == "structured";
+  }
+
+  bool isStridedStructured(axom::IndexType domId) const
+  {
+    return isStructured(domId) &&
+      domain(domId).fetch_existing(_topologyPath + "/elements/dims").has_child("strides");
+  }
 
   /// Checks whether the blueprint is valid and prints diagnostics.
   /// \note Collective: All MPI ranks must call this function.
@@ -433,21 +510,14 @@ public:
 
   void printMeshInfo() const { _mdMesh.print(); }
 
-  /*!
-    @param[in] path Path to existing data in the blueprint mesh,
-    relative to each domain in the mesh.
-    @param[in] allocId Allocator id for the new memory space.
-    @tparam Type of data being moved.  Should be something Conduit
-    supports, i.e., not custom user data.
-  */
-  template <typename T>
-  void moveMeshDataToNewMemorySpace(const std::string& path, int allocId)
+  /// Copies all mesh arrays to the memory of \a allocId, which \a ExecSpace can access.
+  template <typename ExecSpace>
+  void copyMeshToMemorySpace(int allocId)
   {
-    AXOM_ANNOTATE_SCOPE("moveMeshDataToNewMemorySpace");
-    for(auto& dom : _mdMesh.children())
-    {
-      moveConduitDataToNewMemorySpace<T>(dom, path, allocId);
-    }
+    AXOM_ANNOTATE_SCOPE("copyMeshToMemorySpace");
+    conduit::Node newMesh;
+    axom::bump::utilities::copy<ExecSpace>(newMesh, _mdMesh, allocId);
+    _mdMesh.swap(newMesh);
   }
 
 private:
@@ -467,9 +537,9 @@ private:
 
     _mdMesh.reset();
 #ifdef AXOM_USE_MPI
-    conduit::relay::mpi::io::blueprint::load_mesh(meshFilename, _mdMesh, MPI_COMM_WORLD);
+    conduit::relay::mpi::io::blueprint::load_mesh(conduitPath(meshFilename), _mdMesh, MPI_COMM_WORLD);
 #else
-    conduit::relay::io::blueprint::load_mesh(meshFilename, _mdMesh);
+    conduit::relay::io::blueprint::load_mesh(conduitPath(meshFilename), _mdMesh);
 #endif
     SLIC_ASSERT(conduit::blueprint::mesh::is_multi_domain(_mdMesh));
     _domCount = conduit::blueprint::mesh::number_of_domains(_mdMesh);
@@ -630,6 +700,7 @@ using ScalarRange = axom::primal::BoundingBox<double, 1>;
 
 struct FieldSummary
 {
+  int presentDomains {0};
   int numericDomains {0};
   int hasNan {0};
   ScalarRange valueRange;
@@ -660,6 +731,7 @@ FieldSummary summarizeLocalField(const BlueprintStructuredMesh& mesh, const std:
       continue;
     }
 
+    ++summary.presentDomains;
     const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
     const std::string association = stringOrPlaceholder(field, "association");
     const std::string topology = stringOrPlaceholder(field, "topology");
@@ -703,7 +775,7 @@ FieldSummary summarizeLocalField(const BlueprintStructuredMesh& mesh, const std:
  * \note Collective: All MPI ranks must call this function. Each rank performs the same sequence
  * of reductions for every field, including fields it does not have.
  */
-void printFieldSummary(const BlueprintStructuredMesh& mesh)
+void printFieldSummary(const BlueprintStructuredMesh& mesh, const std::string& topologyName)
 {
   const auto fieldNames = getFieldNames(mesh);
   const int globalDomainCount =
@@ -712,13 +784,15 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
   std::string output = axom::fmt::format("Scalar fields across {} domain{}:\n",
                                          globalDomainCount,
                                          globalDomainCount == 1 ? "" : "s");
-  using TableRow = std::array<std::string, 5>;
-  std::vector<TableRow> rows {{{"Name", "Topology", "Type", "Centering", "Global range"}}};
+  using TableRow = std::array<std::string, 6>;
+  std::vector<TableRow> rows {
+    {{"Name", "Topology", "Type", "Centering", "Global range", "Marching Cubes"}}};
 
   for(const auto& fieldName : fieldNames)
   {
     const FieldSummary local = summarizeLocalField(mesh, fieldName);
     FieldSummary global;
+    global.presentDomains = allReduce(local.presentDomains, ReductionOperation::Sum);
     global.numericDomains = allReduce(local.numericDomains, ReductionOperation::Sum);
     global.hasNan = allReduce(local.hasNan, ReductionOperation::Max);
     global.topologies = allUnion(local.topologies);
@@ -755,14 +829,38 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
       range = "NaN only";
     }
 
+    // Mirrors the checks in validateContourField().
+    std::vector<std::string> reasons;
+    if(global.presentDomains != globalDomainCount)
+    {
+      reasons.push_back(axom::fmt::format("missing on {} of {} domains",
+                                          globalDomainCount - global.presentDomains,
+                                          globalDomainCount));
+    }
+    if(global.types != std::set<std::string> {"float64"})
+    {
+      reasons.push_back("type must be float64");
+    }
+    if(global.centerings != std::set<std::string> {"vertex"})
+    {
+      reasons.push_back("centering must be vertex");
+    }
+    if(global.topologies != std::set<std::string> {topologyName})
+    {
+      reasons.push_back(axom::fmt::format("topology must be '{}'", topologyName));
+    }
+    const std::string contourable =
+      reasons.empty() ? "yes" : axom::fmt::format("no: {}", axom::fmt::join(reasons, "; "));
+
     rows.push_back({{fieldName,
                      axom::fmt::format("{}", axom::fmt::join(global.topologies, ", ")),
                      axom::fmt::format("{}", axom::fmt::join(global.types, ", ")),
                      axom::fmt::format("{}", axom::fmt::join(global.centerings, ", ")),
-                     range}});
+                     range,
+                     contourable}});
   }
 
-  std::array<std::size_t, 5> widths {};
+  std::array<std::size_t, 6> widths {};
   for(const auto& row : rows)
   {
     for(std::size_t column = 0; column < row.size(); ++column)
@@ -830,9 +928,9 @@ void saveMesh(const conduit::Node& mesh, const std::string& filename)
   AXOM_ANNOTATE_SCOPE("save mesh (conduit)");
 
 #ifdef AXOM_USE_MPI
-  conduit::relay::mpi::io::blueprint::save_mesh(mesh, filename, "hdf5", MPI_COMM_WORLD);
+  conduit::relay::mpi::io::blueprint::save_mesh(mesh, conduitPath(filename), "hdf5", MPI_COMM_WORLD);
 #else
-  conduit::relay::io::blueprint::save_mesh(mesh, filename, "hdf5");
+  conduit::relay::io::blueprint::save_mesh(mesh, conduitPath(filename), "hdf5");
 #endif
 }
 
@@ -881,20 +979,7 @@ struct ContourRunner
     if(s_allocatorId != axom::execution_space<axom::SEQ_EXEC>::allocatorID())
     {
       AXOM_ANNOTATE_SCOPE("move mesh to device memory");
-
-      const std::string axes[3] = {"x", "y", "z"};
-      for(int d = 0; d < DIM; ++d)
-      {
-        computationalMesh.moveMeshDataToNewMemorySpace<double>(
-          computationalMesh.coordsetPath() + "/values/" + axes[d],
-          s_allocatorId);
-      }
-      computationalMesh.moveMeshDataToNewMemorySpace<double>(
-        axom::fmt::format("fields/{}/values", params.fieldName),
-        s_allocatorId);
-      computationalMesh.moveMeshDataToNewMemorySpace<int>(
-        axom::fmt::format("fields/{}/values", s_maskFieldName),
-        s_allocatorId);
+      computationalMesh.copyMeshToMemorySpace<ExecSpace>(s_allocatorId);
     }
 
 #if defined(AXOM_USE_UMPIRE)
@@ -937,6 +1022,14 @@ struct ContourRunner
     }
 #endif
 
+    int mcAllocatorId = s_allocatorId;
+#if defined(AXOM_USE_UMPIRE)
+    if(params.useDevicePool)
+    {
+      mcAllocatorId = makeMarchingCubesPoolAllocator(s_allocatorId, params.devicePoolInitialSizeGiB);
+    }
+#endif
+
     // One-time initializations
     axom::utilities::Timer initializationTimer(false);
 
@@ -966,7 +1059,9 @@ struct ContourRunner
         AXOM_ANNOTATE_SCOPE("MCInit");
         initializationTimer.start();
         mcPtr =
-          std::make_unique<quest::MarchingCubes>(params.policy, s_allocatorId, params.dataParallelism);
+          std::make_unique<quest::MarchingCubes>(params.policy, mcAllocatorId, params.dataParallelism);
+        mcPtr->setBackend(params.useBumpBackend ? quest::MarchingCubesBackend::bump
+                                                : quest::MarchingCubesBackend::legacy);
         mcPtr->setMesh(computationalMesh.asConduitNode(), params.topologyName, s_maskFieldName);
         initializationTimer.stop();
       }
@@ -994,23 +1089,13 @@ struct ContourRunner
         for(int iMask = 0; iMask < params.maskCount; ++iMask)
         {
           mc.setMaskValue(iMask);
-          if(i == 0)
-          {
-            contourTimerM.start();
-          }
-          else
-          {
-            contourTimer.start();
-          }
+          // Synchronize so the timer covers only this call's device work.
+          axom::utilities::Timer& timer = (i == 0) ? contourTimerM : contourTimer;
+          axom::synchronize<ExecSpace>();
+          timer.start();
           mc.computeIsocontour(params.contourVal);
-          if(i == 0)
-          {
-            contourTimerM.stop();
-          }
-          else
-          {
-            contourTimer.stop();
-          }
+          axom::synchronize<ExecSpace>();
+          timer.stop();
         }
       }
       contourGenLoopTimer.stop();
@@ -1030,23 +1115,33 @@ struct ContourRunner
     auto& mc = *mcPtr;
     printRunStats(mc);
 
+    if(params.skipContourOutput)
+    {
+      return;
+    }
+
+    // Do this before copying the mesh back to host memory: the Bump backend
+    // reads the input domains, which that copy replaces.
+    if(!params.blueprintContourFile.empty())
+    {
+      AXOM_ANNOTATE_SCOPE("write blueprint contour");
+      conduit::Node contourMesh;
+      mc.populateContourMeshBlueprint(contourMesh);
+      // The contour is in the execution space's memory; relay writes from host memory.
+      conduit::Node hostContourMesh;
+      axom::bump::utilities::copy<axom::SEQ_EXEC>(
+        hostContourMesh,
+        contourMesh,
+        axom::execution_space<axom::SEQ_EXEC>::allocatorID());
+      saveMesh(hostContourMesh, params.blueprintContourFile);
+      SLIC_INFO(axom::fmt::format("Wrote Blueprint contour mesh to {}", params.blueprintContourFile));
+    }
+
     // Return conduit data to host memory.
     if(s_allocatorId != axom::execution_space<axom::SEQ_EXEC>::allocatorID())
     {
       AXOM_ANNOTATE_SCOPE("copy mesh back to host memory");
-
-      const std::string axes[3] = {"x", "y", "z"};
-      for(int d = 0; d < DIM; ++d)
-      {
-        computationalMesh.moveMeshDataToNewMemorySpace<double>(
-          computationalMesh.coordsetPath() + "/values/" + axes[d],
-          axom::execution_space<axom::SEQ_EXEC>::allocatorID());
-      }
-      computationalMesh.moveMeshDataToNewMemorySpace<double>(
-        axom::fmt::format("fields/{}/values", params.fieldName),
-        axom::execution_space<axom::SEQ_EXEC>::allocatorID());
-      computationalMesh.moveMeshDataToNewMemorySpace<int>(
-        axom::fmt::format("fields/{}/values", s_maskFieldName),
+      computationalMesh.copyMeshToMemorySpace<axom::SEQ_EXEC>(
         axom::execution_space<axom::SEQ_EXEC>::allocatorID());
     }
 
@@ -1126,6 +1221,14 @@ struct ContourRunner
     }
     for(axom::IndexType domId = 0; domId < bpMesh.domainCount(); ++domId)
     {
+      // MeshViewUtil writes offsets and strides, which the Bump backend accepts only on
+      // strided topologies. Other domains get a flat mask.
+      if(!bpMesh.isStridedStructured(domId))
+      {
+        addMaskFieldFlat(bpMesh.domain(domId));
+        continue;
+      }
+
       auto domainView = bpMesh.getDomainView<DIM>(domId);
       auto cellCount = domainView.getCellCount();
       auto slowestDirs = domainView.getConstCoordsViews()[0].mapping().slowestDirs();
@@ -1145,6 +1248,22 @@ struct ContourRunner
       axom::for_all<axom::SEQ_EXEC>(0, cellCount, [=] AXOM_HOST_DEVICE(axom::IndexType cellId) {
         maskView.flatIndex(cellId) = (cellId % maskCount);
       });
+    }
+  }
+
+  void addMaskFieldFlat(conduit::Node& dom)
+  {
+    const auto cellCount = conduit::blueprint::mesh::topology::length(
+      dom.fetch_existing("topologies/" + params.topologyName));
+
+    conduit::Node& mask = dom["fields/" + s_maskFieldName];
+    mask["association"] = "element";
+    mask["topology"] = params.topologyName;
+    mask["values"].set(conduit::DataType::c_int(cellCount));
+    int* maskValues = mask["values"].as_int_ptr();
+    for(conduit::index_t cellId = 0; cellId < cellCount; ++cellId)
+    {
+      maskValues[cellId] = static_cast<int>(cellId % params.maskCount);
     }
   }
 };
@@ -1288,7 +1407,7 @@ int main(int argc, char** argv)
 
   if(params.listFields)
   {
-    printFieldSummary(computationalMesh);
+    printFieldSummary(computationalMesh, params.topologyName);
     finalizeLogger();
     return 0;
   }
