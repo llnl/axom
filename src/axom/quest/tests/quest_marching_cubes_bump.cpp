@@ -634,7 +634,7 @@ void test_unstructured_quad_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
-// Bump output uses the input connectivity type, so int32 input yields int32 contour arrays.
+// Contour an unstructured hex mesh whose connectivity, sizes and offsets are int32.
 void test_unstructured_hex_round_int32(RuntimePolicy policy)
 {
   conduit::Node unstructured;

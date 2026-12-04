@@ -840,7 +840,7 @@ public:
 
     // Compute original node count that we're preserving, make node maps.
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-    const IndexType compactSize = countOriginalNodes(nodeData);
+    const IndexType compactSize = scanOriginalNodes(nodeData);
     axom::Array<IndexType> compactNodes(axom::ArrayOptions::Uninitialized(),
                                         compactSize,
                                         compactSize,
@@ -1317,14 +1317,14 @@ private:
 
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
   /*!
-   * \brief Scans the original-node use flags and returns the number in use.
+   * \brief Scans the node-use flags in place, turning them into the old-to-new node map.
    *
    * \param nodeData The node data (passed by value on purpose)
    * \return The number of original nodes used by selected fragments.
    */
-  IndexType countOriginalNodes(NodeData nodeData) const
+  IndexType scanOriginalNodes(NodeData nodeData) const
   {
-    AXOM_ANNOTATE_SCOPE("countOriginalNodes");
+    AXOM_ANNOTATE_SCOPE("scanOriginalNodes");
     axom::inclusive_scan_inplace<ExecSpace>(nodeData.m_oldNodeToNewNodeView);
 
     IndexType compactSize = 0;
