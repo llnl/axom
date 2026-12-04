@@ -53,9 +53,12 @@
 #include "conduit_blueprint.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace axom::quest::detail::marching_cubes
 {
@@ -70,6 +73,16 @@ axom::IndexType computeTriangulatedFacetCountView(SizesView sizes)
   });
   return facetCount.get();
 }
+
+//! @brief True for Bump structured topology views (uniform, rectilinear and structured).
+template <typename TopologyView>
+struct IsStructuredTopologyView : std::false_type
+{ };
+
+template <typename IndexPolicy>
+struct IsStructuredTopologyView<axom::bump::views::StructuredTopologyView<IndexPolicy>>
+  : std::true_type
+{ };
 
 /*!
  * @brief Bump-backed single-domain marching cubes implementation.
@@ -335,7 +348,7 @@ private:
 
     if(m_maskFieldName.empty())
     {
-      selectCrossingZonesParallel(
+      selectCrossingZones(
         topologyView,
         fieldView,
         isoForBump,
@@ -350,7 +363,7 @@ private:
       const auto maskView =
         axom::bump::utilities::make_array_view<int>(n_mask.fetch_existing("values"));
       const int maskVal = m_maskVal;
-      selectCrossingZonesParallel(
+      selectCrossingZones(
         topologyView,
         fieldView,
         isoForBump,
@@ -365,6 +378,30 @@ private:
       n_options["selectedZones"].set_external(crossingZones.data(), crossingZones.size());
     }
     return !crossingZones.empty();
+  }
+
+  /*!
+   * @brief Fill \a crossingZones with the ids of zones that pass \a useZone and cross the isovalue.
+   *
+   * Structured topologies on SEQ_EXEC use a cache of node signs.
+   * Everything else uses one parallel pass over the zones.
+   */
+  template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
+  void selectCrossingZones(const TopologyView& topologyView,
+                           FieldView fieldView,
+                           IsoFieldType isoForBump,
+                           ZonePredicate useZone,
+                           axom::Array<axom::IndexType>& crossingZones) const
+  {
+    if constexpr(std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
+                 IsStructuredTopologyView<TopologyView>::value)
+    {
+      selectStructuredCrossingZonesSeq(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+    else
+    {
+      selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
   }
 
   /*!
@@ -423,6 +460,93 @@ private:
         crossingZonesView[end - 1] = zoneIndex;
       }
     });
+  }
+
+  /*!
+   * @brief Select crossing zones on a structured topology with SEQ_EXEC.
+   *
+   * Walk the zones in logical order and cache each node's sign for two node planes.
+   * Adjacent zones share corners, so each field value is read and compared once per plane,
+   * and node ids come from additions instead of a flat-to-logical conversion per zone.
+   */
+  template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
+  void selectStructuredCrossingZonesSeq(const TopologyView& topologyView,
+                                        FieldView fieldView,
+                                        IsoFieldType isoForBump,
+                                        ZonePredicate useZone,
+                                        axom::Array<axom::IndexType>& crossingZones) const
+  {
+    const auto& zoneDims = topologyView.logicalDimensions();
+    const auto nodeIndexing = topologyView.indexing().expand();
+
+    // Field index of node (i, j, k) is nodeBase + i + j * jp + k * kp.
+    typename TopologyView::LogicalIndex origin;
+    for(int d = 0; d < DIM; ++d)
+    {
+      origin[d] = 0;
+    }
+    const axom::IndexType nodeBase = nodeIndexing.globalToGlobal(nodeIndexing.localToGlobal(origin));
+    const axom::IndexType jp = nodeIndexing.jStride();
+    axom::IndexType kp = 0;
+    if constexpr(DIM == 3)
+    {
+      kp = nodeIndexing.kStride();
+    }
+
+    // Sign planes are indexed [j * ni + i] over nodes.
+    const axom::IndexType ni = zoneDims[0] + 1;
+    const axom::IndexType planeSize = ni * (zoneDims[1] + 1);
+    std::vector<std::uint8_t> signs(2 * planeSize);
+    std::uint8_t* lo = signs.data();
+    std::uint8_t* hi = signs.data() + planeSize;
+    auto fillPlane = [&](std::uint8_t* plane, axom::IndexType k) {
+      for(axom::IndexType j = 0; j <= zoneDims[1]; ++j)
+      {
+        const axom::IndexType row = nodeBase + j * jp + k * kp;
+        for(axom::IndexType i = 0; i < ni; ++i)
+        {
+          plane[j * ni + i] = (static_cast<IsoFieldType>(fieldView[row + i]) > isoForBump) ? 1 : 0;
+        }
+      }
+    };
+
+    const axom::IndexType nZones = topologyView.numberOfZones();
+    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+    crossingZones.reserve(nZones);
+
+    const axom::IndexType nk = (DIM == 3) ? zoneDims[DIM - 1] : 1;
+    fillPlane(lo, 0);
+    axom::IndexType zoneIndex = 0;
+    for(axom::IndexType k = 0; k < nk; ++k)
+    {
+      if constexpr(DIM == 3)
+      {
+        fillPlane(hi, k + 1);
+      }
+      for(axom::IndexType j = 0; j < zoneDims[1]; ++j)
+      {
+        for(axom::IndexType i = 0; i < zoneDims[0]; ++i, ++zoneIndex)
+        {
+          if(!useZone(zoneIndex))
+          {
+            continue;
+          }
+          const axom::IndexType c = j * ni + i;
+          int nAbove = lo[c] + lo[c + 1] + lo[c + ni] + lo[c + ni + 1];
+          int nCorners = 4;
+          if constexpr(DIM == 3)
+          {
+            nAbove += hi[c] + hi[c + 1] + hi[c + ni] + hi[c + ni + 1];
+            nCorners = 8;
+          }
+          if(nAbove != 0 && nAbove != nCorners)
+          {
+            crossingZones.push_back(zoneIndex);
+          }
+        }
+      }
+      std::swap(lo, hi);
+    }
   }
 
   /*!
