@@ -7,6 +7,7 @@
 #pragma once
 
 #include "axom/bump/utilities/conduit_memory.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/views/view_traits.hpp"
 #include "axom/fmt.hpp"
 #include "axom/slic.hpp"
