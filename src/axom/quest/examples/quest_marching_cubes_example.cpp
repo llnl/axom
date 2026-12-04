@@ -303,12 +303,24 @@ void getMinMaxSum(T inVal, T& minVal, T& maxVal, T& sumVal)
   sumVal = allReduce(inVal, ReductionOperation::Sum);
 }
 
+/*!
+ * Conduit recognizes a Windows drive letter only when a backslash follows it ("C:\").
+ * Otherwise it reads the colon as a file:subpath separator, so use native separators.
+ */
+std::string conduitPath(std::string path)
+{
+#ifdef _WIN32
+  std::replace(path.begin(), path.end(), '/', '\\');
+#endif
+  return path;
+}
+
 void loadBlueprintMesh(const std::string& meshFilename, conduit::Node& mesh)
 {
 #ifdef AXOM_USE_MPI
-  conduit::relay::mpi::io::blueprint::load_mesh(meshFilename, mesh, MPI_COMM_WORLD);
+  conduit::relay::mpi::io::blueprint::load_mesh(conduitPath(meshFilename), mesh, MPI_COMM_WORLD);
 #else
-  conduit::relay::io::blueprint::load_mesh(meshFilename, mesh);
+  conduit::relay::io::blueprint::load_mesh(conduitPath(meshFilename), mesh);
 #endif
 }
 
@@ -948,9 +960,9 @@ void saveMesh(const conduit::Node& mesh, const std::string& filename)
   AXOM_ANNOTATE_SCOPE("save mesh (conduit)");
 
 #ifdef AXOM_USE_MPI
-  conduit::relay::mpi::io::blueprint::save_mesh(mesh, filename, "hdf5", MPI_COMM_WORLD);
+  conduit::relay::mpi::io::blueprint::save_mesh(mesh, conduitPath(filename), "hdf5", MPI_COMM_WORLD);
 #else
-  conduit::relay::io::blueprint::save_mesh(mesh, filename, "hdf5");
+  conduit::relay::io::blueprint::save_mesh(mesh, conduitPath(filename), "hdf5");
 #endif
 }
 
