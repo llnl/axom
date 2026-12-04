@@ -32,90 +32,91 @@ namespace axom::quest::util
 {
 inline int hostReadInt(const conduit::Node& n)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::hostReadInt(n);
-#else
+  #else
   return n.to_int();
-#endif
+  #endif
 }
 
 inline const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey)
 {
   SLIC_ERROR_IF(refKey.empty(), "Reference key must not be empty.");
 
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::findReferenceNode(node, refKey);
-#else
+  #else
   return conduit::blueprint::mesh::utils::find_reference_node(node, refKey);
-#endif
+  #endif
 }
 
 inline conduit::Node* findReferenceNode(conduit::Node& node, const std::string& refKey)
 {
-  return const_cast<conduit::Node*>(findReferenceNode(static_cast<const conduit::Node&>(node), refKey));
+  return const_cast<conduit::Node*>(
+    findReferenceNode(static_cast<const conduit::Node&>(node), refKey));
 }
 
 inline std::string coordsetType(const conduit::Node& n_coordset)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::coordsetType(n_coordset);
-#else
+  #else
   return n_coordset.fetch_existing("type").as_string();
-#endif
+  #endif
 }
 
 inline std::string topologyType(const conduit::Node& n_topo)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::topologyType(n_topo);
-#else
+  #else
   return n_topo.fetch_existing("type").as_string();
-#endif
+  #endif
 }
 
 inline std::string topologyCoordset(const conduit::Node& n_topo)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::topologyCoordset(n_topo);
-#else
+  #else
   return n_topo.fetch_existing("coordset").as_string();
-#endif
+  #endif
 }
 
 inline std::string unstructuredTopologyShape(const conduit::Node& n_topo)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::unstructuredTopologyShape(n_topo);
-#else
+  #else
   return n_topo.fetch_existing("elements/shape").as_string();
-#endif
+  #endif
 }
 
 inline std::string matsetTopology(const conduit::Node& n_matset)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::matsetTopology(n_matset);
-#else
+  #else
   return n_matset.fetch_existing("topology").as_string();
-#endif
+  #endif
 }
 
 inline std::string fieldAssociation(const conduit::Node& n_field)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::fieldAssociation(n_field);
-#else
+  #else
   return n_field.fetch_existing("association").as_string();
-#endif
+  #endif
 }
 
 inline std::string fieldTopology(const conduit::Node& n_field)
 {
-#if defined(AXOM_USE_BUMP)
+  #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::fieldTopology(n_field);
-#else
+  #else
   return n_field.fetch_existing("topology").as_string();
-#endif
+  #endif
 }
 
 }  // namespace axom::quest::util
