@@ -312,7 +312,8 @@ public:
     m_weights[idx] = weight;
   };
 
-  /// Returns whether an endpoint has zero weight.
+  /// \brief Returns whether an endpoint has zero weight.
+  ///  Polynomial curves always return false
   bool isZeroWeightEndpoint(int idx) const
   {
     const int ord = getOrder();

@@ -63,7 +63,7 @@ std::ostream& operator<<(std::ostream& os, const BezierTriangle<T, NDIMS>& bTri)
  * - `evaluate(0,1) == (*this)(0,N)`
  * 
  * These parameters are mapped to standard Barycentric coordinates {u,v,w} through
- * {u, v, w} = {1 - u0 - v0, v0, u0}:
+ * (u0, v0) = {u, v, w} = {1 - u0 - v0, v0, u0}:
  *
  *   Parametric (u0, v0):       Barycentric {u,v,w}:
  *
@@ -920,6 +920,8 @@ public:
       };
       uniform_split_impl<HomogeneousPoint>(get_hom_point, set_hom_point, t0, t1, t2, t3);
 
+      // The corners should be continuous at the corners mathematically,
+      //  but we want to make it continuous numerically too
       t0.enforceCornerContinuity();
       t1.enforceCornerContinuity();
       t2.enforceCornerContinuity();
@@ -1036,13 +1038,6 @@ public:
     SLIC_ASSERT(weight >= T {0});
     SLIC_ASSERT(isValidIndex(m_ord, i, j));
     m_weights[triIndex(m_ord, i, j)] = weight;
-  }
-
-  /// Returns whether a vertex has zero weight.
-  bool isZeroWeightCorner(int i, int j) const
-  {
-    return isRational() && ((i == 0 && j == 0) || (i == m_ord && j == 0) || (i == 0 && j == m_ord)) &&
-      getWeight(i, j) == T(0);
   }
 
   /// Checks rational weights, including the zero-vertex invariant.
@@ -1719,12 +1714,16 @@ private:
     {
       return;
     }
+
+    // Make list of corner indices
     const int corners[3][6] = {{0, 0, 1, 0, 0, 1},
                                {m_ord, 0, m_ord - 1, 0, m_ord - 1, 1},
                                {0, m_ord, 0, m_ord - 1, 1, m_ord - 1}};
+
     for(const auto& c : corners)
     {
       const auto idx = triIndex(m_ord, c[0], c[1]);
+      // Skip enforcement if the corner weight is nonzero
       if(m_weights[idx] != T(0))
       {
         continue;
@@ -1741,21 +1740,23 @@ private:
   /// Returns whether the parameters identify a zero-weight vertex.
   bool isZeroWeightCornerAt(T u, T v) const
   {
-    if(!isRational())
+    // Always return false if the triangle is polynomial
+    if(!isRational() || (u != T(0) && u != T(1)) || (v != T(0) && v != T(1)))
     {
       return false;
     }
+
     if(u == T(0) && v == T(0))
     {
-      return isZeroWeightCorner(0, 0);
+      return m_weights[triIndex(m_ord, 0, 0)] == T(0);
     }
     if(u == T(1) && v == T(0))
     {
-      return isZeroWeightCorner(m_ord, 0);
+      return m_weights[triIndex(m_ord, m_ord, 0)] == T(0);
     }
     if(u == T(0) && v == T(1))
     {
-      return isZeroWeightCorner(0, m_ord);
+      return m_weights[triIndex(m_ord, 0, m_ord)] == T(0);
     }
     return false;
   }

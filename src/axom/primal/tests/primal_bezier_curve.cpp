@@ -543,7 +543,6 @@ TEST(primal_beziercurve, split_cubic)
   BezierCurveType b4Curve;         // Checks split with default constructor
   b2Curve.split(.5, b3Curve, b4Curve);
 
-  // Compare both half-curve control nets with the cubic de Casteljau result.
   // clang-format off
   PointType b3Coords[4] = {PointType {  0.6,    1.2,    1.0}, 
                            PointType {  .95,    1.4,    1.4},
@@ -599,8 +598,6 @@ TEST(primal_beziercurve, split_point)
 TEST(primal_beziercurve, split_linear)
 {
   SLIC_INFO("Testing Bezier splitting for order 1");
-
-  // Each split line must meet at the original line's point at the split parameter.
 
   const int DIM = 2;
   using CoordType = double;

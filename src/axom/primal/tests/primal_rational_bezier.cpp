@@ -440,7 +440,6 @@ TEST(primal_rationalbezier, split_point)
 
 TEST(primal_rationalbezier, split_linear)
 {
-  // A rational line split should retain the original parameterized curve.
   SLIC_INFO("Testing rational Bezier splitting for order 1");
 
   const int DIM = 2;

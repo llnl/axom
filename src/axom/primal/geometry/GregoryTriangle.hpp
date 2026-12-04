@@ -414,7 +414,6 @@ public:
 
   /*!
    * \brief Returns a reference to the triangle's control points
-   * \note The raw array uses the counterclockwise indexing described above.
    */
   CoordsVec& getControlPoints() { return m_controlPoints; }
 
