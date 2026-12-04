@@ -9,6 +9,7 @@
 #include "axom/config.hpp"
 #include "axom/core.hpp"
 #include "axom/bump.hpp"
+#include "axom/slic.hpp"
 #include "axom/bump/tests/blueprint_testing_data_helpers.hpp"
 #include "axom/bump/tests/blueprint_testing_helpers.hpp"
 
@@ -236,6 +237,114 @@ void make_fine(conduit::Node& n_mesh,
   n_topo["elements/connectivity"].set(conn);
   n_topo["elements/sizes"].set(sizes);
   n_topo["elements/offsets"].set(offsets);
+}
+
+//------------------------------------------------------------------------------
+void make_single_zone_mapper_mesh(conduit::Node& n_mesh)
+{
+  axom::blueprint::testing::data::make_one_hex(n_mesh);
+
+  const axom::StackArray<axom::IndexType, 3> zoneDims {1, 1, 1};
+  axom::blueprint::testing::data::make_matset("unibuffer", "topo", zoneDims, true, false, n_mesh);
+
+  n_mesh["coordsets/target_coords"].set(n_mesh["coordsets/coords"]);
+  n_mesh["topologies/target"].set(n_mesh["topologies/topo"]);
+  n_mesh["topologies/target/coordset"] = "target_coords";
+}
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
+struct test_TopologyMapper_SingleZone
+{
+  static void test()
+  {
+    conduit::Node n_mesh, n_dev;
+    make_single_zone_mapper_mesh(n_mesh);
+    utils::copy<ExecSpace>(n_dev, n_mesh);
+
+    auto srcCoordset = views::make_explicit_coordset<float, 3>::view(n_dev["coordsets/coords"]);
+    auto srcTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+      n_dev["topologies/topo"]);
+    auto srcMatset = views::make_unibuffer_matset<int, float, 3>::view(n_dev["matsets/mat"]);
+
+    auto targetCoordset =
+      views::make_explicit_coordset<float, 3>::view(n_dev["coordsets/target_coords"]);
+    auto targetTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+      n_dev["topologies/target"]);
+
+    using Mapper = bump::TopologyMapper<ExecSpace,
+                                        decltype(srcTopo),
+                                        decltype(srcCoordset),
+                                        decltype(srcMatset),
+                                        decltype(targetTopo),
+                                        decltype(targetCoordset)>;
+    Mapper mapper(srcTopo, srcCoordset, srcMatset, targetTopo, targetCoordset);
+
+    conduit::Node n_opts;
+    n_opts["source/matsetName"] = "mat";
+    n_opts["target/topologyName"] = "target";
+    n_opts["target/matsetName"] = "target_matset";
+    mapper.execute(n_dev, n_opts, n_dev);
+
+    auto targetMatset =
+      views::make_unibuffer_matset<int, float, 4>::view(n_dev["matsets/target_matset"]);
+    axom::ReduceSum<ExecSpace, float> vfSum(0.f);
+    axom::ReduceSum<ExecSpace, int> materialCount(0);
+    axom::for_all<ExecSpace>(
+      targetMatset.numberOfZones(),
+      [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        for(auto it = targetMatset.beginZone(zoneIndex); it != targetMatset.endZone(zoneIndex); it++)
+        {
+          vfSum += it.volume_fraction();
+          materialCount += 1;
+        }
+      });
+
+    EXPECT_EQ(targetMatset.numberOfZones(), 1);
+    EXPECT_EQ(materialCount.get(), 1);
+    EXPECT_NEAR(vfSum.get(), 1.f, 1.e-6f);
+  }
+};
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
+void test_TopologyMapper_rejects_host_memory()
+{
+  conduit::Node n_mesh, hostResult;
+  make_single_zone_mapper_mesh(n_mesh);
+  hostResult.set(n_mesh);
+
+  auto srcCoordset = views::make_explicit_coordset<float, 3>::view(n_mesh["coordsets/coords"]);
+  auto srcTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+    n_mesh["topologies/topo"]);
+  auto srcMatset = views::make_unibuffer_matset<int, float, 3>::view(n_mesh["matsets/mat"]);
+
+  auto targetCoordset =
+    views::make_explicit_coordset<float, 3>::view(n_mesh["coordsets/target_coords"]);
+  auto targetTopo = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+    n_mesh["topologies/target"]);
+
+  EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(srcCoordset));
+  EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(srcTopo));
+  EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(srcMatset));
+  EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(targetCoordset));
+  EXPECT_FALSE(views::hasCompatibleMemory<ExecSpace>(targetTopo));
+
+  using Mapper = bump::TopologyMapper<ExecSpace,
+                                      decltype(srcTopo),
+                                      decltype(srcCoordset),
+                                      decltype(srcMatset),
+                                      decltype(targetTopo),
+                                      decltype(targetCoordset)>;
+  Mapper mapper(srcTopo, srcCoordset, srcMatset, targetTopo, targetCoordset);
+
+  conduit::Node n_opts;
+  n_opts["source/matsetName"] = "mat";
+  n_opts["target/topologyName"] = "target";
+  n_opts["target/matsetName"] = "target_matset";
+
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW(mapper.execute(n_mesh, n_opts, hostResult), axom::slic::SlicAbortException);
 }
 
 //------------------------------------------------------------------------------
@@ -467,8 +576,8 @@ private:
     using SrcTopologyView = views::UnstructuredTopologyMixedShapeView<conduit::index_t>;
     axom::Array<axom::IndexType> shapeValues, shapeIds;
     const conduit::Node& n_srcTopo = n_dev["topologies/epm"];
-    EXPECT_EQ(n_srcTopo["type"].as_string(), "unstructured");
-    EXPECT_EQ(n_srcTopo["elements/shape"].as_string(), "mixed");
+    EXPECT_EQ(utils::topologyType(n_srcTopo), "unstructured");
+    EXPECT_EQ(utils::unstructuredTopologyShape(n_srcTopo), "mixed");
 
     const int allocatorID = axom::execution_space<ExecSpace>::allocatorID();
     auto shapeMap = views::buildShapeMap(n_srcTopo, shapeValues, shapeIds, allocatorID);
@@ -891,11 +1000,23 @@ TEST(bump_topology_mapper, TopologyMapper_Polygonal_seq)
   AXOM_ANNOTATE_SCOPE("TopologyMapper_Polygonal_seq");
   test_TopologyMapper_Polygonal<seq_exec>::test();
 }
+
+TEST(bump_topology_mapper, TopologyMapper_SingleZone_seq)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_SingleZone_seq");
+  test_TopologyMapper_SingleZone<seq_exec>::test();
+}
 #if defined(AXOM_USE_OPENMP)
 TEST(bump_topology_mapper, TopologyMapper_Polygonal_omp)
 {
   AXOM_ANNOTATE_SCOPE("TopologyMapper_Polygonal_omp");
   test_TopologyMapper_Polygonal<omp_exec>::test();
+}
+
+TEST(bump_topology_mapper, TopologyMapper_SingleZone_omp)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_SingleZone_omp");
+  test_TopologyMapper_SingleZone<omp_exec>::test();
 }
 #endif
 #if defined(AXOM_USE_CUDA)
@@ -904,12 +1025,36 @@ TEST(bump_topology_mapper, TopologyMapper_Polygonal_cuda)
   AXOM_ANNOTATE_SCOPE("TopologyMapper_Polygonal_cuda");
   test_TopologyMapper_Polygonal<cuda_exec>::test();
 }
+
+TEST(bump_topology_mapper, TopologyMapper_SingleZone_cuda)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_SingleZone_cuda");
+  test_TopologyMapper_SingleZone<cuda_exec>::test();
+}
+
+TEST(bump_topology_mapper, TopologyMapper_RejectsHostMemory_cuda)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_RejectsHostMemory_cuda");
+  test_TopologyMapper_rejects_host_memory<cuda_exec>();
+}
 #endif
 #if defined(AXOM_USE_HIP)
 TEST(bump_topology_mapper, TopologyMapper_Polygonal_hip)
 {
   AXOM_ANNOTATE_SCOPE("TopologyMapper_Polygonal_hip");
   test_TopologyMapper_Polygonal<hip_exec>::test();
+}
+
+TEST(bump_topology_mapper, TopologyMapper_SingleZone_hip)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_SingleZone_hip");
+  test_TopologyMapper_SingleZone<hip_exec>::test();
+}
+
+TEST(bump_topology_mapper, TopologyMapper_RejectsHostMemory_hip)
+{
+  AXOM_ANNOTATE_SCOPE("TopologyMapper_RejectsHostMemory_hip");
+  test_TopologyMapper_rejects_host_memory<hip_exec>();
 }
 #endif
 

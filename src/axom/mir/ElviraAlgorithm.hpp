@@ -23,6 +23,7 @@
 #include "axom/bump/ZoneListBuilder.hpp"
 #include "axom/bump/views/MaterialView.hpp"
 #include "axom/bump/views/StructuredTopologyView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include "axom/primal/operators/compute_bounding_box.hpp"
 #include "axom/primal/operators/clip.hpp"
@@ -183,6 +184,12 @@ protected:
     AXOM_ANNOTATE_SCOPE("ElviraAlgorithm");
     SLIC_ERROR_IF(m_topologyView.numberOfZones() != m_matsetView.numberOfZones(),
                   "The mesh and the material do not have the same number of zones.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
 
     // Copy the options to make sure they are in the right memory space.
     const ELVIRAOptions opts(n_options);
@@ -197,6 +204,8 @@ protected:
                                                  "selectedZones",
                                                  getAllocatorID());
     const auto selectedZonesView = selectedZones.view();
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
     // _bump_utilities_selectedzones_end
 
     // Partition the selected zones into clean, mixed lists.
@@ -546,7 +555,7 @@ protected:
     double point_tolerance = DEFAULT_TOLERANCE;
     if(n_options.has_child("tolerance") && n_options["tolerance"].dtype().is_number())
     {
-      tolerance = axom::utilities::abs(n_options["tolerance"].to_double());
+      tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["tolerance"]));
       if(tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -555,7 +564,7 @@ protected:
     }
     if(n_options.has_child("point_tolerance") && n_options["point_tolerance"].dtype().is_number())
     {
-      point_tolerance = axom::utilities::abs(n_options["point_tolerance"].to_double());
+      point_tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["point_tolerance"]));
       if(point_tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         point_tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -565,7 +574,7 @@ protected:
     int max_iterations = DEFAULT_MAX_ITERATIONS;
     if(n_options.has_child("max_iterations") && n_options["max_iterations"].dtype().is_number())
     {
-      max_iterations = axom::utilities::abs(n_options["max_iterations"].to_int());
+      max_iterations = axom::utilities::abs(utils::hostReadInt(n_options["max_iterations"]));
       max_iterations = axom::utilities::clampVal(max_iterations, 1, 100);
     }
 

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/core.hpp"
 #include "axom/mir.hpp"
 #include "axom/mir/views/dispatch_coordset.hpp"
@@ -41,14 +42,16 @@ public:
    */
   void execute(const conduit::Node& n_input, const conduit::Node& n_options, conduit::Node& n_output)
   {
+    namespace utils = axom::bump::utilities;
+
     ClipOptions opts(n_options);
     const std::string clipFieldName = opts.clipField();
 
     const conduit::Node& n_fields = n_input.fetch_existing("fields");
     const conduit::Node& n_clipField = n_fields.fetch_existing(clipFieldName);
-    const std::string& topoName = n_clipField["topology"].as_string();
+    const std::string topoName = utils::fieldTopology(n_clipField);
     const conduit::Node& n_topo = n_input.fetch_existing("topologies/" + topoName);
-    const std::string& coordsetName = n_topo["coordset"].as_string();
+    const std::string coordsetName = utils::topologyCoordset(n_topo);
     const conduit::Node& n_coordset = n_input.fetch_existing("coordsets/" + coordsetName);
 
     execute(n_topo,
