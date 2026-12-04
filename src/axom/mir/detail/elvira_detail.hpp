@@ -285,10 +285,11 @@ AXOM_HOST_DEVICE inline FragmentLocation<NDIMS> makeFragmentLocation(axom::Index
  * \return A 2D FragmentLocation.
  */
 template <>
-AXOM_HOST_DEVICE inline FragmentLocation<2> makeFragmentLocation<2>(axom::IndexType AXOM_UNUSED_PARAM(szIndex),
-                                                                    axom::IndexType zoneIndex,
-                                                                    axom::IndexType fragmentOffset,
-                                                                    axom::IndexType AXOM_UNUSED_PARAM(localFragmentIndex))
+AXOM_HOST_DEVICE inline FragmentLocation<2> makeFragmentLocation<2>(
+  axom::IndexType AXOM_UNUSED_PARAM(szIndex),
+  axom::IndexType zoneIndex,
+  axom::IndexType fragmentOffset,
+  axom::IndexType AXOM_UNUSED_PARAM(localFragmentIndex))
 {
   return {zoneIndex, fragmentOffset};
 }
@@ -369,9 +370,7 @@ struct BuilderLayout<ExecSpace, 3>
    * \param nzones The number of mixed zones.
    * \param allocator_id The allocator used for any temporary or persistent arrays.
    */
-  void populate(axom::ArrayView<axom::IndexType> matCountView,
-                axom::IndexType nzones,
-                int allocator_id)
+  void populate(axom::ArrayView<axom::IndexType> matCountView, axom::IndexType nzones, int allocator_id)
   {
     axom::Array<axom::IndexType> zoneCoordCounts(axom::ArrayOptions::Uninitialized {},
                                                  nzones,
@@ -442,7 +441,6 @@ struct BuilderLayout<ExecSpace, 3>
     axom::exclusive_scan<ExecSpace>(zoneSubelementConnCountsView, zoneSubelementConnOffsetsView);
   }
 };
-
 
 /*!
  * \brief Base template for building a new Conduit mesh.
@@ -858,14 +856,14 @@ public:
       m_view.m_subelement_connectivity = utils::make_array_view<ConnectivityType>(n_se_conn);
       conduit::Node& n_se_sizes = n_topology["subelements/sizes"];
       n_se_sizes.set_allocator(conduitAllocatorId);
-      n_se_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                       builderLayout.totalFaceValues));
+      n_se_sizes.set(
+        conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, builderLayout.totalFaceValues));
       m_view.m_subelement_sizes = utils::make_array_view<ConnectivityType>(n_se_sizes);
 
       conduit::Node& n_se_offsets = n_topology["subelements/offsets"];
       n_se_offsets.set_allocator(conduitAllocatorId);
-      n_se_offsets.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                         builderLayout.totalFaceValues));
+      n_se_offsets.set(
+        conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, builderLayout.totalFaceValues));
       m_view.m_subelement_offsets = utils::make_array_view<ConnectivityType>(n_se_offsets);
     }
 
@@ -982,11 +980,11 @@ public:
         const auto maxPointsPerFace = m_zoneMaxPointsPerFace[szIndex];
         const auto maxFacesPerFragment = m_zoneMaxFacesPerFragment[szIndex];
         const auto maxPointsPerFragment = m_zoneMaxPointsPerFragment[szIndex];
-        const auto coordOffset = m_zoneCoordOffsets[szIndex] + localFragmentIndex * maxPointsPerFragment;
+        const auto coordOffset =
+          m_zoneCoordOffsets[szIndex] + localFragmentIndex * maxPointsPerFragment;
         const auto faceOffset = m_zoneFaceOffsets[szIndex] + localFragmentIndex * maxFacesPerFragment;
         const auto connOffset = faceOffset;
-        const auto subelementConnOffset =
-          m_zoneSubelementConnOffsets[szIndex] +
+        const auto subelementConnOffset = m_zoneSubelementConnOffsets[szIndex] +
           localFragmentIndex * (maxFacesPerFragment * maxPointsPerFace);
         SLIC_ASSERT(nverts <= maxPointsPerFragment);
 

@@ -63,8 +63,7 @@ FragmentEstimate estimateFragments(const conduit::Node& n_mesh, int dimension)
         const auto max_points_per_fragment = static_cast<size_t>(8) + (cuts * static_cast<size_t>(2));
         estimate.totalCoordValues += nmats * max_points_per_fragment;
         estimate.totalFaceValues += nmats * max_faces_per_fragment;
-        estimate.totalSubelementConnValues +=
-          nmats * max_faces_per_fragment * max_points_per_face;
+        estimate.totalSubelementConnValues += nmats * max_faces_per_fragment * max_points_per_face;
       }
     }
     else if(nmats == 1)
@@ -595,21 +594,22 @@ size_t HMApplication::estimateMemoryPoolSize(const conduit::Node& n_mesh) const
     input_mesh_bytes + elvira_temp_bytes + mixed_output_bytes + merge_allowance_bytes;
   const auto requested_pool_bytes = estimated_peak_bytes * 2;
 
-  SLIC_INFO(axom::fmt::format("Pool estimate: input_mesh={} mixed_zones={} clean_zones={} "
-                              "fragments={} max_materials_per_mixed_zone={}",
-                              input_mesh_bytes,
-                              fragment_estimate.mixedZones,
-                              fragment_estimate.cleanZones,
-                              num_fragments,
-                              max_materials_per_mixed_zone));
-  SLIC_INFO(axom::fmt::format("Pool estimate breakdown: temp={} mixed_output={} merge_allowance={} "
-                              "estimated_peak={}",
-                              elvira_temp_bytes,
-                              mixed_output_bytes,
-                              merge_allowance_bytes,
-                              estimated_peak_bytes));
-  SLIC_INFO(axom::fmt::format("Pool estimate request: {} (2x estimated peak)",
-                              requested_pool_bytes));
+  SLIC_INFO(
+    axom::fmt::format("Pool estimate: input_mesh={} mixed_zones={} clean_zones={} "
+                      "fragments={} max_materials_per_mixed_zone={}",
+                      input_mesh_bytes,
+                      fragment_estimate.mixedZones,
+                      fragment_estimate.cleanZones,
+                      num_fragments,
+                      max_materials_per_mixed_zone));
+  SLIC_INFO(
+    axom::fmt::format("Pool estimate breakdown: temp={} mixed_output={} merge_allowance={} "
+                      "estimated_peak={}",
+                      elvira_temp_bytes,
+                      mixed_output_bytes,
+                      merge_allowance_bytes,
+                      estimated_peak_bytes));
+  SLIC_INFO(axom::fmt::format("Pool estimate request: {} (2x estimated peak)", requested_pool_bytes));
 
   return requested_pool_bytes;
 }
