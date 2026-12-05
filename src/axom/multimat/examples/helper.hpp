@@ -334,35 +334,29 @@ void read_vol_frac_matrix_file(std::string filename,
                                std::vector<double>& Volfrac,
                                float& filled_percentage)
 {
-  using namespace std;
-
   ncells = 1000000;
 
-  int status;
-  FILE* fp;
-  fp = fopen(filename.c_str(), "r");
+  std::ifstream fp(filename);
   if(!fp)
   {
-    fprintf(stderr, "unable to read volume fractions from file \"%s\"\n", filename.c_str());
+    std::cerr << "unable to read volume fractions from file \"" << filename << "\"\n";
     exit(-1);
   }
 
-  status = fscanf(fp, "%d", &nmats);
-  if(status < 0)
+  if(!(fp >> nmats))
   {
-    printf("error in read at line %d\n", __LINE__);
+    std::cout << "error in read at line " << __LINE__ << '\n';
     exit(1);
   }
 
   Volfrac.resize(ncells * nmats, 0.0);
 
-  char matname[256];
   for(int m = 0; m < nmats; m++)
   {
-    status = fscanf(fp, "%s", matname);  // read and discard
-    if(status < 0)
+    std::string matname;
+    if(!(fp >> matname))
     {
-      printf("error in read at line %d\n", __LINE__);
+      std::cout << "error in read at line " << __LINE__ << '\n';
       exit(1);
     }
   }
@@ -383,10 +377,9 @@ void read_vol_frac_matrix_file(std::string filename,
     int mat_count = 0;
     for(int m = 0; m < nmats; m++)
     {
-      status = fscanf(fp, "%lf", &(Volfrac[ic * nmats + m]));
-      if(status < 0)
+      if(!(fp >> Volfrac[ic * nmats + m]))
       {
-        printf("error in read at line %d\n", __LINE__);
+        std::cout << "error in read at line " << __LINE__ << '\n';
         exit(1);
       }
       if(Volfrac[ic * nmats + m] > 0.0)
@@ -430,45 +423,53 @@ void read_vol_frac_matrix_file(std::string filename,
       fiveplusmatcell++;
     }
   }
-  fclose(fp);
 
-  printf("Ratios to Full Data Structure\n");
+  std::cout << "Ratios to Full Data Structure\n";
   filled_percentage = ratio_percent(filled_count, ncells * nmats);
   float sparsity_percentage = ratio_percent(ncells * nmats - filled_count, ncells * nmats);
-  printf("Sparsity %lf percent/Filled %lf percent\n\n", sparsity_percentage, filled_percentage);
+  std::cout << axom::fmt::format("Sparsity {} percent/Filled {} percent\n\n",
+                                 sparsity_percentage,
+                                 filled_percentage);
 
-  printf("Ratios to Number of Cells\n");
+  std::cout << "Ratios to Number of Cells\n";
   float pure_cell_percentage = ratio_percent(pure_cell_count, ncells);
   float mixed_cell_percentage = ratio_percent(mixed_cell_count, ncells);
-  printf("Pure cell %lf percentage/Mixed material %lf percentage\n\n",
-         pure_cell_percentage,
-         mixed_cell_percentage);
+  std::cout << axom::fmt::format("Pure cell {} percentage/Mixed material {} percentage\n\n",
+                                 pure_cell_percentage,
+                                 mixed_cell_percentage);
 
-  printf("Ratios to Mixed Material Data Structure\n");
+  std::cout << "Ratios to Mixed Material Data Structure\n";
   float mixed_material_sparsity_percentage =
     ratio_percent(mixed_frac_count, mixed_cell_count * nmats);
   float mixed_material_filled_percentage =
     ratio_percent(mixed_cell_count * nmats - mixed_frac_count, mixed_cell_count * nmats);
-  printf("Mixed material Sparsity %lf percent/Mixed material Filled %lf percent\n\n",
-         mixed_material_sparsity_percentage,
-         mixed_material_filled_percentage);
+  std::cout << axom::fmt::format(
+    "Mixed material Sparsity {} percent/Mixed material Filled {} percent\n\n",
+    mixed_material_sparsity_percentage,
+    mixed_material_filled_percentage);
 
-  printf("Vol Total %lf\n", VolTotal);
-  printf("%f percent of the cells are filled\n", ratio_percent(filled_count, ncells * nmats));
-  printf("%f percent of the cells are mixed\n", ratio_percent(mixed_cell_count, ncells));
-  printf("%f percent of the total are mixed\n", ratio_percent(mixed_frac_count, ncells * nmats));
-  printf("%f percent of the frac are mixed\n",
-         ratio_percent(mixed_frac_count, mixed_cell_count * nmats));
-  printf("%f percent sparsity\n", ratio_percent(ncells * nmats - mixed_frac_count, ncells * nmats));
-  printf("%f percent of the frac are pure\n", ratio_percent(pure_frac_count, ncells));
-  printf("1 matcell %d 2 matcell %d 3 matcell %d 4 matcell %d 5 matcell %d\n\n",
-         onematcell,
-         twomatcell,
-         threematcell,
-         fourmatcell,
-         fiveplusmatcell);
-  printf("Total cells %d\n\n",
-         onematcell + 2 * twomatcell + 3 * threematcell + 4 * fourmatcell + 5 * fiveplusmatcell);
+  std::cout << axom::fmt::format("Vol Total {}\n", VolTotal);
+  std::cout << axom::fmt::format("{} percent of the cells are filled\n",
+                                 ratio_percent(filled_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the cells are mixed\n",
+                                 ratio_percent(mixed_cell_count, ncells));
+  std::cout << axom::fmt::format("{} percent of the total are mixed\n",
+                                 ratio_percent(mixed_frac_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the frac are mixed\n",
+                                 ratio_percent(mixed_frac_count, mixed_cell_count * nmats));
+  std::cout << axom::fmt::format("{} percent sparsity\n",
+                                 ratio_percent(ncells * nmats - mixed_frac_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the frac are pure\n",
+                                 ratio_percent(pure_frac_count, ncells));
+  std::cout << axom::fmt::format("1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
+                                 onematcell,
+                                 twomatcell,
+                                 threematcell,
+                                 fourmatcell,
+                                 fiveplusmatcell);
+  std::cout << axom::fmt::format("Total cells {}\n\n",
+                                 onematcell + 2 * twomatcell + 3 * threematcell +
+                                   4 * fourmatcell + 5 * fiveplusmatcell);
 }
 
 void get_vol_frac_matrix_rand(int& ncells,
@@ -630,47 +631,52 @@ void get_vol_frac_matrix_rand(int& ncells,
     }
   }
 
-  printf("Ratios to Full Data Structure\n");
-  filled_percentage = (float)filled_count * 100.0 / (float)(ncells * nmats);
-  float sparsity_percentage =
-    (float)(ncells * nmats - filled_count) * 100.0 / (float)(ncells * nmats);
-  printf("Sparsity %lf percent/Filled %lf percent\n\n", sparsity_percentage, filled_percentage);
+  std::cout << "Ratios to Full Data Structure\n";
+  filled_percentage = ratio_percent(filled_count, ncells * nmats);
+  float sparsity_percentage = ratio_percent(ncells * nmats - filled_count, ncells * nmats);
+  std::cout << axom::fmt::format("Sparsity {} percent/Filled {} percent\n\n",
+                                 sparsity_percentage,
+                                 filled_percentage);
 
-  printf("Ratios to Number of Cells\n");
-  float pure_cell_percentage = (float)pure_cell_count * 100.0 / (float)ncells;
-  float mixed_cell_percentage = (float)mixed_cell_count * 100.0 / (float)ncells;
-  printf("Pure cell %lf percentage/Mixed material %lf percentage\n\n",
-         pure_cell_percentage,
-         mixed_cell_percentage);
+  std::cout << "Ratios to Number of Cells\n";
+  float pure_cell_percentage = ratio_percent(pure_cell_count, ncells);
+  float mixed_cell_percentage = ratio_percent(mixed_cell_count, ncells);
+  std::cout << axom::fmt::format("Pure cell {} percentage/Mixed material {} percentage\n\n",
+                                 pure_cell_percentage,
+                                 mixed_cell_percentage);
 
-  printf("Ratios to Mixed Material Data Structure\n");
+  std::cout << "Ratios to Mixed Material Data Structure\n";
   float mixed_material_sparsity_percentage =
-    (float)mixed_frac_count * 100.0 / (float)(mixed_cell_count * nmats);
+    ratio_percent(mixed_frac_count, mixed_cell_count * nmats);
   float mixed_material_filled_percentage =
-    (float)(mixed_cell_count * nmats - mixed_frac_count) * 100.0 / (float)(mixed_cell_count * nmats);
-  printf("Mixed material Sparsity %lf percent/Mixed material Filled %lf percent\n\n",
-         mixed_material_sparsity_percentage,
-         mixed_material_filled_percentage);
+    ratio_percent(mixed_cell_count * nmats - mixed_frac_count, mixed_cell_count * nmats);
+  std::cout << axom::fmt::format(
+    "Mixed material Sparsity {} percent/Mixed material Filled {} percent\n\n",
+    mixed_material_sparsity_percentage,
+    mixed_material_filled_percentage);
 
-  printf("Vol Total %lf\n", VolTotal);
-  printf("%f percent of the cells are filled\n",
-         (float)filled_count * 100.0 / (float)(ncells * nmats));
-  printf("%f percent of the cells are mixed\n", (float)mixed_cell_count * 100.0 / (float)ncells);
-  printf("%f percent of the total are mixed\n",
-         (float)mixed_frac_count * 100.0 / (float)(ncells * nmats));
-  printf("%f percent of the frac are mixed\n",
-         (float)mixed_frac_count * 100.0 / (float)(mixed_cell_count * nmats));
-  printf("%f percent sparsity\n",
-         (float)(ncells * nmats - mixed_frac_count) * 100.0 / (float)(ncells * nmats));
-  printf("%f percent of the frac are pure\n", (float)pure_frac_count * 100.0 / (float)ncells);
-  printf("1 matcell %d 2 matcell %d 3 matcell %d 4 matcell %d 5 matcell %d\n\n",
-         onematcell,
-         twomatcell,
-         threematcell,
-         fourmatcell,
-         fiveplusmatcell);
-  printf("Total cells %d\n\n",
-         onematcell + 2 * twomatcell + 3 * threematcell + 4 * fourmatcell + 5 * fiveplusmatcell);
+  std::cout << axom::fmt::format("Vol Total {}\n", VolTotal);
+  std::cout << axom::fmt::format("{} percent of the cells are filled\n",
+                                 ratio_percent(filled_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the cells are mixed\n",
+                                 ratio_percent(mixed_cell_count, ncells));
+  std::cout << axom::fmt::format("{} percent of the total are mixed\n",
+                                 ratio_percent(mixed_frac_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the frac are mixed\n",
+                                 ratio_percent(mixed_frac_count, mixed_cell_count * nmats));
+  std::cout << axom::fmt::format("{} percent sparsity\n",
+                                 ratio_percent(ncells * nmats - mixed_frac_count, ncells * nmats));
+  std::cout << axom::fmt::format("{} percent of the frac are pure\n",
+                                 ratio_percent(pure_frac_count, ncells));
+  std::cout << axom::fmt::format("1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
+                                 onematcell,
+                                 twomatcell,
+                                 threematcell,
+                                 fourmatcell,
+                                 fiveplusmatcell);
+  std::cout << axom::fmt::format("Total cells {}\n\n",
+                                 onematcell + 2 * twomatcell + 3 * threematcell +
+                                   4 * fourmatcell + 5 * fiveplusmatcell);
 }
 
 void get_neighbors(int ncells, int nnbrs_max, std::vector<int>& num_nbrs, std::vector<int>& nbrs)
@@ -678,7 +684,7 @@ void get_neighbors(int ncells, int nnbrs_max, std::vector<int>& num_nbrs, std::v
   int ncells1 = (int)sqrt(ncells);  // assumes ncells is a perfect square
   if(ncells1 * ncells1 != ncells)
   {
-    fprintf(stderr, "Number of cells in mesh is not a perfect square");
+    std::cerr << "Number of cells in mesh is not a perfect square" << std::endl;
     exit(-1);
   }
   if(nnbrs_max != 8)
@@ -720,7 +726,7 @@ void get_centroids(int ncells, std::vector<double>& cen)
   int ncells1 = (int)sqrt(ncells);  // assumes ncells is a perfect square
   if(ncells1 * ncells1 != ncells)
   {
-    fprintf(stderr, "Number of cells in mesh is not a perfect square");
+    std::cerr << "Number of cells in mesh is not a perfect square" << std::endl;
     exit(-1);
   }
 

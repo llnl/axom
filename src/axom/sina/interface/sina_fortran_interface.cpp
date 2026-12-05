@@ -4,18 +4,17 @@
 //
 // SPDX-License-Identifier: (BSD-3-Clause)
 
-#include <string.h>
-
 #include "axom/core.hpp"
 #include "axom/sina/interface/sina_fortran_interface.h"
 #include "axom/sina/core/Document.hpp"
 #include "axom/sina/core/Record.hpp"
 #include "axom/sina/core/CurveSet.hpp"
-#include <cstring>
+
+#include <string_view>
 
 std::vector<std::unique_ptr<axom::sina::Record>> sinaRecordsList;
 axom::sina::Document* sina_document;
-char default_record_type[25] = "fortran_code_output";
+std::string default_record_type = "fortran_code_output";
 
 // Helper function to check if modifications are allowed
 inline bool can_modify_records()
@@ -50,17 +49,18 @@ inline std::string fortran_to_cpp_string(const char* str, int str_len)
 
 extern "C" void sina_set_default_record_type_(char* record_type)
 {
-  strcpy(default_record_type, record_type);
+  default_record_type = record_type;
 }
 
 extern "C" char* Get_File_Extension(char* input_fn)
 {
-  char* ext = strrchr(input_fn, '.');
-  if(!ext)
+  const std::string_view input_name {input_fn};
+  const std::string_view::size_type ext_pos = input_name.find_last_of('.');
+  if(ext_pos == std::string_view::npos)
   {
     return (new char[1] {'\0'});
   }
-  return (ext + 1);
+  return input_fn + ext_pos + 1;
 }
 
 extern "C" void sina_create_record_(char* recID, char* recType, int recId_length, int recType_length)
@@ -93,19 +93,17 @@ extern "C" axom::sina::Record* Sina_Get_Record(char* recId = NULL)
   }
   else
   {
-    axom::sina::ID id {recId, axom::sina::IDType::Global};
+    const std::string_view record_id {recId};
     for(const std::unique_ptr<axom::sina::Record>& myRecord : sinaRecordsList)
     {
-      const char* current_id_str = myRecord->getId().getId().c_str();
-      // Compare the input C-string (recId) with the current record's C-string ID
-      if(strcmp(recId, current_id_str) == 0)
+      if(record_id == myRecord->getId().getId())
       {
         return myRecord.get();
       }
     }
     // Didn't match we will return a new record
     char empty_str[] = "";
-    sina_create_record_(recId, empty_str, strlen(recId), 0);
+    sina_create_record_(recId, empty_str, static_cast<int>(record_id.size()), 0);
     return sinaRecordsList.back().get();
   }
   return nullptr;
@@ -298,9 +296,7 @@ extern "C" void sina_add_string_(char* key,
   axom::sina::Record* sina_record = Sina_Get_Record(const_cast<char*>(recId_str.c_str()));
 
   std::string key_name = fortran_to_cpp_string(key, key_len);
-  // Since we don't have value_len, we need to figure out the length
-  // Assuming value follows same pattern as other string params with hidden length
-  // We'll use strlen as fallback since we don't have the length parameter
+  // Since we don't have value_len, we rely on the incoming null terminator.
   std::string key_value(value);  // This will use the null terminator
 
   axom::sina::Datum datum {key_value};
