@@ -10,6 +10,8 @@
 #include "gtest/gtest.h"
 #include "mpi.h"
 
+#include <string_view>
+
 TEST(lumberjack_NonCollectiveRootCommunicator, noncollective_communication)
 {
   MPI_Barrier(MPI_COMM_WORLD);
@@ -54,7 +56,7 @@ TEST(lumberjack_NonCollectiveRootCommunicator, noncollective_communication)
       bool found = false;
       for(auto& rm : receivedPackedMessages)
       {
-        if(strcmp(rm, currMessage.c_str()) == 0)
+        if(std::string_view {rm} == currMessage)
         {
           found = true;
         }
@@ -124,7 +126,7 @@ TEST(lumberjack_NonCollectiveRootCommunicator, multiple_communicators)
     }
 
     EXPECT_EQ(receivedPackedMessages_c1.size(), 1);
-    EXPECT_TRUE(!std::strcmp(receivedPackedMessages_c1[0], "c1"));
+    EXPECT_EQ(std::string_view {receivedPackedMessages_c1[0]}, "c1");
   }
 
   MPI_Barrier(MPI_COMM_WORLD);
@@ -133,7 +135,7 @@ TEST(lumberjack_NonCollectiveRootCommunicator, multiple_communicators)
   {
     c2.push(nullptr, receivedPackedMessages_c2);
     EXPECT_EQ(receivedPackedMessages_c2.size(), 1);
-    EXPECT_TRUE(!std::strcmp(receivedPackedMessages_c2[0], "c2"));
+    EXPECT_EQ(std::string_view {receivedPackedMessages_c2[0]}, "c2");
   }
 
   MPI_Barrier(MPI_COMM_WORLD);

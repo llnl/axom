@@ -14,8 +14,8 @@
 #include "axom/slic/streams/GenericOutputStream.hpp" /* logging to terminal */
 
 // C/C++ includes
-#include <string>  /* for C++ string */
-#include <cstring> /* for strcmp() */
+#include <string>       /* for C++ string */
+#include <string_view>
 
 /*!
  * \file
@@ -97,11 +97,12 @@ void parse_args(int argc, char** argv)
 
   for(int i = 1; i < argc; ++i)
   {
-    if(strcmp(argv[i], "--file") == 0)
+    const std::string_view arg {argv[i]};
+    if(arg == "--file")
     {
       Parameters.file = std::string(argv[++i]);
     }
-    else if(strcmp(argv[i], "--vtk") == 0)
+    else if(arg == "--vtk")
     {
       Parameters.dumpVtk = true;
     }
