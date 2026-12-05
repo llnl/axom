@@ -32,8 +32,17 @@ namespace lumberjack
  * \brief Pushes messages from any rank to root non-collectively.
  *
  * This communicator is intended for best-effort logging in abort scenarios.
+ * An arbitrary rank may detect an error while other ranks are busy or
+ * unavailable. Message pushes are non-collective so reporting the error does
+ * not require every rank to enter the same logging call, which could hang.
  * Non-root sends are non-blocking. Send buffers stay valid until MPI completes
  * or finalization releases ownership to avoid waiting on root.
+ *
+ * \warning Delivery is best-effort. Lumberjack::pushMessagesFully() performs
+ * only one push with this communicator and does not guarantee that all messages
+ * have reached root. Additional pushes on root may receive later arrivals, but
+ * repeated polling does not guarantee delivery before the job aborts. This
+ * communicator does not wait for every rank to participate.
  *******************************************************************************
  */
 class NonCollectiveRootCommunicator : public axom::lumberjack::Communicator
@@ -60,6 +69,9 @@ public:
    * This performs any cleanup work the Communicator needs to do before going
    * away.It is required that this is the last function called by the
    * Communicator.
+   *
+   * This does not flush messages or wait for incomplete sends. Buffers for
+   * incomplete sends are intentionally leaked to keep them valid for MPI.
    *****************************************************************************
    */
   void finalize();
@@ -104,19 +116,27 @@ public:
 
   /*!
    *****************************************************************************
-   * \brief Function used by the Lumberjack class to indicate how many
-   * individual pushes fully flush all currently held Message classes to the
-   * root node. The Communicator class's tree structure dictates this.
+   * \brief Returns one push for Lumberjack::pushMessagesFully().
+   *
+   * Non-root ranks send directly to root, so one push covers the communication
+   * path. Communicators with intermediate ranks, such as BinaryTreeCommunicator,
+   * may need multiple pushes to move messages through their topology.
+   *
+   * \warning This is not a delivery-completion guarantee. Messages still in
+   * flight may require subsequent pushes on root.
    *****************************************************************************
    */
   int numPushesToFlush();
 
   /*!
    *****************************************************************************
-   * \brief This pushes all messages to the root node.
+   * \brief Starts non-root sends or receives available messages on root.
    *
-   * All messages are pushed to the root node. This is the same as
-   * RootCommunicator::pushMessagesFully for this Communicator.
+   * Non-root ranks copy the supplied messages into owned buffers and start
+   * non-blocking sends, keeping the buffers valid until MPI completes them.
+   * Root receives messages until MPI_Iprobe reports none available. Messages
+   * still in flight may require subsequent calls; an empty probe or MPI barrier
+   * does not establish that all sends have been received.
    *
    * \param [in] packedMessagesToBeSent All of this rank's Message classes
    *  packed into a single buffer.
