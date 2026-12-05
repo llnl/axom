@@ -48,6 +48,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: `MarchingCubes` supports an optional Bump backend.
   Select it by calling `setBackend(axom::quest::MarchingCubesBackend::bump)` before `setMesh()`.
   It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
+- primal: Adds a method to convert Gregory quadrilaterals/triangles to the equivalent rational Bezier surface.
+- primal: Adds support for rational Bezier objects with zero weights
 
 ### Removed
 
@@ -88,6 +90,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
   provides the effective `0` or `1` state for source-code guards; it must not be
   defined directly.
+- primal: Corrects orientation of `.getEdge()` and `.getVertex()` methods for `BezierTriangle` and
+  `GregoryTriangle` objects to be counterclockwise, matching `primal::Triangle`.
 
 ## [Version 0.15.0] - Release date 2026-08-28
 
