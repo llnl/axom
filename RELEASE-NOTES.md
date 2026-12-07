@@ -48,6 +48,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: `MarchingCubes` supports an optional Bump backend.
   Select it by calling `setBackend(axom::quest::MarchingCubesBackend::bump)` before `setMesh()`.
   It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
+- Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
+  a Conduit mesh blueprint.
 
 ### Removed
 
