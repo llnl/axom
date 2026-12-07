@@ -1701,3 +1701,228 @@ int main(int argc, char* argv[])
 
   return result;
 }
+
+TEST(primal_nurbscurve, zero_weight_bezier_conversion_and_derivatives)
+{
+  using Point = primal::Point<double, 2>;
+  using Bezier = primal::BezierCurve<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+  Bezier bezier(2);
+  bezier[0] = bezier[1] = Point {0., 0.};
+  bezier[2] = Point {1., 2.};
+  bezier.makeRational();
+  bezier.setWeight(0, 0.);
+  ASSERT_TRUE(bezier.isValidBezier());
+
+  Curve curve(bezier);
+  ASSERT_TRUE(curve.isValidNURBS());
+  const auto pieces = curve.extractBezier();
+  ASSERT_EQ(pieces.size(), 1);
+  EXPECT_TRUE(pieces[0].isValidBezier());
+  for(double t : {0., 0.2, 0.8, 1.})
+  {
+    for(int k = 0; k < 2; ++k)
+    {
+      EXPECT_NEAR(curve.evaluate(t)[k], bezier.evaluate(t)[k], 1e-12);
+      EXPECT_NEAR(curve.dt(t)[k], bezier.dt(t)[k], 1e-12);
+      EXPECT_NEAR(curve.dtdt(t)[k], bezier.dtdt(t)[k], 1e-12);
+    }
+  }
+  Point point;
+  axom::Array<primal::Vector<double, 2>> derivatives;
+  curve.evaluateDerivatives(0., 3, point, derivatives);
+  EXPECT_NEAR(derivatives[2][0], 0.75, 1e-12);
+  Curve first, second;
+  ASSERT_TRUE(curve.split(0.4, first, second));
+  EXPECT_TRUE(first.isValidNURBS());
+  EXPECT_TRUE(second.isValidNURBS());
+  EXPECT_NEAR(first.evaluate(0.2)[0], curve.evaluate(0.2)[0], 1e-12);
+  EXPECT_NEAR(second.evaluate(0.7)[0], curve.evaluate(0.7)[0], 1e-12);
+}
+
+TEST(primal_nurbscurve, zero_weight_interior_knot)
+{
+  using Point = primal::Point<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+  Curve curve(5, 2);
+  curve[0] = Point {-2., 0.};
+  curve[1] = curve[2] = curve[3] = Point {0., 0.};
+  curve[4] = Point {3., 0.};
+  curve.makeRational();
+  curve.setWeight(2, 0.);
+  const axom::Array<double> knots {0., 0., 0., 2., 2., 5., 5., 5.};
+  curve.setKnots(knots, 2);
+  ASSERT_TRUE(curve.isValidNURBS());
+  const auto pieces = curve.extractBezier();
+  ASSERT_EQ(pieces.size(), 2);
+  EXPECT_TRUE(pieces[0].isValidBezier());
+  EXPECT_TRUE(pieces[1].isValidBezier());
+  EXPECT_EQ(curve.evaluate(2.), curve[2]);
+  EXPECT_NEAR(curve.dt(2.)[0], pieces[1].dt(0.)[0] / 3., 1e-12);
+  EXPECT_NEAR(curve.dtdt(2.)[0], pieces[1].dtdt(0.)[0] / 9., 1e-12);
+  Curve left, right;
+  ASSERT_TRUE(curve.split(2., left, right));
+  EXPECT_TRUE(left.isValidNURBS());
+  EXPECT_TRUE(right.isValidNURBS());
+  curve[3][0] = 1.;
+  EXPECT_FALSE(curve.isValidNURBS());
+  curve.getWeights()[2] = -1.;
+  EXPECT_FALSE(curve.isValidNURBS());
+}
+
+TEST(primal_nurbscurve, adjacent_zero_weights_through_insertion)
+{
+  using Point = primal::Point<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+  Curve curve(5, 4);
+  for(int i = 0; i < 5; ++i) curve[i] = Point {double(i), double(i * i)};
+  curve.makeRational();
+  curve.setWeight(1, 0.);
+  curve.setWeight(2, 0.);
+  ASSERT_TRUE(curve.isValidNURBS());
+  Curve inserted = curve;
+  inserted.insertKnot(0.4, 4);
+  ASSERT_TRUE(inserted.isValidNURBS());
+  for(const auto& piece : inserted.extractBezier()) EXPECT_TRUE(piece.isValidBezier());
+  for(double t : {0., 0.1, 0.4, 0.8, 1.})
+    for(int k = 0; k < 2; ++k) EXPECT_NEAR(inserted.evaluate(t)[k], curve.evaluate(t)[k], 1e-12);
+}
+
+TEST(primal_nurbscurve, zero_weight_invalid_spans_and_degree_zero)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  Curve curve(5, 2);
+  curve.makeRational();
+  curve.setWeight(1, 0.);
+  curve.setWeight(2, 0.);
+  curve.setWeight(3, 0.);
+  const axom::Array<double> knots {0., 0., 0., 1., 1., 2., 2., 2.};
+  curve.setKnots(knots, 2);
+  EXPECT_FALSE(curve.isValidNURBS());
+
+  Curve constants(2, 0);
+  constants.makeRational();
+  EXPECT_TRUE(constants.isValidNURBS());
+  constants.setWeight(0, 0.);
+  EXPECT_FALSE(constants.isValidNURBS());
+}
+
+TEST(primal_nurbscurve, zero_weight_at_both_bezier_endpoints)
+{
+  using Point = primal::Point<double, 2>;
+  using Bezier = primal::BezierCurve<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+  Bezier bezier(3);
+  bezier[0] = bezier[1] = Point {0.1, 0.3};
+  bezier[2] = bezier[3] = Point {1.1, 2.3};
+  bezier.makeRational();
+  bezier.setWeight(0, 0.);
+  bezier.setWeight(1, 1.3);
+  bezier.setWeight(2, 0.7);
+  bezier.setWeight(3, 0.);
+  ASSERT_TRUE(bezier.isValidBezier());
+  Curve curve(bezier);
+  ASSERT_TRUE(curve.isValidNURBS());
+  EXPECT_EQ(curve.evaluate(0.), bezier[0]);
+  EXPECT_EQ(curve.evaluate(1.), bezier[3]);
+  EXPECT_TRUE(curve.extractBezier()[0].isValidBezier());
+  for(double t : {0., 0.3, 0.8, 1.})
+    for(int k = 0; k < 2; ++k)
+    {
+      EXPECT_NEAR(curve.evaluate(t)[k], bezier.evaluate(t)[k], 1e-12);
+      EXPECT_NEAR(curve.dt(t)[k], bezier.dt(t)[k], 1e-12);
+    }
+}
+
+TEST(primal_nurbscurve, zero_weight_insertion_skips_partially_repeated_knots)
+{
+  using Point = primal::Point<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+
+  // Both knots have multiplicity below the cubic degree. A zero control
+  // near either knot must not be treated as an interpolated endpoint.
+  for(int multiplicity : {1, 2})
+  {
+    Curve curve(4 + multiplicity, 3);
+    for(int i = 0; i < 4 + multiplicity; ++i)
+    {
+      curve[i] = Point {double(i), double(i * i)};
+    }
+    curve[1] = Point {20., -5.};
+    curve[2] = Point {30., -6.};
+    curve.makeRational();
+    curve.setWeight(1, 0.);
+    curve.setWeight(2, 0.);
+    const axom::Array<double> knots = multiplicity == 1
+      ? axom::Array<double> {0., 0., 0., 0., 0.5, 1., 1., 1., 1.}
+      : axom::Array<double> {0., 0., 0., 0., 0.5, 0.5, 1., 1., 1., 1.};
+    curve.setKnots(knots, 3);
+    ASSERT_TRUE(curve.isValidNURBS());
+
+    Curve inserted = curve;
+    inserted.insertKnot(multiplicity == 1 ? 0.25 : 0.75);
+    ASSERT_TRUE(inserted.isValidNURBS());
+    EXPECT_EQ(inserted.getWeight(2), 0.);
+    for(double t : {0., 0.1, 0.25, 0.5, 0.75, 0.9, 1.})
+    {
+      for(int k = 0; k < 2; ++k)
+      {
+        EXPECT_NEAR(inserted.evaluate(t)[k], curve.evaluate(t)[k], 1e-12);
+      }
+    }
+  }
+}
+
+TEST(primal_nurbscurve, zero_weight_high_order_derivatives_on_nonuniform_spans)
+{
+  using Point = primal::Point<double, 2>;
+  using Vector = primal::Vector<double, 2>;
+  using Curve = primal::NURBSCurve<double, 2>;
+
+  // On [2, 5], the normalized curve is P0 + (P2 - P0) * s/(2-s).
+  // Its kth derivative at s=0 is k!/2^k, including for k > degree.
+  Curve curve(3, 2);
+  curve[0] = curve[1] = Point {0.1, -0.3};
+  curve[2] = Point {1.1, 1.7};
+  curve.makeRational();
+  curve.setWeight(0, 0.);
+  curve.setKnots(axom::Array<double> {2., 2., 2., 5., 5., 5.}, 2);
+  ASSERT_TRUE(curve.isValidNURBS());
+
+  auto check_derivatives = [](const Curve& test_curve, double t, const Point& expected_point, int sign) {
+    Point eval;
+    axom::Array<Vector> derivatives;
+    test_curve.evaluateDerivatives(t, 0, eval, derivatives);
+    EXPECT_EQ(eval, expected_point);
+    EXPECT_EQ(derivatives.size(), 0);
+
+    test_curve.evaluateDerivatives(t, 6, eval, derivatives);
+    EXPECT_EQ(eval, expected_point);
+    ASSERT_EQ(derivatives.size(), 6);
+    double expected = 1.;
+    for(int k = 1; k <= 6; ++k)
+    {
+      expected *= double(sign * k) / 6.;
+      EXPECT_NEAR(derivatives[k - 1][0], expected, 1e-12);
+      EXPECT_NEAR(derivatives[k - 1][1], 2. * expected, 1e-12);
+    }
+  };
+
+  const Point endpoint = curve[0];
+  check_derivatives(curve, 2., endpoint, 1);
+  curve.reverseOrientation();
+  ASSERT_TRUE(curve.isValidNURBS());
+  check_derivatives(curve, 5., endpoint, -1);
+
+  // The same singularity at an interior full-multiplicity knot uses the
+  // right-hand span, whose width is also three.
+  Curve joined(5, 2);
+  joined[0] = Point {-1., 1.};
+  joined[1] = joined[2] = joined[3] = endpoint;
+  joined[4] = Point {1.1, 1.7};
+  joined.makeRational();
+  joined.setWeight(2, 0.);
+  joined.setKnots(axom::Array<double> {0., 0., 0., 2., 2., 5., 5., 5.}, 2);
+  ASSERT_TRUE(joined.isValidNURBS());
+  check_derivatives(joined, 2., endpoint, 1);
+}

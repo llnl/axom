@@ -21,6 +21,8 @@
 
 #include "axom/core/numerics/matvecops.hpp"
 
+#include <cmath>
+
 namespace primal = axom::primal;
 
 //------------------------------------------------------------------------------
@@ -2057,4 +2059,458 @@ int main(int argc, char* argv[])
   result = RUN_ALL_TESTS();
 
   return result;
+}
+
+TEST(primal_nurbspatch, zero_weight_bezier_conversion)
+{
+  using Point = primal::Point<double, 3>;
+  using Vector = primal::Vector<double, 3>;
+  using Bezier = primal::BezierPatch<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  Bezier bezier(2, 2);
+  for(int i = 0; i <= 2; ++i)
+    for(int j = 0; j <= 2; ++j) bezier(i, j) = Point {double(i), double(j), double(i + j)};
+  bezier(0, 0) = bezier(1, 0) = bezier(0, 1) = Point {0., 0., 0.};
+  bezier.makeRational();
+  bezier.setWeight(0, 0, 0.);
+  bezier.setWeight(1, 1, 0.);
+  ASSERT_TRUE(bezier.isValidBezier());
+  Patch patch(bezier);
+  ASSERT_TRUE(patch.isValidNURBS());
+  const auto pieces = patch.extractBezier();
+  ASSERT_EQ(pieces.size(), 1);
+  EXPECT_TRUE(pieces[0].isValidBezier());
+  for(double u : {0., 0.3, 1.})
+    for(double v : {0., 0.6, 1.})
+      for(int k = 0; k < 3; ++k)
+        EXPECT_NEAR(patch.evaluate(u, v)[k], bezier.evaluate(u, v)[k], 1e-12);
+
+  Point value;
+  Vector du, dv, duu, dvv, duv;
+  patch.evaluateSecondDerivatives(0., 0., value, du, dv, duu, dvv, duv);
+  for(int k = 0; k < 3; ++k)
+  {
+    EXPECT_NEAR(du[k], bezier.du(0., 0.)[k], 1e-12);
+    EXPECT_NEAR(dv[k], bezier.dv(0., 0.)[k], 1e-12);
+    EXPECT_NEAR(duu[k], bezier.dudu(0., 0.)[k], 1e-12);
+    EXPECT_NEAR(dvv[k], bezier.dvdv(0., 0.)[k], 1e-12);
+    EXPECT_TRUE(std::isnan(duv[k]));
+  }
+  EXPECT_TRUE(patch.isocurve_u(0.).isValidNURBS());
+  EXPECT_TRUE(patch.isocurve_v(0.).isValidNURBS());
+  patch.insertKnot_u(0.5);
+  patch.insertKnot_v(0.5);
+  EXPECT_TRUE(patch.isValidNURBS());
+  for(const auto& piece : patch.extractBezier()) EXPECT_TRUE(piece.isValidBezier());
+  EXPECT_NEAR(patch.evaluate(0.3, 0.6)[2], bezier.evaluate(0.3, 0.6)[2], 1e-12);
+}
+
+TEST(primal_nurbspatch, zero_weight_repeated_interior_knot)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(5, 3, 2, 2);
+  for(int i = 0; i < 5; ++i)
+    for(int j = 0; j < 3; ++j) patch(i, j) = Point {double(i), double(j), double(i + j)};
+  patch(1, 0) = patch(2, 0) = patch(3, 0) = patch(2, 1) = Point {0., 0., 0.};
+  patch.makeRational();
+  patch.setWeight(2, 0, 0.);
+  const axom::Array<double> knots_u {0., 0., 0., 2., 2., 5., 5., 5.};
+  const axom::Array<double> knots_v {0., 0., 0., 4., 4., 4.};
+  patch.setKnots_u(knots_u, 2);
+  patch.setKnots_v(knots_v, 2);
+  ASSERT_TRUE(patch.isValidNURBS());
+  const auto pieces = patch.extractBezier();
+  ASSERT_EQ(pieces.size(), 2);
+  EXPECT_TRUE(pieces[0].isValidBezier());
+  EXPECT_TRUE(pieces[1].isValidBezier());
+  EXPECT_EQ(patch.evaluate(2., 0.), patch(2, 0));
+  for(int k = 0; k < 3; ++k)
+  {
+    EXPECT_NEAR(patch.du(2., 0.)[k], pieces[1].du(0., 0.)[k] / 3., 1e-12);
+    EXPECT_NEAR(patch.dv(2., 0.)[k], pieces[1].dv(0., 0.)[k] / 4., 1e-12);
+  }
+  EXPECT_TRUE(patch.isocurve_u(2.).isValidNURBS());
+  EXPECT_TRUE(patch.isocurve_v(0.).isValidNURBS());
+  patch(3, 0)[0] = 1.;
+  EXPECT_FALSE(patch.isValidNURBS());
+}
+
+TEST(primal_nurbspatch, zero_weight_with_degenerate_axis)
+{
+  using Point = primal::Point<double, 3>;
+  using Bezier = primal::BezierPatch<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  for(bool swap : {false, true})
+  {
+    Bezier bezier(swap ? 2 : 0, swap ? 0 : 2);
+    for(int i = 0; i < 3; ++i) bezier(swap ? i : 0, swap ? 0 : i) = Point {double(i), 1., 2.};
+    bezier.makeRational();
+    bezier.setWeight(swap ? 1 : 0, swap ? 0 : 1, 0.);
+    ASSERT_TRUE(bezier.isValidBezier());
+    Patch patch(bezier);
+    ASSERT_TRUE(patch.isValidNURBS());
+    const auto pieces = patch.extractBezier();
+    ASSERT_EQ(pieces.size(), 1);
+    EXPECT_TRUE(pieces[0].isValidBezier());
+    for(double t : {0., 0.3, 1.})
+      EXPECT_NEAR(patch.evaluate(swap ? t : 0., swap ? 0. : t)[0],
+                  bezier.evaluate(swap ? t : 0., swap ? 0. : t)[0],
+                  1e-12);
+  }
+}
+
+TEST(primal_nurbspatch, zero_weight_at_knot_intersection_and_split)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(5, 5, 2, 2);
+  for(int i = 0; i < 5; ++i)
+    for(int j = 0; j < 5; ++j) patch(i, j) = Point {double(i), double(j), double(i - j)};
+  const Point vertex {0.1, 0.2, 0.3};
+  patch(2, 2) = patch(1, 2) = patch(3, 2) = patch(2, 1) = patch(2, 3) = vertex;
+  patch.makeRational();
+  patch.setWeight(2, 2, 0.);
+  patch.setWeight(1, 2, 0.7);
+  patch.setWeight(3, 2, 1.3);
+  patch.setWeight(2, 1, 0.9);
+  patch.setWeight(2, 3, 1.1);
+  const axom::Array<double> knots {0., 0., 0., 2., 2., 5., 5., 5.};
+  patch.setKnots_u(knots, 2);
+  patch.setKnots_v(knots, 2);
+  ASSERT_TRUE(patch.isValidNURBS());
+  EXPECT_EQ(patch.evaluate(2., 2.), vertex);
+  for(const auto& piece : patch.extractBezier()) EXPECT_TRUE(piece.isValidBezier());
+  EXPECT_TRUE(patch.isocurve_u(2.).isValidNURBS());
+  EXPECT_TRUE(patch.isocurve_v(2.).isValidNURBS());
+  Patch left, right;
+  ASSERT_TRUE(patch.split_u(2., left, right));
+  EXPECT_TRUE(left.isValidNURBS());
+  EXPECT_TRUE(right.isValidNURBS());
+  Patch lower, upper;
+  ASSERT_TRUE(right.split_v(2., lower, upper));
+  EXPECT_TRUE(lower.isValidNURBS());
+  EXPECT_TRUE(upper.isValidNURBS());
+  EXPECT_EQ(upper.evaluate(2., 2.), vertex);
+  patch.insertKnot_u(0.7, 2);
+  patch.insertKnot_v(3.7, 2);
+  ASSERT_TRUE(patch.isValidNURBS());
+  for(const auto& piece : patch.extractBezier()) EXPECT_TRUE(piece.isValidBezier());
+  EXPECT_EQ(patch.evaluate(2., 2.), vertex);
+}
+
+TEST(primal_nurbspatch, zero_weight_parameter_space_expansion_is_unchanged)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(2, 2);
+  patch(0, 0) = patch(0, 1) = patch(1, 0) = Point {0., 0., 0.};
+  patch(1, 1) = Point {1., 1., 1.};
+  patch(0, 2) = Point {0., 2., 0.};
+  patch(1, 2) = Point {1., 2., 0.};
+  patch(2, 0) = Point {2., 0., 0.};
+  patch(2, 1) = Point {2., 1., 0.};
+  patch(2, 2) = Point {2., 2., 0.};
+  patch.makeRational();
+  patch.setWeight(0, 0, 0.);
+  ASSERT_TRUE(patch.isValidNURBS());
+  const Patch original = patch;
+  patch.expandParameterSpace(0.1, 0.1);
+  EXPECT_EQ(patch.getMinKnot_u(), original.getMinKnot_u());
+  EXPECT_EQ(patch.getMaxKnot_v(), original.getMaxKnot_v());
+  EXPECT_EQ(patch.evaluate(0.4, 0.5), original.evaluate(0.4, 0.5));
+  EXPECT_FALSE(patch.isTrimmed());
+}
+
+TEST(primal_nurbspatch, zero_interior_weight_parameter_space_expansion)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(2, 2);
+  for(int i = 0; i < 3; ++i)
+    for(int j = 0; j < 3; ++j) patch(i, j) = Point {double(i), double(j), double(i + j)};
+  patch.makeRational();
+  patch.setWeight(1, 1, 0.);
+  ASSERT_TRUE(patch.isValidNURBS());
+  const auto expected = patch.evaluate(0.4, 0.6);
+  patch.expandParameterSpace(0.1, 0.1, true);
+  ASSERT_TRUE(patch.isValidNURBS());
+  EXPECT_LT(patch.getMinKnot_u(), 0.);
+  EXPECT_GT(patch.getMaxKnot_v(), 1.);
+  for(int k = 0; k < 3; ++k) EXPECT_NEAR(patch.evaluate(0.4, 0.6)[k], expected[k], 1e-12);
+}
+
+TEST(primal_nurbspatch, zero_weight_insertion_skips_partially_repeated_knots)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  // The middle v knot interpolates a grid line, but the cubic u knots do
+  // not. Insertion must not repair the zero control at their intersection.
+  for(int multiplicity : {1, 2})
+  {
+    Patch patch(4 + multiplicity, 3, 3, 1);
+    for(int i = 0; i < 4 + multiplicity; ++i)
+    {
+      for(int j = 0; j < 3; ++j)
+      {
+        patch(i, j) = Point {double(i), double(j), double(i * j)};
+      }
+    }
+    patch(1, 1) = Point {20., -5., 3.};
+    patch(2, 1) = Point {30., -6., 3.};
+    patch.makeRational();
+    patch.setWeight(1, 1, 0.);
+    patch.setWeight(2, 1, 0.);
+    const axom::Array<double> knots_u = multiplicity == 1
+      ? axom::Array<double> {0., 0., 0., 0., 0.5, 1., 1., 1., 1.}
+      : axom::Array<double> {0., 0., 0., 0., 0.5, 0.5, 1., 1., 1., 1.};
+    const axom::Array<double> knots_v {0., 0., 0.5, 1., 1.};
+    patch.setKnots_u(knots_u, 3);
+    patch.setKnots_v(knots_v, 1);
+    ASSERT_TRUE(patch.isValidNURBS());
+
+    Patch inserted = patch;
+    inserted.insertKnot_u(multiplicity == 1 ? 0.25 : 0.75);
+    ASSERT_TRUE(inserted.isValidNURBS());
+    EXPECT_EQ(inserted.getWeight(2, 1), 0.);
+    for(double u : {0., 0.1, 0.25, 0.5, 0.75, 0.9, 1.})
+    {
+      for(double v : {0., 0.5, 1.})
+      {
+        for(int k = 0; k < 3; ++k)
+        {
+          EXPECT_NEAR(inserted.evaluate(u, v)[k], patch.evaluate(u, v)[k], 1e-12);
+        }
+      }
+    }
+  }
+}
+
+TEST(primal_nurbspatch, zero_weight_high_order_derivatives_on_nonuniform_spans)
+{
+  using Point = primal::Point<double, 3>;
+  using Vector = primal::Vector<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  const Point corner {0.1, 0.2, 0.3};
+  auto check_derivatives =
+    [&](const Patch& patch, double u, double v, double width_u, double width_v, int sign) {
+      EXPECT_EQ(patch.evaluate(u, v), corner);
+      Point eval;
+      Vector du, dv;
+      patch.evaluateFirstDerivatives(u, v, eval, du, dv);
+      EXPECT_EQ(eval, corner);
+      EXPECT_NEAR(du[0], sign / (2. * width_u), 1e-12);
+      EXPECT_NEAR(dv[1], sign / width_v, 1e-12);
+
+      axom::Array<Vector, 2> derivatives;
+      patch.evaluateDerivatives(u, v, 6, derivatives);
+      EXPECT_EQ(Point(derivatives(0, 0).array()), corner);
+      double expected_u = 1.;
+      double expected_v = 1.;
+      for(int k = 1; k <= 6; ++k)
+      {
+        expected_u *= double(sign * k) / (2. * width_u);
+        expected_v *= double(sign * k) / (2. * width_v);
+        EXPECT_NEAR(derivatives(k, 0)[0], expected_u, 1e-12);
+        EXPECT_NEAR(derivatives(0, k)[1], 2. * expected_v, 1e-12);
+      }
+      EXPECT_TRUE(std::isnan(derivatives(1, 1)[0]));
+      EXPECT_TRUE(std::isnan(derivatives(6, 1)[0]));
+
+      patch.evaluateDerivatives(u, v, 6, derivatives, true);
+      EXPECT_TRUE(std::isnan(derivatives(1, 1)[0]));
+      EXPECT_EQ(derivatives(6, 1), Vector(0.));
+    };
+
+  Patch patch(3, 3, 2, 2);
+  for(int i = 0; i < 3; ++i)
+  {
+    for(int j = 0; j < 3; ++j)
+    {
+      patch(i, j) = Point {double(i), double(j), double(i + j)};
+    }
+  }
+  patch(0, 0) = patch(1, 0) = patch(0, 1) = corner;
+  patch(2, 0) = Point {1.1, 0.2, 0.3};
+  patch(0, 2) = Point {0.1, 2.2, 0.3};
+  patch.makeRational();
+  patch.setWeight(0, 0, 0.);
+  patch.setKnots_u(axom::Array<double> {2., 2., 2., 5., 5., 5.}, 2);
+  patch.setKnots_v(axom::Array<double> {4., 4., 4., 8., 8., 8.}, 2);
+  ASSERT_TRUE(patch.isValidNURBS());
+  check_derivatives(patch, 2., 4., 3., 4., 1);
+
+  patch.reverseOrientation_u();
+  patch.reverseOrientation_v();
+  ASSERT_TRUE(patch.isValidNURBS());
+  check_derivatives(patch, 5., 8., 3., 4., -1);
+
+  // At intersecting full-multiplicity knots, use the right-hand span in
+  // each direction and keep derivatives in the original knot coordinates.
+  Patch joined(5, 5, 2, 2);
+  for(int i = 0; i < 5; ++i)
+  {
+    for(int j = 0; j < 5; ++j)
+    {
+      joined(i, j) = Point {double(i), double(j), double(i + j)};
+    }
+  }
+  joined(1, 2) = joined(2, 1) = joined(2, 2) = joined(3, 2) = joined(2, 3) = corner;
+  joined(4, 2) = Point {1.1, 0.2, 0.3};
+  joined(2, 4) = Point {0.1, 2.2, 0.3};
+  joined.makeRational();
+  joined.setWeight(2, 2, 0.);
+  joined.setKnots_u(axom::Array<double> {0., 0., 0., 2., 2., 5., 5., 5.}, 2);
+  joined.setKnots_v(axom::Array<double> {0., 0., 0., 4., 4., 8., 8., 8.}, 2);
+  ASSERT_TRUE(joined.isValidNURBS());
+  check_derivatives(joined, 2., 4., 3., 4., 1);
+}
+
+TEST(primal_nurbspatch, knot_insertion_with_zero_and_nonrational_weights)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  for(int mode : {0, 1, 2})
+  {
+    Patch patch(3, 3);
+    for(int i = 0; i < 4; ++i)
+    {
+      for(int j = 0; j < 4; ++j)
+      {
+        patch(i, j) = Point {double(i), double(j), 0.1 * i * j};
+      }
+    }
+    if(mode != 0)
+    {
+      patch.makeRational();
+      for(int i = 0; i < 4; ++i)
+      {
+        for(int j = 0; j < 4; ++j)
+        {
+          patch.setWeight(i, j, 1. + 0.1 * (i + j));
+        }
+      }
+    }
+    if(mode == 2)
+    {
+      for(int i : {1, 2})
+      {
+        for(int j : {1, 2})
+        {
+          patch.setWeight(i, j, 0.);
+        }
+      }
+    }
+    ASSERT_TRUE(patch.isValidNURBS());
+    Patch inserted = patch;
+    inserted.insertKnot_u(0.37);
+    inserted.insertKnot_v(0.43);
+    ASSERT_TRUE(inserted.isValidNURBS());
+    for(double u : {0., 0.2, 0.37, 0.7, 1.})
+    {
+      for(double v : {0., 0.3, 0.43, 0.8, 1.})
+      {
+        for(int n = 0; n < 3; ++n)
+        {
+          EXPECT_NEAR(inserted.evaluate(u, v)[n], patch.evaluate(u, v)[n], 1e-12);
+        }
+      }
+    }
+  }
+}
+
+TEST(primal_nurbspatch, isocurve_with_degree_zero_axis_and_zero_weight)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  Patch patch(2, 3, 0, 2);
+  for(int i = 0; i < 2; ++i)
+  {
+    for(int j = 0; j < 3; ++j)
+    {
+      patch(i, j) = Point {double(i), double(j), double(i + j)};
+    }
+  }
+  patch.makeRational();
+  patch.setWeight(0, 1, 0.);
+  ASSERT_TRUE(patch.isValidNURBS());
+  for(double u : {0., 0.25, 0.5, 0.75, 1.})
+  {
+    const auto curve = patch.isocurve_u(u);
+    ASSERT_TRUE(curve.isValidNURBS());
+    for(double v : {0., 0.3, 1.})
+    {
+      for(int n = 0; n < 3; ++n)
+      {
+        EXPECT_NEAR(curve.evaluate(v)[n], patch.evaluate(u, v)[n], 1e-12);
+      }
+    }
+  }
+}
+
+TEST(primal_nurbspatch, isocurves_with_zero_weight_interior_controls)
+{
+  using Point = primal::Point<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  // The zero row and column give each isocurve an inactive interior control.
+  // Positive boundary controls keep the surface and both isocurves valid.
+  Patch patch(4, 4, 2, 3);
+  for(int i = 0; i < 4; ++i)
+  {
+    for(int j = 0; j < 4; ++j)
+    {
+      patch(i, j) = Point {double(i), double(j), double(i * j)};
+    }
+  }
+  patch.makeRational();
+  for(int i = 0; i < 4; ++i)
+  {
+    patch.setWeight(i, 1, 0.);
+    patch.setWeight(1, i, 0.);
+  }
+  patch.setKnots_u(axom::Array<double> {0., 0., 0., 0.5, 1., 1., 1.}, 2);
+  ASSERT_TRUE(patch.isValidNURBS());
+
+  for(double u : {0.25, 0.5, 0.75})
+  {
+    const auto curve = patch.isocurve_u(u);
+    ASSERT_TRUE(curve.isValidNURBS());
+    EXPECT_EQ(curve.getWeight(1), 0.);
+    EXPECT_TRUE(patch.boundingBox().contains(curve[1]));
+    for(int n = 0; n < 3; ++n)
+    {
+      EXPECT_TRUE(std::isfinite(curve[1][n]));
+    }
+    for(double v : {0.15, 0.37, 0.7})
+    {
+      for(int n = 0; n < 3; ++n)
+      {
+        EXPECT_NEAR(curve.evaluate(v)[n], patch.evaluate(u, v)[n], 1e-12);
+      }
+    }
+  }
+
+  for(double v : {0.15, 0.37, 0.7})
+  {
+    const auto curve = patch.isocurve_v(v);
+    ASSERT_TRUE(curve.isValidNURBS());
+    EXPECT_EQ(curve.getWeight(1), 0.);
+    EXPECT_TRUE(patch.boundingBox().contains(curve[1]));
+    for(int n = 0; n < 3; ++n)
+    {
+      EXPECT_TRUE(std::isfinite(curve[1][n]));
+    }
+    for(double u : {0.25, 0.5, 0.75})
+    {
+      for(int n = 0; n < 3; ++n)
+      {
+        EXPECT_NEAR(curve.evaluate(u)[n], patch.evaluate(u, v)[n], 1e-12);
+      }
+    }
+  }
 }

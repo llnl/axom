@@ -91,7 +91,7 @@ public:
    * - indices 12-17: two Gregory tangent points for each edge.
    *
    * Boundary edge \a e is directed from corner `(e+1)%3` to corner `(e+2)%3`.
-   * Public corners 0, 1, 2 correspond to parameter locations (0,0), (1,0), (0,1).
+   * Vertices 0, 1, 2 correspond to parameter locations (0,0), (1,0), (0,1).
    * This order is counterclockwise and matches the Du x Dv surface orientation.
    * The control net uses this same order: boundary points and tangent pairs
    * follow counterclockwise edges, with points within each edge ordered from
@@ -203,7 +203,6 @@ public:
    *
    * \param [in] nodePositions ArrayView of the three corner positions
    * \param [in] nodeVectors ArrayView of the three corner normal vectors
-   * Entries are in counterclockwise parameter-plane order: (0,0), (1,0), (0,1).
    *
    * Deterministically compute hybrid cubic-quartic boundary control points and 
    * Gregory tangent points using local vertex information.
@@ -319,7 +318,7 @@ public:
   ///@}
 
   /*!
-   * \brief Returns the \a i-th corner point in counterclockwise parameter-plane order
+   * \brief Returns the \a i-th corner point, oriented ccw
    *
    * \param [in] i Corner index in `[0, 2]`
    */
@@ -330,7 +329,7 @@ public:
   }
 
   /*!
-   * \brief Returns the \a i-th corner point in counterclockwise parameter-plane order
+   * \brief Returns the \a i-th corner point, oriented ccw
    *
    * \param [in] i Corner index in `[0, 2]`
    */
@@ -347,9 +346,9 @@ public:
   PointType getVertex(int i) const { return getCorner(i); }
 
   /*!
-   * \brief Returns a Gregory tangent point for a counterclockwise edge
+   * \brief Returns a Gregory tangent point for an edge
    *
-   * \param [in] e Edge index in `[0, 2]`, using the corner order above
+   * \param [in] e Edge index in `[0, 2]`, oriented ccw
    * \param [in] t Tangent point index in `[0, 1]`
    */
   PointType& getTangent(int e, int t)
@@ -360,9 +359,9 @@ public:
   }
 
   /*!
-   * \brief Returns a Gregory tangent point for a counterclockwise edge
+   * \brief Returns a Gregory tangent point for an edge
    *
-   * \param [in] e Edge index in `[0, 2]`, using the corner order above
+   * \param [in] e Edge index in `[0, 2]`, oriented ccw
    * \param [in] t Tangent point index in `[0, 1]`
    */
   const PointType& getTangent(int e, int t) const
@@ -375,7 +374,7 @@ public:
   /*!
    * \brief Returns the two Gregory tangent points adjacent to a corner
    *
-   * \param [in] i Corner index in `[0, 2]`, using the corner order above
+   * \param [in] i Corner index in `[0, 2]`, oriented ccw
    * \param [out] v0 Tangent point from the preceding edge
    * \param [out] v1 Tangent point from the following edge
    */
@@ -387,7 +386,7 @@ public:
   }
 
   /*!
-   * \brief Returns a control point on a counterclockwise boundary edge
+   * \brief Returns a control point on a boundary edge
    *
    * \param [in] e Edge index in `[0, 2]`
    * \param [in] k Boundary point index in `[0, 4]`
@@ -400,7 +399,7 @@ public:
   }
 
   /*!
-   * \brief Returns a control point on a counterclockwise boundary edge
+   * \brief Returns a control point on a boundary edge
    *
    * \param [in] e Edge index in `[0, 2]`
    * \param [in] k Boundary point index in `[0, 4]`

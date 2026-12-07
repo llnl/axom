@@ -29,6 +29,7 @@
 #include "axom/primal/operators/detail/winding_number_2d_impl.hpp"
 #include "axom/primal/operators/detail/intersect_bezier_impl.hpp"
 
+#include <limits>
 #include <ostream>
 #include <math.h>
 
@@ -802,7 +803,13 @@ public:
   /// \brief Make nonrational by shrinking array of weights
   void makeNonrational() { m_weights.clear(); }
 
-  /// \brief Function to check if the NURBS surface is valid
+  /*!
+   * \brief Check knots, nonnegative weights, and continuity of every Bezier span.
+   *
+   * At a zero-weight span corner, the edge-adjacent weights must be positive
+   * and their control points must match the corner, as for BezierPatch.
+   * Limits at a shared zero-weight corner must agree across all incident spans.
+   */
   bool isValidNURBS() const
   {
     // Check monotonicity, open-ness, continuity of each knot vector
@@ -832,14 +839,48 @@ public:
         return false;
       }
 
-      // Weights must be positive
+      bool has_zero = false;
       for(int i = 0; i < weights_shape[0]; ++i)
       {
         for(int j = 0; j < weights_shape[1]; ++j)
         {
-          if(m_weights(i, j) <= 0.0)
+          if(!(m_weights(i, j) >= T(0))) return false;
+          has_zero = has_zero || m_weights(i, j) == T(0);
+        }
+      }
+      if(has_zero)
+      {
+        // NURBS controls can contribute to multiple spans. Check the actual
+        // Bezier control net on every span, not just the original grid corners.
+        const auto pieces = extractBezier();
+        const auto nu = m_knotvec_u.getNumKnotSpans();
+        const auto nv = m_knotvec_v.getNumKnotSpans();
+        for(axom::IndexType i = 0; i < nu; ++i)
+        {
+          for(axom::IndexType j = 0; j < nv; ++j)
           {
-            return false;
+            const auto& piece = pieces[i * nv + j];
+            if(!piece.isValidBezier())
+            {
+              return false;
+            }
+
+            for(int a = 0; a <= 1; ++a)
+            {
+              for(int b = 0; b <= 1; ++b)
+              {
+                const int u = a * deg_u;
+                const int v = b * deg_v;
+                if(piece.getWeight(u, v) != T(0)) continue;
+
+                // The local Bezier rules check each piece separately. At a
+                // shared zero-weight corner, also compare the incident pieces.
+                if(a == 0 && i > 0 && deg_u > 0 && pieces[(i - 1) * nv + j](deg_u, v) != piece(u, v))
+                  return false;
+                if(b == 0 && j > 0 && deg_v > 0 && pieces[i * nv + j - 1](u, deg_v) != piece(u, v))
+                  return false;
+              }
+            }
           }
         }
       }
@@ -888,12 +929,13 @@ public:
    * \param [in] vi The index of the weight in on the second axis
    * \param [in] weight The updated value of the weight
    * \pre Requires that the surface be rational
-   * \pre Requires that the weight be positive
+   * \pre Requires that the weight be nonnegative
+   * \warning A zero weight can make the patch invalid; call isValidNURBS().
    */
   void setWeight(axom::IndexType ui, axom::IndexType vi, T weight)
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(weight > 0);
+    SLIC_ASSERT(weight >= T(0));
 
     m_weights(ui, vi) = weight;
   }
@@ -1142,10 +1184,24 @@ public:
 
         for(int n = 0; n < NDIMS; ++n)
         {
-          newControlPoints(L, row)[n] =
-            tempControlPoints[0][n] / (isRationalPatch ? tempWeights[0] : 1.0);
-          newControlPoints(k + r - j - s, row)[n] =
-            tempControlPoints[p - j - s][n] / (isRationalPatch ? tempWeights[p - j - s] : 1.0);
+          if(!isRationalPatch)
+          {
+            newControlPoints(L, row)[n] = tempControlPoints[0][n];
+            newControlPoints(k + r - j - s, row)[n] = tempControlPoints[p - j - s][n];
+          }
+          else
+          {
+            // For rational surfaces, use the homogeneous control points.
+            // If the new weight is zero, the control point is "turned off",
+            //  so any choice results in the same geometric curve.
+            // To keep checks like boundingBox consistent, make it an existing control point.
+            newControlPoints(L, row)[n] = (tempWeights[0] == T(0))
+              ? m_controlPoints(k - p, row)[n]
+              : tempControlPoints[0][n] / tempWeights[0];
+            newControlPoints(k + r - j - s, row)[n] = (tempWeights[p - j - s] == T(0))
+              ? m_controlPoints(k - j - s, row)[n]
+              : tempControlPoints[p - j - s][n] / tempWeights[p - j - s];
+          }
         }
 
         if(isRationalPatch)
@@ -1155,13 +1211,21 @@ public:
         }
       }
 
-      // Load the remaining control points
+      // Project the remaining controls using the same zero-weight placeholders.
       for(int i = L + 1; i < k - s; ++i)
       {
         for(int n = 0; n < NDIMS; ++n)
         {
-          newControlPoints(i, row)[n] =
-            tempControlPoints[i - L][n] / (isRationalPatch ? tempWeights[i - L] : 1.0);
+          if(!isRationalPatch)
+          {
+            newControlPoints(i, row)[n] = tempControlPoints[i - L][n];
+          }
+          else
+          {
+            newControlPoints(i, row)[n] = (tempWeights[i - L] == T(0))
+              ? m_controlPoints(k - p + i - L, row)[n]
+              : tempControlPoints[i - L][n] / tempWeights[i - L];
+          }
         }
 
         if(isRationalPatch)
@@ -1171,10 +1235,38 @@ public:
       }
     }
 
+    // The above placeholder needs to be corrected to the left- and right-side limit of the surface
+    //  when the new knot u has multiplicity equal to the degree,
+    //  *and* if any existing knots v have multiplicity equal to the degree.
+    if(isRationalPatch && s + r == p)
+    {
+      const auto transverse_knots = m_knotvec_v.getUniqueKnots();
+      const int transverse_degree = m_knotvec_v.getDegree();
+      for(const T knot : transverse_knots)
+      {
+        // Check the multiplicity of any v knots
+        int multiplicity = 0;
+        const auto span = m_knotvec_v.findSpan(knot, multiplicity);
+        if(multiplicity < transverse_degree)
+        {
+          continue;
+        }
+
+        const auto index = knot == getMaxKnot_v() ? span : span - transverse_degree;
+        if(newWeights(k + r - p, index) == T(0))
+        {
+          newControlPoints(k + r - p, index) = evaluate(u, knot);
+        }
+      }
+    }
+
     // Update the knot vector and control points
     m_knotvec_u.insertKnotBySpan(k, u, r);
     m_controlPoints = newControlPoints;
     m_weights = newWeights;
+
+    // Restore exact corner/neighbor equalities after floating-point projection.
+    restoreZeroWeightContinuity();
 
     return k + r;
   }
@@ -1307,12 +1399,24 @@ public:
           }
         }
 
+        // As in u insertion, a zero homogeneous weight has no Cartesian
+        // projection. Retain a nearby control point as a finite placeholder.
         for(int n = 0; n < NDIMS; ++n)
         {
-          newControlPoints(col, L)[n] =
-            tempControlPoints[0][n] / (isRationalPatch ? tempWeights[0] : 1.0);
-          newControlPoints(col, k + r - j - s)[n] =
-            tempControlPoints[q - j - s][n] / (isRationalPatch ? tempWeights[q - j - s] : 1.0);
+          if(!isRationalPatch)
+          {
+            newControlPoints(col, L)[n] = tempControlPoints[0][n];
+            newControlPoints(col, k + r - j - s)[n] = tempControlPoints[q - j - s][n];
+          }
+          else
+          {
+            newControlPoints(col, L)[n] = (tempWeights[0] == T(0))
+              ? m_controlPoints(col, k - q)[n]
+              : tempControlPoints[0][n] / tempWeights[0];
+            newControlPoints(col, k + r - j - s)[n] = (tempWeights[q - j - s] == T(0))
+              ? m_controlPoints(col, k - j - s)[n]
+              : tempControlPoints[q - j - s][n] / tempWeights[q - j - s];
+          }
         }
 
         if(isRationalPatch)
@@ -1322,13 +1426,21 @@ public:
         }
       }
 
-      // Load the remaining control points
+      // Project the remaining controls using the same zero-weight placeholders.
       for(int i = L + 1; i < k - s; ++i)
       {
         for(int n = 0; n < NDIMS; ++n)
         {
-          newControlPoints(col, i)[n] =
-            tempControlPoints[i - L][n] / (isRationalPatch ? tempWeights[i - L] : 1.0);
+          if(!isRationalPatch)
+          {
+            newControlPoints(col, i)[n] = tempControlPoints[i - L][n];
+          }
+          else
+          {
+            newControlPoints(col, i)[n] = (tempWeights[i - L] == T(0))
+              ? m_controlPoints(col, k - q + i - L)[n]
+              : tempControlPoints[i - L][n] / tempWeights[i - L];
+          }
         }
 
         if(isRationalPatch)
@@ -1338,10 +1450,38 @@ public:
       }
     }
 
+    // The above placeholder needs to be corrected to the left- and right-side limit of the surface
+    //  when the new knot v has multiplicity equal to the degree,
+    //  *and* if any existing knots u have multiplicity equal to the degree.
+    if(isRationalPatch && s + r == q)
+    {
+      const auto transverse_knots = m_knotvec_u.getUniqueKnots();
+      const int transverse_degree = m_knotvec_u.getDegree();
+      for(const T knot : transverse_knots)
+      {
+        // Check the multiplicity of any u knots
+        int multiplicity = 0;
+        const auto span = m_knotvec_u.findSpan(knot, multiplicity);
+        if(multiplicity < transverse_degree)
+        {
+          continue;
+        }
+
+        const auto index = knot == getMaxKnot_u() ? span : span - transverse_degree;
+        if(newWeights(index, k + r - q) == T(0))
+        {
+          newControlPoints(index, k + r - q) = evaluate(knot, v);
+        }
+      }
+    }
+
     // Update the knot vector and control points
     m_knotvec_v.insertKnotBySpan(k, v, r);
     m_controlPoints = newControlPoints;
     m_weights = newWeights;
+
+    // Restore exact corner/neighbor equalities after floating-point projection.
+    restoreZeroWeightContinuity();
 
     return k + r;
   }
@@ -1661,8 +1801,11 @@ public:
    * \post If removeTrimmingCurves is false, the resulting patch will be trimmed.
    * 
    * \warning Method becomes numerically unstable for values of expansionAmount that are
-   *           a large fraction of the existing parameter size, or for rational patches 
+   *           a large fraction of the existing parameter size, or for rational patches
    *           with a large range of weights.
+   * 
+   * \pre Patches with zero boundary weights (currently) cannot be expanded with this method. 
+   *      A warning is issued and the patch is unchanged.
    */
   void expandParameterSpace(double expansionAmount_u,
                             double expansionAmount_v,
@@ -1674,6 +1817,31 @@ public:
                     "Expanding patch parameter space is numerically unstable "
                     "for values of expansionAmount that are a large fraction of "
                     "the patch's length in parameter space.");
+
+    // Homogeneous extrapolation from a zero boundary weight can produce a
+    // zero or negative new weight, so this expansion cannot safely project it.
+    // Check before modifying the trimming curves or the control net.
+    if(isRational())
+    {
+      const auto nu = getNumControlPoints_u();
+      const auto nv = getNumControlPoints_v();
+      for(axom::IndexType i = 0; i < nu; ++i)
+      {
+        if(m_weights(i, 0) == T(0) || m_weights(i, nv - 1) == T(0))
+        {
+          SLIC_WARNING("Cannot expand a NURBS patch with zero boundary weights");
+          return;
+        }
+      }
+      for(axom::IndexType j = 0; j < nv; ++j)
+      {
+        if(m_weights(0, j) == T(0) || m_weights(nu - 1, j) == T(0))
+        {
+          SLIC_WARNING("Cannot expand a NURBS patch with zero boundary weights");
+          return;
+        }
+      }
+    }
 
     if(removeTrimmingCurves)
     {
@@ -1701,13 +1869,18 @@ public:
     double min_weight = 0.0;
     if(isRational())
     {
+      // Interior zeros remain part of the original patch. They must not make
+      // the positive lower bound for the newly extrapolated weights zero.
       min_weight = m_weights(0, 0);
 
       for(int i = 0; i < n; ++i)
       {
         for(int j = 0; j < m; ++j)
         {
-          min_weight = axom::utilities::min(min_weight, m_weights(i, j));
+          if(m_weights(i, j) > T(0))
+          {
+            min_weight = axom::utilities::min(min_weight, m_weights(i, j));
+          }
         }
       }
 
@@ -1995,6 +2168,15 @@ public:
         Sw[NDIMS] += basis_funs_v[l] * temp[NDIMS];
       }
 
+      if(Sw[NDIMS] == T(0))
+      {
+        // At a valid zero-weight span corner, use the continuous Bezier
+        //  corner value instead of projecting the 0/0 homogeneous point.
+        // This is currently only handled by the `evaluateZeroWeightDerivatives` method
+        axom::Array<VectorType, 2> derivatives;
+        evaluateZeroWeightDerivatives(u, v, 0, derivatives, false);
+        return PointType(derivatives[0][0].array());
+      }
       // Project the point back to coordinate space
       for(int i = 0; i < NDIMS; ++i)
       {
@@ -2083,8 +2265,26 @@ public:
       c.makeRational();
     }
 
-    // Find the control points by evaluating each column of the patch
-    const auto span_u = m_knotvec_u.findSpan(u);
+    // A degree-zero axis or an interpolatory knot selects one control row.
+    // Copy it directly, including the points associated with zero weights.
+    int multiplicity = 0;
+    const auto span_u = m_knotvec_u.findSpan(u, multiplicity);
+    if(deg_u == 0 || multiplicity >= deg_u)
+    {
+      const auto index = u == getMaxKnot_u() ? span_u : span_u - deg_u;
+      for(axom::IndexType q = 0; q < patch_shape[1]; ++q)
+      {
+        c[q] = m_controlPoints(index, q);
+        if(isRationalPatch)
+        {
+          c.setWeight(q, m_weights(index, q));
+        }
+      }
+      c.setKnots(m_knotvec_v);
+      return c;
+    }
+
+    // Otherwise, find the control points by evaluating each column.
     const auto N_evals_u = m_knotvec_u.calculateBasisFunctionsBySpan(span_u, u);
     for(axom::IndexType q = 0; q < patch_shape[1]; ++q)
     {
@@ -2102,9 +2302,18 @@ public:
         H[NDIMS] += N_evals_u[j] * weight;
       }
 
-      for(int i = 0; i < NDIMS; ++i)
+      if(H[NDIMS] == T(0))
       {
-        c[q][i] = H[i] / H[NDIMS];
+        // A zero-weight control has no unique projection. Use an existing
+        // point from this span as a placeholder; endpoints are repaired below.
+        c[q] = m_controlPoints(span_u - deg_u, q);
+      }
+      else
+      {
+        for(int i = 0; i < NDIMS; ++i)
+        {
+          c[q][i] = H[i] / H[NDIMS];
+        }
       }
 
       if(isRationalPatch)
@@ -2114,6 +2323,21 @@ public:
     }
 
     c.setKnots(m_knotvec_v);
+
+    // A zero-weight endpoint must equal its positive-weight neighbor so that
+    // the isocurve interpolates its continuous endpoint limit.
+    if(isRationalPatch && c.getDegree() > 0)
+    {
+      const auto last = c.getNumControlPoints() - 1;
+      if(c.getWeight(0) == T(0) && c.getWeight(1) > T(0))
+      {
+        c[0] = c[1];
+      }
+      if(c.getWeight(last) == T(0) && c.getWeight(last - 1) > T(0))
+      {
+        c[last] = c[last - 1];
+      }
+    }
 
     return c;
   }
@@ -2154,8 +2378,25 @@ public:
       c.makeRational();
     }
 
-    // Find the control points by evaluating each row of the patch
-    const auto span_v = m_knotvec_v.findSpan(v);
+    // A degree-zero axis or an interpolatory knot selects one control column.
+    int multiplicity = 0;
+    const auto span_v = m_knotvec_v.findSpan(v, multiplicity);
+    if(deg_v == 0 || multiplicity >= deg_v)
+    {
+      const auto index = v == getMaxKnot_v() ? span_v : span_v - deg_v;
+      for(axom::IndexType p = 0; p < patch_shape[0]; ++p)
+      {
+        c[p] = m_controlPoints(p, index);
+        if(isRationalPatch)
+        {
+          c.setWeight(p, m_weights(p, index));
+        }
+      }
+      c.setKnots(m_knotvec_u);
+      return c;
+    }
+
+    // Otherwise, find the control points by evaluating each row.
     const auto N_evals_v = m_knotvec_v.calculateBasisFunctionsBySpan(span_v, v);
     for(axom::IndexType p = 0; p < patch_shape[0]; ++p)
     {
@@ -2173,9 +2414,17 @@ public:
         H[NDIMS] += N_evals_v[i] * weight;
       }
 
-      for(int j = 0; j < NDIMS; ++j)
+      if(H[NDIMS] == T(0))
       {
-        c[p][j] = H[j] / H[NDIMS];
+        // As in isocurve_u, keep an existing point as the zero-weight placeholder.
+        c[p] = m_controlPoints(p, span_v - deg_v);
+      }
+      else
+      {
+        for(int j = 0; j < NDIMS; ++j)
+        {
+          c[p][j] = H[j] / H[NDIMS];
+        }
       }
 
       if(isRationalPatch)
@@ -2185,6 +2434,19 @@ public:
     }
 
     c.setKnots(m_knotvec_u);
+    // Restore interpolation at zero-weight endpoints, as for isocurve_u.
+    if(isRationalPatch && c.getDegree() > 0)
+    {
+      const auto last = c.getNumControlPoints() - 1;
+      if(c.getWeight(0) == T(0) && c.getWeight(1) > T(0))
+      {
+        c[0] = c[1];
+      }
+      if(c.getWeight(last) == T(0) && c.getWeight(last - 1) > T(0))
+      {
+        c[last] = c[last - 1];
+      }
+    }
 
     return c;
   }
@@ -2216,6 +2478,11 @@ public:
    * 
    * Implementation adapted from Algorithm A3.6 on p. 111 of "The NURBS Book".
    * Rational derivatives from Algorithm A4.4 on p. 137 of "The NURBS Book".
+   * 
+   * At a zero-weight span corner, pure derivatives are derivatives of the
+   * incident edge curves. Mixed derivatives are generally undefined and are
+   * returned as NaN with a warning. At an interior knot the span on the right
+   * is selected independently for each parameter.
    * 
    * \pre Requires \a u, v be in the span of the knots (up to a small tolerance)
    * 
@@ -2292,6 +2559,14 @@ public:
           }
         }
       }
+    }
+
+    if(Awders[0][0][NDIMS] == T(0))
+    {
+      // Quotient formulas divide by the weight; use the incident Bezier
+      // edge curves for the limiting pure derivatives at this corner.
+      evaluateZeroWeightDerivatives(u, v, d, ders, evalByTotalOrder);
+      return;
     }
 
     // Compute the derivatives of the homogeneous surface
@@ -2445,6 +2720,15 @@ public:
     }
 
     const T w = isRationalPatch ? A00[NDIMS] : static_cast<T>(1);
+    if(w == T(0))
+    {
+      axom::Array<VectorType, 2> derivatives;
+      evaluateZeroWeightDerivatives(u, v, 1, derivatives, true);
+      eval = PointType(derivatives[0][0].array());
+      Du = derivatives[1][0];
+      Dv = derivatives[0][1];
+      return;
+    }
 
     for(int n = 0; n < NDIMS; ++n)
     {
@@ -2651,10 +2935,15 @@ public:
    * 
    * \pre We require evaluation of the patch at \a u and \a v (up to a small tolerance)
    * 
-   * \note If u/v is outside the knot span up this tolerance, it is clamped to the span
+   * \note If u/v is outside the knot span up this tolerance, it is clamped to the span.
+   * 
+   * At a zero-weight corner this returns the cross product of the edge derivatives;
+   * a surface normal may not exist there, so a warning is issued.
    */
   VectorType normal(T u, T v) const
   {
+    SLIC_WARNING_IF(isZeroWeightAt(u, v),
+                    "NURBSPatch surface normal is undefined at a zero-weight corner");
     PointType eval;
     VectorType Du, Dv;
     evaluateFirstDerivatives(u, v, eval, Du, Dv);
@@ -2871,10 +3160,10 @@ public:
       // Use these flags to define larger checks
       HasAllEdges = HasUminVertical | HasUmaxVertical | HasVminHorizontal | HasVmaxHorizontal,
       HasOppositeOrientations = HasHorizPosU | HasHorizNegU | HasVertPosV | HasVertNegV,
-      SeenAllCorners =
-        SeenCornerMinUMinV | SeenCornerMaxUMinV | SeenCornerMaxUMaxV | SeenCornerMinUMaxV,
-      ParityFlags =
-        ParityCornerMinUMinV | ParityCornerMaxUMinV | ParityCornerMaxUMaxV | ParityCornerMinUMaxV,
+      SeenAllCorners = SeenCornerMinUMinV | SeenCornerMaxUMinV | SeenCornerMaxUMaxV |
+        SeenCornerMinUMaxV,
+      ParityFlags = ParityCornerMinUMinV | ParityCornerMaxUMinV | ParityCornerMaxUMaxV |
+        ParityCornerMinUMaxV,
       TriviallyTrimmedFlags = HasAllEdges | HasOppositeOrientations | SeenAllCorners
     };
 
@@ -3214,7 +3503,8 @@ public:
    * 
    * Algorithm A5.7 on p. 177 of "The NURBS Book"
    * 
-   * \return An array of Bezier patches ordered lexicographically (in v, then u)
+   * \return An array of Bezier patches ordered by u span, then v span;
+   *         the index is `u_span * num_v_spans + v_span`.
    */
   axom::Array<BezierPatch<T, NDIMS>> extractBezier() const
   {
@@ -3228,6 +3518,8 @@ public:
     const auto q = getDegree_v();
     const auto kq = m_knotvec_v.getNumKnotSpans();
 
+    // First isolate each u span. A strip has p+1 controls in u and retains
+    // all m+1 control rows in v; the original v knots are used in the next pass.
     axom::Array<NURBSPatch<T, NDIMS>> strips(kp);
     for(axom::IndexType i = 0; i < strips.size(); ++i)
     {
@@ -3238,9 +3530,11 @@ public:
       }
     }
 
+    // Reuse the insertion coefficients in the u and v passes.
     axom::Array<T> alphas(axom::utilities::max(0, axom::utilities::max(p - 1, q - 1)));
 
-    // Do Bezier extraction on the u-axis, which returns a collection of Bezier strips
+    // Extract the u spans into strips. A degree-zero span is already a
+    // single control row, so it needs no knot insertion.
     if(p == 0)
     {
       for(int i = 0; i < n + 1; ++i)
@@ -3257,6 +3551,8 @@ public:
     }
     else
     {
+      // a is the left knot of the current span, b scans its right knot,
+      // and ns identifies the strip being assembled.
       int a = p;
       int b = p + 1;
       int ns = 0;
@@ -3275,7 +3571,7 @@ public:
 
       while(b < n + p + 1)
       {
-        // Get multiplicity of the knot
+        // Advance b to the last occurrence of this knot and count its multiplicity.
         int i = b;
         while(b < n + p + 1 && m_knotvec_u[b] == m_knotvec_u[b + 1])
         {
@@ -3285,7 +3581,8 @@ public:
 
         if(mult < p)
         {
-          // Get the numerator and the alphas
+          // Raise the right knot's multiplicity to p in the scratch control
+          // net, producing the Bezier controls for this span.
           T numer = m_knotvec_u[b] - m_knotvec_u[a];
 
           for(int j = p; j > mult; --j)
@@ -3293,7 +3590,7 @@ public:
             alphas[j - mult - 1] = numer / (m_knotvec_u[a + j] - m_knotvec_u[a]);
           }
 
-          // Do the knot insertion in place
+          // Apply the same knot insertion to every v control row.
           for(int j = 1; j <= p - mult; ++j)
           {
             int save = p - mult - j;
@@ -3312,17 +3609,43 @@ public:
                   strips[ns].setWeight(k, row, alpha * weight_k + (1.0 - alpha) * weight_km1);
                 }
 
-                for(int N = 0; N < NDIMS; ++N)
+                // Directly handle case where the surface has no weights,
+                //  or if the blended control point weight is positive.
+                // Otherwise, the zero weight doesn't need to be blended,
+                //  and the existing control point functions as a placeholder value
+                if(!isRationalPatch || strips[ns].getWeight(k, row) > T(0))
                 {
-                  strips[ns](k, row)[N] = (alpha * strips[ns](k, row)[N] * weight_k +
-                                           (1.0 - alpha) * strips[ns](k - 1, row)[N] * weight_km1) /
-                    (isRationalPatch ? strips[ns].getWeight(k, row) : 1.0);
+                  // If the first point has zero contribution to the blend,
+                  //  copy its value from the other one to maintain floating point equality
+                  if(alpha * weight_k == T(0))
+                  {
+                    strips[ns](k, row) = strips[ns](k - 1, row);
+                  }
+                  // If the second point has zero contribution (or the two values already match)
+                  //  there's nothing to do since the value is already correct
+                  else if((T(1) - alpha) * weight_km1 == T(0) ||
+                          strips[ns](k, row) == strips[ns](k - 1, row))
+                  {
+                  }
+                  // Otherwise, blend the points like normal
+                  else
+                  {
+                    for(int N = 0; N < NDIMS; ++N)
+                    {
+                      strips[ns](k, row)[N] =
+                        (alpha * strips[ns](k, row)[N] * weight_k +
+                         (1.0 - alpha) * strips[ns](k - 1, row)[N] * weight_km1) /
+                        (isRationalPatch ? strips[ns].getWeight(k, row) : 1.0);
+                    }
+                  }
                 }
               }
             }
 
             if(b < n + p + 1)
             {
+              // Save controls produced by insertion for the next strip;
+              // the last saved point is the shared boundary point.
               for(int row = 0; row <= m; ++row)
               {
                 strips[ns + 1](save, row) = strips[ns](p, row);
@@ -3339,6 +3662,7 @@ public:
 
         if(b < n + p + 1)
         {
+          // Fill the remaining controls of the next strip from the input net.
           for(int j = p - mult; j <= p; ++j)
           {
             for(int row = 0; row <= m; ++row)
@@ -3356,7 +3680,8 @@ public:
       }
     }
 
-    // For each strip, do Bezier extraction on the v-axis
+    // Extract the v spans of each strip into individual Bezier patches.
+    // Patches for the same u span are contiguous, with v varying fastest.
     axom::Array<BezierPatch<T, NDIMS>> beziers(kp * kq);
     for(axom::IndexType i = 0; i < beziers.size(); ++i)
     {
@@ -3373,7 +3698,7 @@ public:
       const axom::IndexType n_i = strip.getNumControlPoints_u() - 1;
       axom::IndexType nb = s_i * m_knotvec_v.getNumKnotSpans();
 
-      // Handle this case separately
+      // A degree-zero v span is already a single control column.
       if(q == 0)
       {
         for(int i = 0; i < m + 1; ++i)
@@ -3393,6 +3718,8 @@ public:
         continue;
       }
 
+      // As in the u pass, a and b delimit the current span, and nb is the
+      // patch being assembled. This pass applies insertion to every u column.
       int a = q;
       int b = q + 1;
 
@@ -3410,7 +3737,7 @@ public:
 
       while(b < m + q + 1)
       {
-        // Get multiplicity of the knot
+        // Advance b to the last occurrence of this knot and count its multiplicity.
         int i = b;
         while(b < m + q + 1 && m_knotvec_v[b] == m_knotvec_v[b + 1])
         {
@@ -3420,7 +3747,7 @@ public:
 
         if(mult < q)
         {
-          // Get the numerator and the alphas
+          // Raise the right knot's multiplicity to q in the scratch control net.
           T numer = m_knotvec_v[b] - m_knotvec_v[a];
 
           for(int j = q; j > mult; --j)
@@ -3447,17 +3774,43 @@ public:
                   beziers[nb].setWeight(col, k, alpha * weight_k + (1.0 - alpha) * weight_km1);
                 }
 
-                for(int N = 0; N < NDIMS; ++N)
+                // As before, directly handle case where the surface has no weights,
+                //  or if the blended control point weight is positive.
+                // Otherwise, the zero weight doesn't need to be blended,
+                //  and the existing control point functions as a placeholder value
+                if(!isRationalPatch || beziers[nb].getWeight(col, k) > T(0))
                 {
-                  beziers[nb](col, k)[N] = (alpha * beziers[nb](col, k)[N] * weight_k +
-                                            (1.0 - alpha) * beziers[nb](col, k - 1)[N] * weight_km1) /
-                    (isRationalPatch ? beziers[nb].getWeight(col, k) : 1.0);
+                  // If the first point has zero contribution to the blend,
+                  //  copy its value from the other one to maintain floating point equality
+                  if(alpha * weight_k == T(0))
+                  {
+                    beziers[nb](col, k) = beziers[nb](col, k - 1);
+                  }
+                  // If the second point has zero contribution (or the two values already match)
+                  //  there's nothing to do since the value is already correct
+                  else if((T(1) - alpha) * weight_km1 == T(0) ||
+                          beziers[nb](col, k) == beziers[nb](col, k - 1))
+                  {
+                  }
+                  // Otherwise, blend the points like normal
+                  else
+                  {
+                    for(int N = 0; N < NDIMS; ++N)
+                    {
+                      beziers[nb](col, k)[N] =
+                        (alpha * beziers[nb](col, k)[N] * weight_k +
+                         (1.0 - alpha) * beziers[nb](col, k - 1)[N] * weight_km1) /
+                        (isRationalPatch ? beziers[nb].getWeight(col, k) : 1.0);
+                    }
+                  }
                 }
               }
             }
 
             if(b < m + q + 1)
             {
+              // Save controls produced by insertion for the next patch;
+              // the last saved point is the shared boundary point.
               for(int col = 0; col <= n_i; ++col)
               {
                 beziers[nb + 1](col, save) = beziers[nb](col, q);
@@ -3474,6 +3827,7 @@ public:
 
         if(b < m + q + 1)
         {
+          // Fill the remaining controls of the next patch from the strip.
           for(int j = q - mult; j <= q; ++j)
           {
             for(int col = 0; col <= n_i; ++col)
@@ -3491,6 +3845,42 @@ public:
       }
     }
 
+    // Correct the placeholder value if the Bezier coordinate is an endpoint
+    //  that needs to match its neighbors.
+    if(isRationalPatch && p > 0 && q > 0)
+    {
+      const auto knots_u = m_knotvec_u.getUniqueKnots();
+      const auto knots_v = m_knotvec_v.getUniqueKnots();
+      for(axom::IndexType i = 0; i < kp; ++i)
+      {
+        for(axom::IndexType j = 0; j < kq; ++j)
+        {
+          auto& piece = beziers[i * kq + j];
+          for(int a = 0; a <= 1; ++a)
+          {
+            for(int b = 0; b <= 1; ++b)
+            {
+              const int u = a * p;
+              const int v = b * q;
+              if(piece.getWeight(u, v) != T(0))
+              {
+                continue;
+              }
+              const T ku = knots_u[i + a];
+              const T kv = knots_v[j + b];
+              int multiplicity_u = 0;
+              int multiplicity_v = 0;
+              m_knotvec_u.findSpan(ku, multiplicity_u);
+              m_knotvec_v.findSpan(kv, multiplicity_v);
+              if(multiplicity_u < p || multiplicity_v < q)
+              {
+                piece(u, v) = piece(u + (a == 0 ? 1 : -1), v);
+              }
+            }
+          }
+        }
+      }
+    }
     return beziers;
   }
 
@@ -4320,6 +4710,156 @@ public:
   }
 
 private:
+  bool isZeroWeightAt(T u, T v) const
+  {
+    if(!isRational())
+    {
+      return false;
+    }
+    u = axom::utilities::clampVal(u, getMinKnot_u(), getMaxKnot_u());
+    v = axom::utilities::clampVal(v, getMinKnot_v(), getMaxKnot_v());
+
+    // For a valid patch, a zero denominator can occur only at an
+    // interpolating knot in each nonzero-degree direction.
+    const int p = getDegree_u();
+    const int q = getDegree_v();
+    int multiplicity_u = 0;
+    int multiplicity_v = 0;
+    const auto span_u = m_knotvec_u.findSpan(u, multiplicity_u);
+    const auto span_v = m_knotvec_v.findSpan(v, multiplicity_v);
+    if(multiplicity_u < p || multiplicity_v < q)
+    {
+      return false;
+    }
+    const auto i = u == getMaxKnot_u() ? span_u : span_u - p;
+    const auto j = v == getMaxKnot_v() ? span_v : span_v - q;
+    return m_weights(i, j) == T(0);
+  }
+
+  // For valid input, insertion preserves each zero corner's equality with its
+  // positive-weight edge neighbors in exact arithmetic. Restore it after
+  // projection so roundoff does not invalidate the extracted Bezier patches.
+  void restoreZeroWeightContinuity()
+  {
+    // A valid Bezier span with a degree-zero axis cannot have a zero-weight
+    // corner. Polynomial patches have no weights to repair.
+    if(!isRational() || getDegree_u() == 0 || getDegree_v() == 0)
+    {
+      return;
+    }
+
+    // Avoid evaluating basis functions when there are no zero weights.
+    bool has_zero = false;
+    for(const T weight : m_weights)
+    {
+      has_zero = has_zero || weight == T(0);
+    }
+    if(!has_zero)
+    {
+      return;
+    }
+
+    const auto knots_u = m_knotvec_u.getUniqueKnots();
+    const auto knots_v = m_knotvec_v.getUniqueKnots();
+    const int degree_u = getDegree_u();
+    const int degree_v = getDegree_v();
+    for(const T u : knots_u)
+    {
+      // A clamped endpoint or an interior knot of multiplicity degree has
+      // one nonzero B-spline basis function in this direction.
+      int multiplicity_u = 0;
+      const auto span_u = m_knotvec_u.findSpan(u, multiplicity_u);
+      if(multiplicity_u < degree_u)
+      {
+        continue;
+      }
+      // The last knot uses the left span; other knots use the right span.
+      const auto i = u == m_knotvec_u.getMaxKnot() ? span_u : span_u - degree_u;
+      for(const T v : knots_v)
+      {
+        // The same condition in v identifies a control point shared by the
+        // incident Bezier spans; blended knots need no grid-point repair.
+        int multiplicity_v = 0;
+        const auto span_v = m_knotvec_v.findSpan(v, multiplicity_v);
+        if(multiplicity_v < degree_v)
+        {
+          continue;
+        }
+        const auto j = v == m_knotvec_v.getMaxKnot() ? span_v : span_v - degree_v;
+        if(m_weights(i, j) != T(0))
+        {
+          continue;
+        }
+
+        // Restore exact equality with each positive-weight edge neighbor.
+        // Boundary corners have fewer than four incident neighbors.
+        if(i > 0 && m_weights(i - 1, j) > T(0))
+        {
+          m_controlPoints(i - 1, j) = m_controlPoints(i, j);
+        }
+        if(i + 1 < getNumControlPoints_u() && m_weights(i + 1, j) > T(0))
+        {
+          m_controlPoints(i + 1, j) = m_controlPoints(i, j);
+        }
+        if(j > 0 && m_weights(i, j - 1) > T(0))
+        {
+          m_controlPoints(i, j - 1) = m_controlPoints(i, j);
+        }
+        if(j + 1 < getNumControlPoints_v() && m_weights(i, j + 1) > T(0))
+        {
+          m_controlPoints(i, j + 1) = m_controlPoints(i, j);
+        }
+      }
+    }
+  }
+
+  // Evaluate the incident edge curves at a removable zero-weight vertex.
+  // Mixed derivatives need not exist even when the patch is continuous.
+  void evaluateZeroWeightDerivatives(T u,
+                                     T v,
+                                     int d,
+                                     axom::Array<VectorType, 2>& ders,
+                                     bool total_order) const
+  {
+    // Get pure derivatives from the underlying isocurve, which already handles zero weights.
+    const auto curve_u = isocurve_v(v);
+    PointType point_u;
+    axom::Array<VectorType> deriv_u;
+
+    // Gets the evaluation point first, and derivatives if requested
+    curve_u.evaluateDerivatives(u, d, point_u, deriv_u);
+    ders.resize(d + 1, d + 1);
+    ders.fill(VectorType(0.0));
+    ders[0][0] = VectorType(point_u.array());
+
+    // Then compute any derivatives from the other isocurve
+    if(d > 0)
+    {
+      const auto curve_v = isocurve_u(u);
+      PointType point_v;
+      axom::Array<VectorType> deriv_v;
+      curve_v.evaluateDerivatives(v, d, point_v, deriv_v);
+      for(int k = 1; k <= d; ++k)
+      {
+        ders[k][0] = deriv_u[k - 1];
+        ders[0][k] = deriv_v[k - 1];
+      }
+    }
+
+    for(int i = 1; i <= d; ++i)
+    {
+      for(int j = 1; j <= d && (!total_order || i + j <= d); ++j)
+      {
+        SLIC_WARNING_ONCE("NURBSPatch mixed derivative is undefined at a zero-weight corner");
+
+        for(int n = 0; n < NDIMS; ++n)
+        {
+          ders[i][j][n] = std::numeric_limits<T>::quiet_NaN();
+        }
+      }
+    }
+  }
+
   /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in x
   /// \warning Does not check that the resulting curves are valid
   void rescaleTrimmingCurves_u(T a, T b, T c, T d)

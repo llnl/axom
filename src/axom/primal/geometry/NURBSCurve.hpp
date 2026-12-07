@@ -54,7 +54,11 @@ std::ostream& operator<<(std::ostream& os, const NURBSCurve<T, NDIMS>& bCurve);
  *
  * A NURBS curve has degree `p`, `n+1` control points, optionally `n+1` weights, 
  * and a knot vector of length `k+1`. A valid curve has k+1 = n+p+2
- * The curve must be open (clamped on each end) and continuous (unless p = 0)
+ * The curve must be open (clamped on each end) and continuous (unless p = 0).
+ * Rational weights are nonnegative. 
+ * In each extracted Bezier span, a zeroendpoint weight requires a positive adjacent 
+ * weight and equal endpoint and adjacent control points. 
+ * Adjacent spans must have matching endpoint values at a zero-weight knot of maximum multiplicity. 
  * 
  * Polynomial (Nonrational) NURBS curves are identified by an empty weights array.
  */
@@ -566,7 +570,7 @@ public:
   /// \brief Make nonrational. If already rational, do nothing
   void makeNonrational() { m_weights.resize(0); }
 
-  /// \brief Function to check if the NURBS curve is valid
+  /// \brief Check knots, nonnegative weights, and continuity of every Bezier span.
   bool isValidNURBS() const
   {
     // Check monotonicity, open-ness, continuity
@@ -590,12 +594,33 @@ public:
         return false;
       }
 
+      bool has_zero = false;
       for(int i = 0; i < m_weights.size(); ++i)
       {
-        if(m_weights[i] <= 0)
+        if(!(m_weights[i] >= T(0)))
         {
-          // Weights must be positive
           return false;
+        }
+        has_zero = has_zero || m_weights[i] == T(0);
+      }
+      if(has_zero)
+      {
+        // A NURBS control point can contribute to several spans. Extraction
+        // forms the actual Bezier controls and weights on each span, where the
+        // endpoint rules can be applied directly.
+        const auto pieces = extractBezier();
+        for(axom::IndexType i = 0; i < pieces.size(); ++i)
+        {
+          if(!pieces[i].isValidBezier())
+          {
+            return false;
+          }
+          // Valid pieces can still have different limits at a shared
+          // zero-weight knot; require the two endpoint values to agree.
+          if(i > 0 && p > 0 && pieces[i].getWeight(0) == T(0) && pieces[i - 1][p] != pieces[i][0])
+          {
+            return false;
+          }
         }
       }
     }
@@ -655,12 +680,13 @@ public:
    * \param [in] idx The index of the weight
    * \param [in] weight The updated value of the weight
    * 
-   * \pre Requires that the curve be rational, and the weight be rational
+   * \pre Requires that the curve be rational and the weight be nonnegative
+   * \warning A zero weight can make the curve invalid; call isValidNURBS().
    */
   void setWeight(axom::IndexType idx, T weight)
   {
     SLIC_ASSERT(isRational());
-    SLIC_ASSERT(weight > 0);
+    SLIC_ASSERT(weight >= T(0));
 
     m_weights[idx] = weight;
   }
@@ -927,9 +953,24 @@ public:
 
       for(int N = 0; N < NDIMS; ++N)
       {
-        newControlPoints[L][N] = tempControlPoints[0][N] / (isRational ? tempWeights[0] : 1.0);
-        newControlPoints[span + r - j - s][N] =
-          tempControlPoints[p - j - s][N] / (isRational ? tempWeights[p - j - s] : 1.0);
+        if(!isRational)
+        {
+          newControlPoints[L][N] = tempControlPoints[0][N];
+          newControlPoints[span + r - j - s][N] = tempControlPoints[p - j - s][N];
+        }
+        else
+        {
+          // For rational curves, use the homogeneous control points.
+          // If the new weight is zero, the control point is "turned off",
+          //  so any choice results in the same geometric curve.
+          // To keep checks like boundingBox consistent, make it an existing control point.
+          newControlPoints[L][N] = (tempWeights[0] == T(0))
+            ? m_controlPoints[span - p][N]
+            : tempControlPoints[0][N] / tempWeights[0];
+          newControlPoints[span + r - j - s][N] = (tempWeights[p - j - s] == T(0))
+            ? m_controlPoints[span - j - s][N]
+            : tempControlPoints[p - j - s][N] / tempWeights[p - j - s];
+        }
       }
 
       if(isRational)
@@ -943,8 +984,17 @@ public:
     {
       for(int N = 0; N < NDIMS; ++N)
       {
-        newControlPoints[i][N] =
-          tempControlPoints[i - L][N] / (isRational ? tempWeights[i - L] : 1.0);
+        if(!isRational)
+        {
+          newControlPoints[i][N] = tempControlPoints[i - L][N];
+        }
+        else
+        {
+          // Again, if the new weight would be zero, use a nearby control point
+          newControlPoints[i][N] =
+            (tempWeights[i - L] == T(0)) ? m_controlPoints[span - p + i - L][N]
+                                         : tempControlPoints[i - L][N] / tempWeights[i - L];
+        }
       }
 
       if(isRational)
@@ -953,10 +1003,20 @@ public:
       }
     }
 
+    // If the new multiplicity is p, the new control point interpolates the curve,
+    // so we use the original curve's value at `t` to set the control point.
+    if(isRational && s + r == p && newWeights[span + r - p] == T(0))
+    {
+      newControlPoints[span + r - p] = evaluate(t);
+    }
+
     // Update the knot vector and control points
     m_knotvec.insertKnotBySpan(span, t, r);
     m_controlPoints = newControlPoints;
     m_weights = newWeights;
+
+    // Reestablish exact endpoint/neighbor equality after floating-point projection.
+    restoreZeroWeightContinuity();
 
     return span + r;
   }
@@ -1005,6 +1065,14 @@ public:
         H[NDIMS] += N_evals[j] * weight;
       }
 
+      if(H[NDIMS] == T(0))
+      {
+        // The rational expression is 0/0 at a valid zero-weight endpoint.
+        // The derivative path cancels the common factor and returns its limit.
+        axom::Array<VectorType> derivatives;
+        evaluateDerivatives(t, 0, P, derivatives);
+        return P;
+      }
       for(int i = 0; i < NDIMS; ++i)
       {
         P[i] = H[i] / H[NDIMS];
@@ -1120,7 +1188,8 @@ public:
    * 
    * \pre Requires \a t in the span of the knots (up to a small tolerance)
    * 
-   * \note If t is outside the knot span up to this tolerance, it is clamped to the span
+   * \note If t is outside the knot span up to this tolerance, it is clamped to the span.
+   * At an interior knot, derivatives are taken from the span on the right.
    */
   void evaluateDerivatives(T t, int d, PointType& eval, axom::Array<VectorType>& ders) const
   {
@@ -1137,10 +1206,11 @@ public:
     thread_local typename KnotVector<T>::DerivativeBasisWorkspace basis_workspace;
     const auto N_evals = m_knotvec.derivativeBasisFunctionsBySpan(span, t, du, basis_workspace);
 
-    // Store w(u) in Awders[NDIMS][0], w'(u) in Awders[NDIMS][1], ...
-    axom::Array<Point<T, NDIMS + 1>> Awders(d + 1);
+    // Store w(t), w'(t), ... in Awders[0][NDIMS], Awders[1][NDIMS], ...
+    axom::Array<Point<T, NDIMS + 1>> Awders(d + 2);
+    Awders.fill(Point<T, NDIMS + 1>::zero());
 
-    // Compute the homogenous point and its d derivatives
+    // Compute the homogeneous point and its derivatives.
     for(int k = 0; k <= du; k++)
     {
       Point<T, NDIMS + 1> Pw(0.0);
@@ -1173,11 +1243,65 @@ public:
       }
     }
 
+    const bool zero_weight = Awders[0][NDIMS] == T(0);
+    axom::IndexType endpoint = 0;
+    if(zero_weight)
+    {
+      // For a valid curve, a zero rational denominator occurs at an interpolating
+      // knot: an endpoint or an interior knot of multiplicity p.
+      int multiplicity = 0;
+      const auto endpoint_span = m_knotvec.findSpan(t, multiplicity);
+      SLIC_ASSERT(isCurveRational && p > 0 && multiplicity >= p);
+      endpoint = t == getMaxKnot() ? endpoint_span : endpoint_span - p;
+
+      // One additional homogeneous derivative is needed after cancellation,
+      //  assuming the requested derivative is lower than the degree
+      if(d + 1 <= p)
+      {
+        const auto extra_basis =
+          m_knotvec.derivativeBasisFunctionsBySpan(span, t, d + 1, basis_workspace);
+        for(int j = 0; j <= p; ++j)
+        {
+          const auto offset = span - p + j;
+          const T weight = isCurveRational ? m_weights[offset] : T(1);
+          for(int i = 0; i < NDIMS; ++i)
+          {
+            Awders[d + 1][i] += extra_basis[d + 1][j] * weight * m_controlPoints[offset][i];
+          }
+          Awders[d + 1][NDIMS] += extra_basis[d + 1][j] * weight;
+        }
+      }
+      SLIC_ASSERT(Awders[1][NDIMS] != T(0));
+
+      // If H(t) = (t - t0) * G(t), then G^(k)(t0) =
+      // H^(k+1)(t0)/(k+1). Set this, then use the usual rational recurrence on G.
+      for(int k = 0; k <= d; ++k)
+      {
+        for(int i = 0; i <= NDIMS; ++i)
+        {
+          Awders[k][i] = Awders[k + 1][i] / T(k + 1);
+        }
+      }
+    }
+
     // Separate k = 0 case
     Point<T, NDIMS + 1> v = Awders[0];
-    for(int i = 0; i < NDIMS; ++i)
+    if(zero_weight)
     {
-      eval[i] = v[i] / Awders[0][NDIMS];
+      // Preserve exact interpolation at a zero-weight endpoint.
+      eval = m_controlPoints[endpoint];
+    }
+    else
+    {
+      for(int i = 0; i < NDIMS; ++i)
+      {
+        eval[i] = v[i] / Awders[0][NDIMS];
+      }
+    }
+
+    if(d == 0)
+    {
+      return;
     }
 
     // Separate k = 1 case
@@ -1412,11 +1536,25 @@ public:
               beziers[nb].setWeight(k, alpha * weight_k + (1.0 - alpha) * weight_km1);
             }
 
-            for(int N = 0; N < NDIMS; ++N)
+            // A zero blended weight has no unique Cartesian point; retain the
+            // existing placeholder. Copy a sole contributing point exactly,
+            // and leave equal points unchanged, to preserve endpoint equality.
+            const T new_weight = isCurveRational ? beziers[nb].getWeight(k) : T(1);
+            if(new_weight > T(0))
             {
-              beziers[nb][k][N] = (alpha * beziers[nb][k][N] * weight_k +
-                                   (1.0 - alpha) * beziers[nb][k - 1][N] * weight_km1) /
-                (isCurveRational ? beziers[nb].getWeight(k) : 1.0);
+              if(alpha * weight_k == T(0))
+              {
+                beziers[nb][k] = beziers[nb][k - 1];
+              }
+              else if((T(1) - alpha) * weight_km1 != T(0) && beziers[nb][k] != beziers[nb][k - 1])
+              {
+                for(int N = 0; N < NDIMS; ++N)
+                {
+                  beziers[nb][k][N] = (alpha * beziers[nb][k][N] * weight_k +
+                                       (1.0 - alpha) * beziers[nb][k - 1][N] * weight_km1) /
+                    new_weight;
+                }
+              }
             }
           }
 
@@ -1448,6 +1586,29 @@ public:
       }
     }
 
+    // A zero-weight knot formed from several basis functions has no single
+    // original control point to use as its Bezier endpoint. Give each piece
+    // its adjacent point; validation still checks the adjacent weight and
+    // whether the two pieces agree at the knot.
+    if(isCurveRational && p > 0)
+    {
+      const auto knots = m_knotvec.getUniqueKnots();
+      for(axom::IndexType i = 1; i + 1 < knots.size(); ++i)
+      {
+        const auto span = m_knotvec.findSpan(knots[i]);
+        const auto basis = m_knotvec.calculateBasisFunctionsBySpan(span, knots[i]);
+        int active = 0;
+        for(int j = 0; j <= p; ++j)
+        {
+          active += basis[j] > T(0) ? 1 : 0;
+        }
+        if(active > 1 && beziers[i].getWeight(0) == T(0))
+        {
+          beziers[i - 1][p] = beziers[i - 1][p - 1];
+          beziers[i][0] = beziers[i][1];
+        }
+      }
+    }
     return beziers;
   }
 
@@ -1554,6 +1715,63 @@ public:
   }
 
 private:
+  // Although knot insertion for a valid curve preserves equality between 
+  //  a zero-weight point and its neighbors mathematically, 
+  //  we enforce this numerically too to avoid issues with roundoff. 
+  void restoreZeroWeightContinuity()
+  {
+    // A polynomial curve has no weights, and an order-zero Bezier span
+    // cannot have a valid zero-weight endpoint.
+    if(!isRational() || getDegree() == 0)
+    {
+      return;
+    }
+
+    // Avoid evaluating basis functions when there are no zero weights.
+    bool has_zero = false;
+    for(const T weight : m_weights)
+    {
+      has_zero = has_zero || weight == T(0);
+    }
+    if(!has_zero)
+    {
+      return;
+    }
+
+    // Identify any knots whose multiplicity is equal to the degree
+    const auto knots = m_knotvec.getUniqueKnots();
+    const int degree = getDegree();
+    for(const T knot : knots)
+    {
+      int multiplicity = 0;
+      const auto span = m_knotvec.findSpan(knot, multiplicity);
+      if(multiplicity < degree)
+      {
+        // Skip any knot which has lower degree, as these
+        //  are blended awau in the evaluation and don't need repair
+        continue;
+      }
+
+      // If the interpolating control point for this knot has non-zero weight,
+      //  nothing to do.
+      const auto index = knot == m_knotvec.getMaxKnot() ? span : span - degree;
+      if(m_weights[index] != T(0))
+      {
+        continue;
+      }
+
+      // Copy the endpoint to its positive-weight neighbors exactly
+      if(index > 0 && m_weights[index - 1] > T(0))
+      {
+        m_controlPoints[index - 1] = m_controlPoints[index];
+      }
+      if(index + 1 < m_weights.size() && m_weights[index + 1] > T(0))
+      {
+        m_controlPoints[index + 1] = m_controlPoints[index];
+      }
+    }
+  }
+
   CoordsVec m_controlPoints;
   WeightsVec m_weights;
   KnotVectorType m_knotvec;
