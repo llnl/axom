@@ -14,6 +14,7 @@
 #include "axom/bump/views/Shapes.hpp"
 #include "axom/bump/views/dispatch_utilities.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 
 #include <conduit/conduit_blueprint.hpp>
 
