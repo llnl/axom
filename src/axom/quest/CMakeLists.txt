@@ -140,6 +140,11 @@ endif()
 if(CONDUIT_FOUND)
     set(quest_marching_cubes_sources)
 
+    if(AXOM_ENABLE_BUMP)
+        list(APPEND quest_headers GregoryMesh.hpp)
+        list(APPEND quest_sources GregoryMesh.cpp)
+    endif()
+
     blt_list_append(
         TO       quest_headers
         ELEMENTS MarchingCubes.hpp
