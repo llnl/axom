@@ -16,6 +16,8 @@
 // gtest includes
 #include "gtest/gtest.h"
 
+#include <atomic>
+
 // Uncomment the following for debugging
 //#define VTK_DEBUG
 
@@ -106,7 +108,7 @@ void generate_aabbs(const mint::Mesh* mesh,
   mint::for_all_cells<exec_policy, xargs::coords>(
     mesh,
     [=] AXOM_HOST_DEVICE(IndexType cellIdx,
-                         numerics::Matrix<double> & coords,
+                         numerics::Matrix<double>& coords,
                          const IndexType* AXOM_UNUSED_PARAM(nodeIds)) {
       primal::BoundingBox<double, NDIMS> range;
 
@@ -160,7 +162,7 @@ void generate_aabbs_and_centroids(const mint::Mesh* mesh,
   mint::for_all_cells<exec_policy, xargs::coords>(
     mesh,
     [=] AXOM_HOST_DEVICE(IndexType cellIdx,
-                         numerics::Matrix<double> & coords,
+                         numerics::Matrix<double>& coords,
                          const IndexType* AXOM_UNUSED_PARAM(nodeIds)) {
       BoxType range;
       PointType sum;
@@ -1736,6 +1738,70 @@ TEST(spin_bvh, linear_bvh_traverse_leaves_zero_and_one_input)
   EXPECT_EQ(1, visited_leaves);
   EXPECT_EQ(0, visited_primitive_id);
 }
+
+//------------------------------------------------------------------------------
+// Checks traversal and reduction for padded BVH leaves
+template <typename ExecSpace>
+void check_small_bvh_padding()
+{
+  using BVHType = spin::BVH<2, ExecSpace, double>;
+  using BoxType = typename BVHType::BoxType;
+  using PointType = typename BVHType::PointType;
+  const int allocator_id = axom::execution_space<ExecSpace>::allocatorID();
+  const axom::Array<BoxType> boxes({BoxType(PointType {1., 2.}),
+                                    BoxType(PointType {2., 2.}),
+                                    BoxType(PointType {3., 2.}),
+                                    BoxType(PointType {4., 2.})},
+                                   allocator_id);
+  const auto accept_all = [](const PointType&, const BoxType&) { return true; };
+
+  for(const int size : {0, 1, 2, 4})
+  {
+    SCOPED_TRACE(size);
+    BVHType bvh;
+    const int result = size == 0 ? bvh.initialize(static_cast<const BoxType*>(nullptr), size)
+                                 : bvh.initialize(boxes.view(), size);
+    ASSERT_EQ(spin::BVH_BUILD_OK, result);
+    EXPECT_EQ(size != 0, bvh.getBounds().isValid());
+
+    // Accept every valid box so any padded leaf passed to the callback is visible.
+    int visited_count = 0;
+    int visited_mask = 0;
+    bvh.getTraverser().traverse_leaves(
+      PointType {1., 2.},
+      [&](std::int32_t id) {
+        ++visited_count;
+        EXPECT_GE(id, 0);
+        EXPECT_LT(id, size);
+        if(id >= 0 && id < size)
+        {
+          visited_mask |= 1 << id;
+        }
+      },
+      accept_all);
+    EXPECT_EQ(size, visited_count);
+    EXPECT_EQ((1 << size) - 1, visited_mask);
+
+    // Count reduction calls across both sequential and OpenMP execution.
+    std::atomic<int> action_calls {0};
+    const auto leaf_action = [&](std::int32_t id) -> axom::IndexType {
+      ++action_calls;
+      return id + 1;
+    };
+    const auto counts =
+      bvh.getTraverser().template reduce_leaves<ExecSpace, axom::IndexType>(leaf_action,
+                                                                            allocator_id);
+    ASSERT_GE(counts.size(), 2);
+    EXPECT_EQ(size * (size + 1) / 2, counts[0] + counts[1]);
+    EXPECT_EQ(size, action_calls.load());
+  }
+}
+
+TEST(spin_bvh, small_bvh_padding_sequential) { check_small_bvh_padding<axom::SEQ_EXEC>(); }
+
+#if defined(AXOM_USE_OPENMP) && defined(AXOM_USE_RAJA)
+TEST(spin_bvh, small_bvh_padding_omp) { check_small_bvh_padding<axom::OMP_EXEC>(); }
+#endif
 
 //------------------------------------------------------------------------------
 TEST(spin_bvh, construct2D_sequential)

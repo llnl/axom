@@ -13,6 +13,7 @@
 #include "axom/core/execution/for_all.hpp"
 #include "axom/core/execution/reductions.hpp"
 #include "axom/core/execution/sorts.hpp"
+#include "axom/core/execution/synchronize.hpp"
 #include "axom/core/AnnotationMacros.hpp"
 #include "axom/core/utilities/Utilities.hpp"
 #include "axom/core/utilities/BitUtilities.hpp"
@@ -581,6 +582,66 @@ void propagate_aabbs(RadixTree<FloatType, NDIMS>& data, int allocatorID)
 }
 
 //------------------------------------------------------------------------------
+/*!
+ * \brief Pad a tree with invalid leaves
+ *
+ * \param[in,out] radix_tree Tree containing the real leaves, if any.
+ * \param[in] leaf_count Number of real leaves (zero or one).
+ * \param[in] allocatorID Allocator for padded tree storage.
+ */
+template <typename ExecSpace, typename FloatType, int NDIMS>
+void pad_radix_tree(RadixTree<FloatType, NDIMS>& radix_tree, int leaf_count, int allocatorID)
+{
+  using BoxType = primal::BoundingBox<FloatType, NDIMS>;
+  RadixTree<FloatType, NDIMS> padded_tree;
+  padded_tree.allocate(2, allocatorID);
+
+  const auto old_aabbs = radix_tree.m_leaf_aabbs.view();
+  const auto old_keys = radix_tree.m_keys.view();
+  const auto old_leafs = radix_tree.m_leafs.view();
+  const auto padded_aabbs = padded_tree.m_leaf_aabbs.view();
+  const auto padded_keys = padded_tree.m_keys.view();
+  const auto padded_leafs = padded_tree.m_leafs.view();
+
+  for_all<ExecSpace>(2, [=] AXOM_HOST_DEVICE(IndexType i) {
+    if(i == 0 && leaf_count == 1)
+    {
+      padded_aabbs[i] = old_aabbs[0];
+      padded_keys[i] = old_keys[0];
+      padded_leafs[i] = old_leafs[0];
+    }
+    else
+    {
+      BoxType empty_box;
+      empty_box.clear();
+      padded_aabbs[i] = empty_box;
+      padded_keys[i] = leaf_count == 1 ? old_keys[0] : 0;
+      padded_leafs[i] = static_cast<std::int32_t>(i);
+    }
+  });
+
+  // Make sure any asynchronous execution space has finished before moving the tree
+  axom::synchronize<ExecSpace>();
+  radix_tree = std::move(padded_tree);
+}
+
+//------------------------------------------------------------------------------
+/*!
+ * \brief Build a radix tree from primitive bounding boxes.
+ *
+ * The primitive bounding boxes are scaled, spatially sorted using \a ordering,
+ * and used to construct the radix-tree topology and internal bounding boxes.
+ *
+ * \param[in] boxes Indexed collection of input primitive bounding boxes.
+ * \param[in] size Number of primitive bounding boxes in \a boxes.
+ * \param[out] bounds Bounds of the scaled input primitive bounding boxes.
+ * \param[out] radix_tree Radix tree populated with primitive leaves and hierarchy.
+ * \param[in] scale_factor Factor applied to each primitive bounding box.
+ * \param[in] allocatorID Allocator for radix-tree storage.
+ * \param[in] ordering Space-filling curve used to spatially order primitives.
+ *
+ * \pre \a size is nonnegative.
+ */
 template <typename ExecSpace, typename BoxIndexable, typename FloatType, int NDIMS>
 void build_radix_tree(const BoxIndexable boxes,
                       int size,
@@ -593,28 +654,35 @@ void build_radix_tree(const BoxIndexable boxes,
   AXOM_ANNOTATE_SCOPE("build_radix_tree");
 
   // sanity checks
-  SLIC_ASSERT(size > 0);
+  SLIC_ERROR_IF(size < 0, "spin: Negative number of bounding boxes");
 
-  radix_tree.allocate(size, allocatorID);
+  if(size > 0)
+  {
+    radix_tree.allocate(size, allocatorID);
+    // copy so we don't reorder the input
+    transform_boxes<ExecSpace>(boxes, radix_tree.m_leaf_aabbs.view(), size, scale_factor);
+    // evaluate global bounds
+    bounds = reduce<ExecSpace, FloatType, NDIMS>(radix_tree.m_leaf_aabbs, size);
 
-  // copy so we don't reorder the input
-  transform_boxes<ExecSpace>(boxes, radix_tree.m_leaf_aabbs.view(), size, scale_factor);
+    // Keep original box IDs when sorting so queries can return input indices.
+    get_spatial_keys<ExecSpace, FloatType, NDIMS>(radix_tree.m_leaf_aabbs,
+                                                  size,
+                                                  bounds,
+                                                  radix_tree.m_keys,
+                                                  ordering);
+    sort_spatial_keys<ExecSpace>(radix_tree.m_keys, size, radix_tree.m_leafs);
+    reorder<ExecSpace>(radix_tree.m_leafs, radix_tree.m_leaf_aabbs, size, allocatorID);
+  }
+  else
+  {
+    bounds.clear();
+  }
 
-  // evaluate global bounds
-  bounds = reduce<ExecSpace, FloatType, NDIMS>(radix_tree.m_leaf_aabbs, size);
-
-  // Keep original box IDs when sorting so queries can return input indices.
-  get_spatial_keys<ExecSpace, FloatType, NDIMS>(radix_tree.m_leaf_aabbs,
-                                                size,
-                                                bounds,
-                                                radix_tree.m_keys,
-                                                ordering);
-  sort_spatial_keys<ExecSpace>(radix_tree.m_keys, size, radix_tree.m_leafs);
-
-  reorder<ExecSpace>(radix_tree.m_leafs, radix_tree.m_leaf_aabbs, size, allocatorID);
-
-  build_tree<ExecSpace>(radix_tree);
-
+  if(size < 2)
+  {
+    pad_radix_tree<ExecSpace>(radix_tree, size, allocatorID);
+  }
+  z build_tree<ExecSpace>(radix_tree);
   propagate_aabbs<ExecSpace>(radix_tree, allocatorID);
 }
 

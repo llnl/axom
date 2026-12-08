@@ -486,44 +486,9 @@ int BVH<NDIMS, ExecSpace, FloatType, Impl>::initialize(const BoxIndexable boxes,
   static_assert(std::is_convertible<IterBase, BoxType>::value,
                 "Iterator must return objects convertible to primal::BoundingBox.");
 
-  // STEP 1: Allocate a BVH, potentially deleting the existing BVH if it exists
+  // Allocate a BVH, potentially deleting the existing BVH if it exists.
   m_bvh.reset(new ImplType);
-
-  // STEP 1: Handle case when user supplied 0 or 1 bounding boxes.
-  BoxType* boxesptr = nullptr;
-  if(numBoxes <= 1)
-  {
-    const bool copyFirst = numBoxes == 1;
-    numBoxes = 2;
-    boxesptr = axom::allocate<BoxType>(numBoxes, m_AllocatorID);
-
-    // copy first box and add a fake 2nd box
-    for_all<ExecSpace>(2, [=] AXOM_HOST_DEVICE(IndexType i) {
-      if(copyFirst && i == 0)
-      {
-        boxesptr[i] = boxes[i];
-      }
-      else
-      {
-        BoxType empty_box;
-        // Make the box invalid.
-        empty_box.clear();
-        boxesptr[i] = empty_box;
-      }
-    });
-    build(boxesptr, numBoxes, parameters);
-  }
-  else
-  {
-    build(boxes, numBoxes, parameters);
-  }
-
-  // STEP 5: deallocate boxesptr if user supplied a single box
-  if(boxesptr)
-  {
-    SLIC_ASSERT(boxesptr != nullptr);
-    axom::deallocate(boxesptr);
-  }
+  build(boxes, numBoxes, parameters);
   return BVH_BUILD_OK;
 }
 
