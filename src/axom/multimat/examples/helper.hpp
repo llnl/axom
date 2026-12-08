@@ -461,15 +461,16 @@ void read_vol_frac_matrix_file(std::string filename,
                                  ratio_percent(ncells * nmats - mixed_frac_count, ncells * nmats));
   std::cout << axom::fmt::format("{} percent of the frac are pure\n",
                                  ratio_percent(pure_frac_count, ncells));
-  std::cout << axom::fmt::format("1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
-                                 onematcell,
-                                 twomatcell,
-                                 threematcell,
-                                 fourmatcell,
-                                 fiveplusmatcell);
-  std::cout << axom::fmt::format("Total cells {}\n\n",
-                                 onematcell + 2 * twomatcell + 3 * threematcell +
-                                   4 * fourmatcell + 5 * fiveplusmatcell);
+  std::cout << axom::fmt::format(
+    "1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
+    onematcell,
+    twomatcell,
+    threematcell,
+    fourmatcell,
+    fiveplusmatcell);
+  std::cout << axom::fmt::format(
+    "Total cells {}\n\n",
+    onematcell + 2 * twomatcell + 3 * threematcell + 4 * fourmatcell + 5 * fiveplusmatcell);
 }
 
 void get_vol_frac_matrix_rand(int& ncells,
@@ -668,15 +669,16 @@ void get_vol_frac_matrix_rand(int& ncells,
                                  ratio_percent(ncells * nmats - mixed_frac_count, ncells * nmats));
   std::cout << axom::fmt::format("{} percent of the frac are pure\n",
                                  ratio_percent(pure_frac_count, ncells));
-  std::cout << axom::fmt::format("1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
-                                 onematcell,
-                                 twomatcell,
-                                 threematcell,
-                                 fourmatcell,
-                                 fiveplusmatcell);
-  std::cout << axom::fmt::format("Total cells {}\n\n",
-                                 onematcell + 2 * twomatcell + 3 * threematcell +
-                                   4 * fourmatcell + 5 * fiveplusmatcell);
+  std::cout << axom::fmt::format(
+    "1 matcell {} 2 matcell {} 3 matcell {} 4 matcell {} 5 matcell {}\n\n",
+    onematcell,
+    twomatcell,
+    threematcell,
+    fourmatcell,
+    fiveplusmatcell);
+  std::cout << axom::fmt::format(
+    "Total cells {}\n\n",
+    onematcell + 2 * twomatcell + 3 * threematcell + 4 * fourmatcell + 5 * fiveplusmatcell);
 }
 
 void get_neighbors(int ncells, int nnbrs_max, std::vector<int>& num_nbrs, std::vector<int>& nbrs)

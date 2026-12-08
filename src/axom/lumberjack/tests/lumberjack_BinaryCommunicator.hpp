@@ -61,7 +61,7 @@ TEST(lumberjack_BinaryCommunicator, basic)
   std::vector<const char*> receivedPackedMessages;
   c.push(packedMessage, receivedPackedMessages);
   EXPECT_EQ(std::string_view {packedMessage}, std::string_view {origS});  // Message shouldn't be
-                                                       // altered
+                                                                          // altered
 
   // Calculate how many children/messages you should have at this rank
   int numChildren = 0;

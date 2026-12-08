@@ -889,8 +889,8 @@ void MFEMSidreDataCollection::createMeshBlueprintAdjacencies(bool hasBP)
     if(has_shared_elements && (num_gneighbors > 1))
     {
       const std::string group_name = axom::fmt::format("groups/g{}_{}",
-                                                        pmesh->gtopo.GetGroupMasterRank(gi),
-                                                        pmesh->gtopo.GetGroupMasterGroup(gi));
+                                                       pmesh->gtopo.GetGroupMasterRank(gi),
+                                                       pmesh->gtopo.GetGroupMasterGroup(gi));
       sidre::Group* group_grp = adjset_grp->createGroup(group_name);
 
       sidre::View* gneighbors_view =

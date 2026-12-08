@@ -14,7 +14,7 @@
 #include "axom/slic/streams/GenericOutputStream.hpp" /* logging to terminal */
 
 // C/C++ includes
-#include <string>       /* for C++ string */
+#include <string> /* for C++ string */
 #include <string_view>
 
 /*!
