@@ -507,9 +507,12 @@ void LinearBVH<FloatType, NDIMS, ExecSpace, LeafType>::buildImpl(const BoxIndexa
 {
   AXOM_ANNOTATE_SCOPE("build_bucketed_linear_bvh");
 
-  SLIC_ASSERT(numBoxes <= std::numeric_limits<std::int32_t>::max());
-  SLIC_ASSERT(maxBucketSize > 0);
-  SLIC_ASSERT(maxBucketSize <= std::numeric_limits<std::int32_t>::max());
+  SLIC_ERROR_IF(numBoxes < 0, "spin: Negative number of bounding boxes");
+  SLIC_ERROR_IF(numBoxes > std::numeric_limits<std::int32_t>::max(),
+                "spin: Number of bounding boxes exceeds the supported limit");
+  SLIC_ERROR_IF(maxBucketSize <= 0, "spin: Invalid bucket size");
+  SLIC_ERROR_IF(maxBucketSize > std::numeric_limits<std::int32_t>::max(),
+                "spin: Maximum bucket size exceeds the supported limit");
   const auto numBoxesInt = static_cast<std::int32_t>(numBoxes);
   const auto maxBucketSizeInt = static_cast<std::int32_t>(maxBucketSize);
 
@@ -817,7 +820,8 @@ public:
     auto action = std::forward<LeafAction>(leaf_action);
     auto leaf_action_wrapper =
       [=](std::int32_t, IndexType offset, IndexType size, const std::int32_t* primitive_ids) mutable {
-        action(axom::ArrayView<const std::int32_t>(primitive_ids + offset, size));
+        const auto* bucket_ids = offset == 0 ? primitive_ids : primitive_ids + offset;
+        action(axom::ArrayView<const std::int32_t>(bucket_ids, size));
       };
 
     traverse_tree(p, leaf_action_wrapper, std::forward<Predicate>(predicate));
@@ -842,7 +846,9 @@ public:
     const auto bucket_primitive_ids = m_bucket_primitive_ids;
     auto bucket_action = [=](std::int32_t bucket_id) mutable -> ValueType {
       const IndexType begin = bucket_offsets[bucket_id];
-      return action(axom::ArrayView<const std::int32_t>(bucket_primitive_ids.data() + begin,
+      const auto* primitive_ids = bucket_primitive_ids.data();
+      const auto* bucket_ids = begin == 0 ? primitive_ids : primitive_ids + begin;
+      return action(axom::ArrayView<const std::int32_t>(bucket_ids,
                                                         bucket_offsets[bucket_id + 1] - begin));
     };
 

@@ -14,7 +14,7 @@
  *   --benchmark_filter='spin_bvh/(build|query)/(seq|omp)/' \
  *   --benchmark_min_time=1s --benchmark_repetitions=5 \
  *   --benchmark_display_aggregates_only=true --benchmark_time_unit=ms |
- *   awk '$1 ~ /_median$/ { print $1, $2, $3 }'
+ *   awk '$1 ~ /_median$/ { print $1, $2, $3, $9 }'
  * \endcode
  * Use --benchmark_list_tests to see the available cases; omit the filter to run
  * every configured policy. CUDA and HIP cases require a corresponding GPU.
@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -209,6 +210,19 @@ void runBenchmark(benchmark::State& state, bool clustered, bool build)
     const axom::Array<axom::IndexType> host_counts(counts, host_allocator);
     const axom::Array<axom::IndexType> host_candidates(candidates, host_allocator);
     const auto hash = fingerprint(host_offsets, host_counts, host_candidates, box_count);
+
+    // Check each invocation against the first fingerprint for the same case.
+    static std::map<std::string, std::uint64_t> s_fingerprints;
+    const auto case_name =
+      state.name() + "/" + std::to_string(box_count) + "/" + std::to_string(query_count);
+    const auto result = s_fingerprints.emplace(case_name, hash);
+    if(result.first->second != hash)
+    {
+      throw std::runtime_error("Fingerprint changed: expected " +
+                               std::to_string(result.first->second) + ", got " +
+                               std::to_string(hash));
+    }
+
     state.SetLabel("fingerprint=" + std::to_string(hash));
     state.counters["candidates"] = static_cast<double>(host_candidates.size());
     state.SetItemsProcessed(state.iterations() * (build ? box_count : query_count));

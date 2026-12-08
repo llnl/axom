@@ -798,7 +798,7 @@ void build_shared_prefix_buckets(const RadixTree<FloatType, NDIMS>& primitive_tr
 {
   AXOM_ANNOTATE_SCOPE("create_shared_prefix_buckets");
   SLIC_ASSERT(primitive_tree.m_size > 0);
-  SLIC_ASSERT(max_bucket_size > 0);
+  SLIC_ERROR_IF(max_bucket_size <= 0, "spin: Invalid bucket size");
 
   Array<BucketRange> bucket_ranges;
   append_shared_prefix_buckets(primitive_tree.m_keys.view(),
@@ -840,7 +840,7 @@ void build_sequential_buckets(const RadixTree<FloatType, NDIMS>& primitive_tree,
 {
   AXOM_ANNOTATE_SCOPE("create_sequential_buckets");
   SLIC_ASSERT(primitive_tree.m_size > 0);
-  SLIC_ASSERT(max_bucket_size > 0);
+  SLIC_ERROR_IF(max_bucket_size <= 0, "spin: Invalid bucket size");
 
   Array<BucketRange> bucket_ranges;
   bucket_ranges.reserve((primitive_tree.m_size + max_bucket_size - 1) / max_bucket_size);
@@ -911,9 +911,7 @@ void pad_radix_tree(RadixTree<FloatType, NDIMS>& radix_tree, int leaf_count, int
  * \param[in] allocatorID Allocator for hierarchy storage.
  */
 template <typename ExecSpace, typename FloatType, int NDIMS>
-void build_radix_tree_hierarchy(RadixTree<FloatType, NDIMS>& radix_tree,
-                                int leaf_count,
-                                int allocatorID)
+void build_radix_tree_hierarchy(RadixTree<FloatType, NDIMS>& radix_tree, int leaf_count, int allocatorID)
 {
   if(leaf_count < 2)
   {
@@ -990,15 +988,18 @@ void build_bucketed_radix_tree(const BoxIndexable boxes,
                                              bucket_primitive_ids,
                                              allocatorID);
     }
-    else
+    else if(grouping == BucketedBVHGrouping::Sequential)
     {
-      SLIC_ASSERT(grouping == BucketedBVHGrouping::Sequential);
       build_sequential_buckets<ExecSpace>(primitive_tree,
                                           max_bucket_size,
                                           bucket_tree,
                                           bucket_offsets,
                                           bucket_primitive_ids,
                                           allocatorID);
+    }
+    else
+    {
+      SLIC_ERROR("spin: Unsupported BucketedBVHGrouping policy");
     }
     bucket_count = bucket_tree.m_size;
   }
