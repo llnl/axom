@@ -10,6 +10,7 @@
 
 #include "axom/config.hpp"
 #include "axom/core/Array.hpp"
+#include "axom/core/StackArray.hpp"
 #include "axom/core/numerics/quadrature.hpp"
 #include "axom/core/utilities/Utilities.hpp"
 
@@ -94,32 +95,104 @@ TEST(numerics_quadrature, gauss_legendre_math_check)
   }
 }
 
+/*!
+ * \brief Tests quadrature construction and consumption in an execution space.
+ * \tparam ExecSpace The execution space for rule consumption
+ */
 template <typename ExecSpace>
 struct test_device_quadrature
 {
+  /*!
+   * \brief Checks device access to nodes and weights against a host rule.
+   * \param [in] nodes The nodes to read in ExecSpace
+   * \param [in] weights The weights to read in ExecSpace
+   * \param [in] expected The host reference rule
+   * \param [in] allocID The allocator for kernel output
+   */
+  static void checkData(axom::ArrayView<const double> nodes,
+                        axom::ArrayView<const double> weights,
+                        const axom::numerics::QuadratureRule& expected,
+                        int allocID)
+  {
+    const int npts = expected.getNumPoints();
+    axom::Array<double, 2> output(axom::StackArray<axom::IndexType, 2> {{npts, 2}}, allocID);
+    const auto outputView = output.view();
+    axom::for_all<ExecSpace>(npts, [=] AXOM_HOST_DEVICE(axom::IndexType i) {
+      outputView(i, 0) = nodes[i];
+      outputView(i, 1) = weights[i];
+    });
+
+    const axom::Array<double, 2> hostOutput(output,
+                                            axom::execution_space<axom::SEQ_EXEC>::allocatorID());
+    for(int i = 0; i < npts; ++i)
+    {
+      EXPECT_DOUBLE_EQ(hostOutput(i, 0), expected.node(i));
+      EXPECT_DOUBLE_EQ(hostOutput(i, 1), expected.weight(i));
+    }
+  }
+
+  //! \brief Exercises cached and uncached construction for all rule families in ExecSpace.
   static void test()
   {
+    const int allocID = axom::execution_space<ExecSpace>::allocatorID();
+    const int hostID = axom::execution_space<axom::SEQ_EXEC>::allocatorID();
+    using ComputeRule = void (*)(int, axom::Array<double>&, axom::Array<double>&, int);
+    const axom::StackArray<ComputeRule, 6> computeRules {
+      {axom::numerics::compute_gauss_legendre_data,
+       axom::numerics::compute_gauss_lobatto_data,
+       axom::numerics::compute_open_uniform_data,
+       axom::numerics::compute_closed_uniform_data,
+       axom::numerics::compute_open_half_uniform_data,
+       axom::numerics::compute_closed_gl_data}};
+    const axom::StackArray<int, 6> pointCounts {{1, 2, 3, 4, 15, 2}};
+
+    // Small rules exercise early returns; larger rules exercise Newton iterations
+    // and construction of temporary Gauss-Legendre rules for interpolatory weights.
+    for(int family = 0; family < 6; ++family)
+    {
+      const auto type = static_cast<axom::numerics::QuadratureType>(family);
+      axom::Array<double> nodes;
+      axom::Array<double> weights;
+      for(const int npts : pointCounts)
+      {
+        SCOPED_TRACE(::testing::Message() << "family=" << family << ", npts=" << npts);
+        const auto expected = axom::numerics::get_quadrature_rule(type, npts, hostID);
+        const auto rule = axom::numerics::get_quadrature_rule(type, npts, allocID);
+        const auto cached = axom::numerics::get_quadrature_rule(type, npts, allocID);
+        EXPECT_EQ(rule.getNumPoints(), npts);
+        EXPECT_EQ(rule.nodes().data(), cached.nodes().data());
+        EXPECT_EQ(rule.weights().data(), cached.weights().data());
+        if(allocID != hostID)
+        {
+          EXPECT_NE(rule.nodes().data(), expected.nodes().data());
+          EXPECT_NE(rule.weights().data(), expected.weights().data());
+        }
+        checkData(rule.nodes(), rule.weights(), expected, allocID);
+
+        computeRules[family](npts, nodes, weights, allocID);
+        EXPECT_EQ(nodes.getAllocatorID(), allocID);
+        EXPECT_EQ(weights.getAllocatorID(), allocID);
+        EXPECT_EQ(nodes.size(), npts);
+        EXPECT_EQ(weights.size(), npts);
+        checkData(nodes.view(), weights.view(), expected, allocID);
+        // Exercise replacement in existing storage as well as growth and shrinkage.
+        nodes.fill(-1.0);
+        weights.fill(-1.0);
+        computeRules[family](npts, nodes, weights, allocID);
+        checkData(nodes.view(), weights.view(), expected, allocID);
+      }
+    }
+
     const int npts = 15;
-
-    // Create the rule with the proper allocator
-    int allocID;
-#if defined(AXOM_USE_UMPIRE) && defined(AXOM_USE_GPU)
-
-    // TODO QuadratureRule class needs to be ported for CUDA
-    constexpr bool on_device = axom::execution_space<ExecSpace>::onDevice();
-
-    allocID = on_device ? axom::getUmpireResourceAllocatorID(umpire::resource::Unified)
-                        : axom::execution_space<ExecSpace>::allocatorID();
-#else
-    allocID = axom::execution_space<ExecSpace>::allocatorID();
-#endif
-
     const auto rule = axom::numerics::get_gauss_legendre(npts, allocID);
 
-    // Use the rule in a lambda to integrate the volume under std::sin(pi * x) on [0, 1]
+    // Integrate sin(x) on [0, 1] using the rule's scalar accessors in the kernel.
     axom::ReduceSum<ExecSpace, double> quadrature_sum(0.0);
     axom::for_all<ExecSpace>(npts, [=] AXOM_HOST_DEVICE(axom::IndexType i) {
-      quadrature_sum += rule.weight(i) * sin(rule.node(i));
+      if(i < rule.getNumPoints())
+      {
+        quadrature_sum += rule.weight(i) * sin(rule.node(i));
+      }
     });
 
     EXPECT_NEAR(quadrature_sum.get(), 0.459697694132, 1e-6);
@@ -138,6 +211,52 @@ TEST(numerics_quadrature, get_nodes_cuda) { test_device_quadrature<axom::CUDA_EX
 
 #if defined(AXOM_RUNTIME_POLICY_USE_HIP)
 TEST(numerics_quadrature, get_nodes_hip) { test_device_quadrature<axom::HIP_EXEC<256>>::test(); }
+#endif
+
+#if defined(AXOM_USE_UMPIRE) && defined(AXOM_USE_GPU)
+TEST(numerics_quadrature, device_default_allocator)
+{
+  const int deviceID = axom::getUmpireResourceAllocatorID(umpire::resource::Device);
+  const int savedID = axom::getDefaultAllocatorID();
+  const int hostID = axom::execution_space<axom::SEQ_EXEC>::allocatorID();
+  axom::Array<double> nodes;
+  axom::Array<double> weights;
+
+  axom::setDefaultAllocator(deviceID);
+  axom::numerics::compute_gauss_legendre_data(2, nodes, weights);
+  axom::setDefaultAllocator(savedID);
+
+  EXPECT_EQ(nodes.getAllocatorID(), deviceID);
+  EXPECT_EQ(weights.getAllocatorID(), deviceID);
+  const axom::Array<double> hostNodes(nodes, hostID);
+  const axom::Array<double> hostWeights(weights, hostID);
+  const auto expected = axom::numerics::get_gauss_legendre(2, hostID);
+  for(int i = 0; i < 2; ++i)
+  {
+    EXPECT_DOUBLE_EQ(hostNodes[i], expected.node(i));
+    EXPECT_DOUBLE_EQ(hostWeights[i], expected.weight(i));
+  }
+
+  for(int family = 0; family < 6; ++family)
+  {
+    const auto type = static_cast<axom::numerics::QuadratureType>(family);
+    // Six points is deliberately absent from test_device_quadrature so each
+    // family constructs a fresh cached rule while the process default is DEVICE.
+    axom::setDefaultAllocator(deviceID);
+    const auto rule = axom::numerics::get_quadrature_rule(type, 6);
+    axom::setDefaultAllocator(savedID);
+    EXPECT_EQ(rule.nodes().getAllocatorID(), deviceID);
+    EXPECT_EQ(rule.weights().getAllocatorID(), deviceID);
+    const axom::Array<double> copiedNodes(rule.nodes(), hostID);
+    const axom::Array<double> copiedWeights(rule.weights(), hostID);
+    const auto reference = axom::numerics::get_quadrature_rule(type, 6, hostID);
+    for(int i = 0; i < 6; ++i)
+    {
+      EXPECT_DOUBLE_EQ(copiedNodes[i], reference.node(i));
+      EXPECT_DOUBLE_EQ(copiedWeights[i], reference.weight(i));
+    }
+  }
+}
 #endif
 
 namespace

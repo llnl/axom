@@ -6,8 +6,10 @@
 
 #include "axom/core/utilities/Utilities.hpp"
 #include "axom/core/Array.hpp"
+#include "axom/core/ArrayView.hpp"
 #include "axom/core/FlatMap.hpp"
 #include "axom/core/NumericLimits.hpp"
+#include "axom/core/StackArray.hpp"
 #include "axom/core/numerics/quadrature.hpp"
 
 // For math constants and includes
@@ -76,12 +78,23 @@ void compute_closed_gl_data(int npts,
 
 namespace
 {
+/*!
+ * \brief Owns the cached nodes and weights for a quadrature rule.
+ */
 struct RuleStorage
 {
+  //! \brief The quadrature nodes in the requested memory space.
   axom::Array<double> nodes;
+  //! \brief The quadrature weights in the requested memory space.
   axom::Array<double> weights;
 };
 
+/*!
+ * \brief Combines a point count and allocator ID into a rule cache key.
+ * \param [in] npts The number of quadrature points
+ * \param [in] allocatorID The allocator for the cached arrays
+ * \return The key identifying this point count and allocator
+ */
 std::uint64_t make_rule_key(int npts, int allocatorID)
 {
   const auto n = static_cast<std::uint64_t>(static_cast<std::uint32_t>(npts));
@@ -89,6 +102,16 @@ std::uint64_t make_rule_key(int npts, int allocatorID)
   return (a << 32) | n;
 }
 
+/*!
+ * \brief Finds or constructs cached rule storage under the cache mutex.
+ * \tparam ComputeRuleData The type of the rule construction function
+ * \param [in] npts The number of quadrature points
+ * \param [in] allocatorID The allocator for the cached arrays
+ * \param [in,out] rule_library The host-resident rule cache
+ * \param [in,out] rule_library_mutex The mutex protecting cache insertion
+ * \param [in] computeRuleData The function used to construct a missing rule
+ * \return The cached storage for this point count and allocator
+ */
 template <typename ComputeRuleData>
 RuleStorage& get_cached_rule_storage(int npts,
                                      int allocatorID,
@@ -106,6 +129,77 @@ RuleStorage& get_cached_rule_storage(int npts,
   }
 
   return it->second;
+}
+
+/*!
+ * \brief Prepares an output array without initializing values that will be overwritten.
+ * \param [in,out] array The output array, whose storage can be reused
+ * \param [in] npts The required number of entries
+ * \param [in] allocatorID The required allocator
+ * \pre npts >= 1
+ */
+void resize_rule_array(axom::Array<double>& array, int npts, int allocatorID)
+{
+  if(array.getAllocatorID() == allocatorID && array.capacity() >= npts)
+  {
+    array.resize(axom::ArrayOptions::Uninitialized {}, npts);
+  }
+  else
+  {
+    array = axom::Array<double>(axom::ArrayOptions::Uninitialized {}, npts, npts, allocatorID);
+  }
+}
+
+/*!
+ * \brief Constructs a rule on the host when its output allocator is device-only.
+ *
+ * \tparam ComputeRuleData The type of the existing rule construction function
+ * \param [in] npts The number of quadrature points
+ * \param [out] nodes The nodes in the requested memory space
+ * \param [out] weights The weights in the requested memory space
+ * \param [in] allocatorID The output allocator
+ * \param [in] computeRuleData The rule construction function to reuse on the host
+ * \return True if the output was constructed and copied, false for host-accessible memory
+ * \note Host arrays own the temporary data; read-only views describe the transfer inputs.
+ */
+template <typename ComputeRuleData>
+bool compute_rule_on_host(int npts,
+                          axom::Array<double>& nodes,
+                          axom::Array<double>& weights,
+                          int allocatorID,
+                          ComputeRuleData computeRuleData)
+{
+#if defined(AXOM_USE_UMPIRE) && defined(UMPIRE_ENABLE_DEVICE)
+  const bool onDevice =
+    allocatorID != axom::MALLOC_ALLOCATOR_ID && axom::isDeviceAllocator(allocatorID);
+#else
+  constexpr bool onDevice = false;
+#endif
+  if(!onDevice)
+  {
+    return false;
+  }
+
+  // Use an explicit host allocator even if the process default is device-only.
+  // Reentering the existing constructor with host storage retains its small-rule
+  // cases and any nested rule construction without accessing device data here.
+  axom::Array<double> hostNodes;
+  axom::Array<double> hostWeights;
+  computeRuleData(npts, hostNodes, hostWeights, axom::detail::getDefaultHostAllocatorID());
+
+  // Reuse suitable output buffers to avoid repeated device allocations.
+  // Resize without initialization since the copy replaces every output value.
+  const axom::StackArray<axom::Array<double>*, 2> outputs {{&nodes, &weights}};
+  // Read-only views describe the inputs; the host arrays own them through both copies.
+  const axom::StackArray<const axom::Array<double>*, 2> inputs {{&hostNodes, &hostWeights}};
+  for(int i = 0; i < 2; ++i)
+  {
+    auto& output = *outputs[i];
+    resize_rule_array(output, npts, allocatorID);
+    const axom::ArrayView<const double> input {*inputs[i]};
+    output.set(input.data(), npts, 0);
+  }
+  return true;
 }
 
 /*!
@@ -135,7 +229,8 @@ void compute_interpolatory_weights(const axom::Array<double>& nodes,
   const int npts = nodes.size();
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  weights = axom::Array<double>(npts, npts, allocatorID);
+  // Every output entry is assigned below, so skip redundant initialization.
+  resize_rule_array(weights, npts, allocatorID);
 
   if(npts == 1)
   {
@@ -177,21 +272,6 @@ void compute_interpolatory_weights(const axom::Array<double>& nodes,
 }
 }  // namespace
 
-/*!
- * \brief Computes a 1D quadrature rule of Gauss-Legendre points 
- *
- * \param [in] npts The number of points in the rule
- * \param [out] nodes The array of 1D nodes
- * \param [out] weights The array of weights
- * 
- * A Gauss-Legendre rule with \a npts points can exactly integrate
- *  polynomials of order 2 * npts - 1
- *
- * Algorithm adapted from the MFEM implementation in `mfem/fem/intrules.cpp`
- * 
- * \note This method constructs the points by scratch each time, without caching
- * \sa get_gauss_legendre(int)
- */
 void compute_gauss_legendre_data(int npts,
                                  axom::Array<double>& nodes,
                                  axom::Array<double>& weights,
@@ -199,8 +279,14 @@ void compute_gauss_legendre_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
-  weights = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_gauss_legendre_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
+  // Every output entry is assigned below, so skip redundant initialization.
+  resize_rule_array(weights, npts, allocatorID);
 
   if(npts == 1)
   {
@@ -294,7 +380,12 @@ void compute_open_uniform_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_open_uniform_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
   for(int i = 0; i < npts; ++i)
   {
     nodes[i] = static_cast<double>(i + 1) / static_cast<double>(npts + 1);
@@ -310,8 +401,14 @@ void compute_gauss_lobatto_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
-  weights = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_gauss_lobatto_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
+  // Every output entry is assigned below, so skip redundant initialization.
+  resize_rule_array(weights, npts, allocatorID);
 
   if(npts == 1)
   {
@@ -381,11 +478,16 @@ void compute_closed_uniform_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_closed_uniform_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
   if(npts == 1)
   {
     nodes[0] = 0.5;
-    weights = axom::Array<double>(1, 1, allocatorID);
+    resize_rule_array(weights, 1, allocatorID);
     weights[0] = 1.0;
     return;
   }
@@ -405,7 +507,12 @@ void compute_open_half_uniform_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_open_half_uniform_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
   for(int i = 0; i < npts; ++i)
   {
     nodes[i] = static_cast<double>(2 * i + 1) / static_cast<double>(2 * npts);
@@ -421,11 +528,16 @@ void compute_closed_gl_data(int npts,
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  nodes = axom::Array<double>(npts, npts, allocatorID);
+  if(compute_rule_on_host(npts, nodes, weights, allocatorID, compute_closed_gl_data))
+  {
+    return;
+  }
+
+  resize_rule_array(nodes, npts, allocatorID);
   if(npts == 1)
   {
     nodes[0] = 0.5;
-    weights = axom::Array<double>(1, 1, allocatorID);
+    resize_rule_array(weights, 1, allocatorID);
     weights[0] = 1.0;
     return;
   }
@@ -448,27 +560,15 @@ void compute_closed_gl_data(int npts,
   compute_interpolatory_weights(nodes, weights, allocatorID);
 }
 
-/*!
- * \brief Computes or accesses a precomputed 1D quadrature rule of Gauss-Legendre points 
- *
- * \param [in] npts The number of points in the rule
- * 
- * A Gauss-Legendre rule with \a npts points can exactly integrate
- *  polynomials of order 2 * npts - 1
- *
- * \note If this method has already been called for a given order, it will reuse the same quadrature points
- *  without needing to recompute them
- *
- * \note This implementation uses a process-wide cache protected by a mutex for thread safety.
- * 
- * \return The `QuadratureRule` object which contains axom::ArrayView<double>'s of stored nodes and weights
- */
 QuadratureRule get_gauss_legendre(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
   // Store cached rules keyed by (npts, allocatorID).
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage = get_cached_rule_storage(npts,
                                           allocatorID,
@@ -482,7 +582,10 @@ QuadratureRule get_gauss_lobatto(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage = get_cached_rule_storage(npts,
                                           allocatorID,
@@ -546,7 +649,10 @@ QuadratureRule get_open_uniform(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage = get_cached_rule_storage(npts,
                                           allocatorID,
@@ -560,7 +666,10 @@ QuadratureRule get_closed_uniform(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage = get_cached_rule_storage(npts,
                                           allocatorID,
@@ -574,7 +683,10 @@ QuadratureRule get_open_half_uniform(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage = get_cached_rule_storage(npts,
                                           allocatorID,
@@ -588,7 +700,10 @@ QuadratureRule get_closed_gl(int npts, int allocatorID)
 {
   assert("Quadrature rules must have >= 1 point" && (npts >= 1));
 
-  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(64);
+  // Cache metadata is accessed on the host, independently of the output allocator.
+  static axom::FlatMap<std::uint64_t, RuleStorage> rule_library(
+    64,
+    axom::Allocator {axom::detail::getDefaultHostAllocatorID()});
   static std::mutex rule_library_mutex;
   auto& storage =
     get_cached_rule_storage(npts, allocatorID, rule_library, rule_library_mutex, compute_closed_gl_data);

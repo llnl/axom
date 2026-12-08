@@ -72,6 +72,10 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Build: Stop exporting CMake targets for external projects (mfem, scr, c2c, hdf5, lua, opencascade)
 
 ### Fixed
+- Core: Quadrature rule construction now supports device-only allocators for all rule families.
+  Nodes and weights are computed on the host and copied to the requested allocator, allowing
+  CUDA and HIP kernels to use the rules without unified memory. Rule cache metadata stays on the host.
+  Construction reuses output storage and reads staged data through read-only ArrayViews.
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
 - Spin:`BVH::getBounds()` now returns an invalid bounding box instead of one that covers the whole coordinate range,
   when an empty BVH is constructed.
