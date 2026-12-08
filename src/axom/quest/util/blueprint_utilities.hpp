@@ -30,6 +30,13 @@
 
 namespace axom::quest::util
 {
+/*!
+ * \brief Read a Conduit leaf node as an `int` on the host.
+ *
+ * \param n The Conduit leaf node to read.
+ *
+ * \return The node value converted to `int`.
+ */
 inline int hostReadInt(const conduit::Node& n)
 {
   #if defined(AXOM_USE_BUMP)
@@ -39,6 +46,21 @@ inline int hostReadInt(const conduit::Node& n)
   #endif
 }
 
+/*!
+ * \brief Find a referenced Blueprint sibling node using a device-safe read of the
+ *        reference string.
+ *
+ * \param[in] node    The node containing the Blueprint reference child.
+ * \param[in] refKey  The name of the reference child, such as `"coordset"` or
+ *                    `"topology"`.
+ *
+ * \return A pointer to the referenced node, or `nullptr` if the reference child
+ *         or referenced node does not exist.
+ *
+ * This mirrors `conduit::blueprint::mesh::utils::find_reference_node()`, but it
+ * reads the reference string with `hostReadString()` so it remains safe when the
+ * referenced leaf storage is device-resident.
+ */
 inline const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey)
 {
   SLIC_ERROR_IF(refKey.empty(), "Reference key must not be empty.");
@@ -50,12 +72,32 @@ inline const conduit::Node* findReferenceNode(const conduit::Node& node, const s
   #endif
 }
 
+/*!
+ * \brief Find a referenced Blueprint sibling node using a device-safe read of the
+ *        reference string.
+ *
+ * \param[in,out] node  The node containing the Blueprint reference child.
+ * \param[in] refKey    The name of the reference child, such as `"coordset"` or
+ *                      `"topology"`.
+ *
+ * \return A pointer to the referenced node, or `nullptr` if the reference child
+ *         or referenced node does not exist.
+ */
 inline conduit::Node* findReferenceNode(conduit::Node& node, const std::string& refKey)
 {
   return const_cast<conduit::Node*>(
     findReferenceNode(static_cast<const conduit::Node&>(node), refKey));
 }
 
+/*!
+ * \brief Get the coordset type string.
+ *
+ * \param n_coordset The coordset node.
+ * 
+ * \return The string for "type".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string coordsetType(const conduit::Node& n_coordset)
 {
   #if defined(AXOM_USE_BUMP)
@@ -65,6 +107,15 @@ inline std::string coordsetType(const conduit::Node& n_coordset)
   #endif
 }
 
+/*!
+ * \brief Get the topology type string.
+ *
+ * \param n_topo The topology node.
+ * 
+ * \return The string for "type".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string topologyType(const conduit::Node& n_topo)
 {
   #if defined(AXOM_USE_BUMP)
@@ -74,6 +125,15 @@ inline std::string topologyType(const conduit::Node& n_topo)
   #endif
 }
 
+/*!
+ * \brief Get the topology coordset string.
+ *
+ * \param n_topo The topology node.
+ * 
+ * \return The string for "coordset".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string topologyCoordset(const conduit::Node& n_topo)
 {
   #if defined(AXOM_USE_BUMP)
@@ -83,6 +143,15 @@ inline std::string topologyCoordset(const conduit::Node& n_topo)
   #endif
 }
 
+/*!
+ * \brief Get the unstructured topology shape string.
+ *
+ * \param n_topo The topology node.
+ * 
+ * \return The string for elements/shape.
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string unstructuredTopologyShape(const conduit::Node& n_topo)
 {
   #if defined(AXOM_USE_BUMP)
@@ -92,6 +161,15 @@ inline std::string unstructuredTopologyShape(const conduit::Node& n_topo)
   #endif
 }
 
+/*!
+ * \brief Get the matset topology string.
+ *
+ * \param n_matset The matset node.
+ * 
+ * \return The string for "topology".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string matsetTopology(const conduit::Node& n_matset)
 {
   #if defined(AXOM_USE_BUMP)
@@ -101,6 +179,15 @@ inline std::string matsetTopology(const conduit::Node& n_matset)
   #endif
 }
 
+/*!
+ * \brief Get the field association string.
+ *
+ * \param n_field The field node.
+ * 
+ * \return The string for "association".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string fieldAssociation(const conduit::Node& n_field)
 {
   #if defined(AXOM_USE_BUMP)
@@ -110,6 +197,15 @@ inline std::string fieldAssociation(const conduit::Node& n_field)
   #endif
 }
 
+/*!
+ * \brief Get the field topology string.
+ *
+ * \param n_field The field node.
+ * 
+ * \return The string for "topology".
+ *
+ * \note We use hostReadString in case the string is in device memory.
+ */
 inline std::string fieldTopology(const conduit::Node& n_field)
 {
   #if defined(AXOM_USE_BUMP)
