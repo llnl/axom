@@ -659,8 +659,10 @@ void build_radix_tree(const BoxIndexable boxes,
   if(size > 0)
   {
     radix_tree.allocate(size, allocatorID);
+
     // copy so we don't reorder the input
     transform_boxes<ExecSpace>(boxes, radix_tree.m_leaf_aabbs.view(), size, scale_factor);
+
     // evaluate global bounds
     bounds = reduce<ExecSpace, FloatType, NDIMS>(radix_tree.m_leaf_aabbs, size);
 
@@ -671,6 +673,7 @@ void build_radix_tree(const BoxIndexable boxes,
                                                   radix_tree.m_keys,
                                                   ordering);
     sort_spatial_keys<ExecSpace>(radix_tree.m_keys, size, radix_tree.m_leafs);
+
     reorder<ExecSpace>(radix_tree.m_leafs, radix_tree.m_leaf_aabbs, size, allocatorID);
   }
   else
@@ -682,7 +685,8 @@ void build_radix_tree(const BoxIndexable boxes,
   {
     pad_radix_tree<ExecSpace>(radix_tree, size, allocatorID);
   }
-  z build_tree<ExecSpace>(radix_tree);
+  build_tree<ExecSpace>(radix_tree);
+
   propagate_aabbs<ExecSpace>(radix_tree, allocatorID);
 }
 
