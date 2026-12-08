@@ -1861,10 +1861,8 @@ TEST(spin_bvh, bucketed_bvh_facade_zero_and_one_input)
   using BucketedBVH = spin::BVH<NDIMS, axom::SEQ_EXEC, FloatType, spin::BVHType::BucketedLinearBVH>;
 
   const int allocator_id = axom::execution_space<axom::SEQ_EXEC>::allocatorID();
-  // Keep one valid box available; initialize() must not access it for the
-  // zero-input case.
+  // One valid input is used after checking the zero-input case.
   const axom::Array<BoxType> boxes({BoxType(PointType {1., 2.})}, allocator_id);
-  const BucketedBVH::BuildParameters parameters {.maxBucketSize = 1};
   const auto accept_all = [](const PointType&, const BoxType&) { return true; };
   const auto collect_primitive_ids = [&](const BucketedBVH& bvh) {
     std::vector<std::int32_t> primitive_ids;
@@ -1880,18 +1878,43 @@ TEST(spin_bvh, bucketed_bvh_facade_zero_and_one_input)
     return primitive_ids;
   };
 
-  BucketedBVH bvh;
-  // A zero-input BVH has no valid bounds and no primitive IDs to traverse.
-  ASSERT_EQ(spin::BVH_BUILD_OK, bvh.initialize(boxes.view(), 0, parameters));
-  EXPECT_TRUE(bvh.isInitialized());
-  EXPECT_FALSE(bvh.getBounds().isValid());
-  EXPECT_TRUE(collect_primitive_ids(bvh).empty());
+  const auto count_in_bucket = [](const auto& primitive_ids) -> axom::IndexType {
+    return primitive_ids.size();
+  };
+  for(const auto grouping :
+      {spin::BucketedBVHGrouping::SharedPrefix, spin::BucketedBVHGrouping::Sequential})
+  {
+    SCOPED_TRACE(static_cast<int>(grouping));
+    for(const auto max_bucket_size : {1, 2, 4})
+    {
+      SCOPED_TRACE(max_bucket_size);
+      const BucketedBVH::BuildParameters parameters {.maxBucketSize = max_bucket_size,
+                                                     .grouping = grouping};
+      BucketedBVH bvh;
+      // An empty BVH has invalid bounds and no primitive IDs, including in reductions.
+      ASSERT_EQ(spin::BVH_BUILD_OK,
+                bvh.initialize(static_cast<const BoxType*>(nullptr), 0, parameters));
+      EXPECT_TRUE(bvh.isInitialized());
+      EXPECT_FALSE(bvh.getBounds().isValid());
+      EXPECT_TRUE(collect_primitive_ids(bvh).empty());
+      const auto empty_counts =
+        bvh.getTraverser().reduce_leaves<axom::SEQ_EXEC, axom::IndexType>(count_in_bucket,
+                                                                         allocator_id);
+      ASSERT_EQ(2, empty_counts.size());
+      EXPECT_EQ(0, empty_counts[0] + empty_counts[1]);
 
-  // Reinitialize the same facade with one input primitive and recover its ID.
-  ASSERT_EQ(spin::BVH_BUILD_OK, bvh.initialize(boxes.view(), 1, parameters));
-  EXPECT_TRUE(bvh.isInitialized());
-  EXPECT_TRUE(bvh.getBounds().isValid());
-  EXPECT_EQ((std::vector<std::int32_t> {0}), collect_primitive_ids(bvh));
+      // Reinitializing with one primitive must not introduce a padded primitive ID.
+      ASSERT_EQ(spin::BVH_BUILD_OK, bvh.initialize(boxes.view(), 1, parameters));
+      EXPECT_TRUE(bvh.isInitialized());
+      EXPECT_TRUE(bvh.getBounds().isValid());
+      EXPECT_EQ((std::vector<std::int32_t> {0}), collect_primitive_ids(bvh));
+      const auto counts =
+        bvh.getTraverser().reduce_leaves<axom::SEQ_EXEC, axom::IndexType>(count_in_bucket,
+                                                                         allocator_id);
+      ASSERT_EQ(2, counts.size());
+      EXPECT_EQ(1, counts[0] + counts[1]);
+    }
+  }
 }
 
 //------------------------------------------------------------------------------

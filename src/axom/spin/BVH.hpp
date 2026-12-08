@@ -488,7 +488,7 @@ private:
     {
       m_bvh->buildImpl(boxes, numBoxes, m_scaleFactor, m_AllocatorID, parameters.ordering);
     }
-    if constexpr(BVHImpl == BVHType::BucketedLinearBVH)
+    else if constexpr(BVHImpl == BVHType::BucketedLinearBVH)
     {
       m_bvh->buildImpl(boxes,
                        numBoxes,
@@ -498,7 +498,6 @@ private:
                        parameters.ordering,
                        parameters.grouping);
     }
-    // Other policy types forthcoming
   }
 
   /// \name Private Members
