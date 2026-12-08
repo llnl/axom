@@ -149,6 +149,9 @@ public:
    * \param leaf_action The function to invoke with a leaf primitive ID to make its data.
    * \param allocatorID The allocator to use to allocate array data.
    *
+   * \note Invalid leaves are skipped and contribute a default-constructed value,
+   *       which must be the additive identity for ValueType.
+   *
    * \return An Array that contains the reduced data for all nodes in the BVH.
    */
   template <typename ExecSpace, typename ValueType, typename LeafAction>
@@ -170,13 +173,22 @@ public:
     {
       // Do it in 2 stages.
 
-      // Make a field for just the leaf data. Compute it in parallel.
+      // Compute values for the children of inner leaves *if* those children are valid leaf nodes
       axom::Array<ValueType> leafField(m_leaf_nodes.size(), m_leaf_nodes.size(), allocatorID);
       auto leafFieldView = leafField.view();
       const std::int32_t* leaf_nodes_data = m_leaf_nodes.data();
-      axom::for_all<ExecSpace>(m_leaf_nodes.size(), [&](axom::IndexType currentNode) {
-        const auto idx = leaf_nodes_data[currentNode];
-        leafFieldView[idx] = action(idx);
+      axom::for_all<ExecSpace>(m_inner_nodes.size(), [&](axom::IndexType innerNode) {
+        const auto& node = m_inner_nodes[innerNode];
+        if(node.left_child < 0 && node.left.isValid())
+        {
+          const auto idx = leaf_nodes_data[-node.left_child - 1];
+          leafFieldView[idx] = action(idx);
+        }
+        if(node.right_child < 0 && node.right.isValid())
+        {
+          const auto idx = leaf_nodes_data[-node.right_child - 1];
+          leafFieldView[idx] = action(idx);
+        }
       });
 
       // Return the precomputed values in the reduction.
@@ -234,7 +246,10 @@ private:
     // Check if node is a leaf
     if(child_index < 0)
     {
-      node_data[current_node] = leaf_action(m_leaf_nodes[-child_index - 1]);
+      // Get the box of this node, which is stored by its parent (either as a left or right node)
+      const auto& bounds = current_node % 2 == 0 ? node.left : node.right;
+      node_data[current_node] =
+        bounds.isValid() ? leaf_action(m_leaf_nodes[-child_index - 1]) : ValueType {};
 
       return;
     }
@@ -345,7 +360,9 @@ void LinearBVH<FloatType, NDIMS, ExecSpace>::buildImpl(const BoxIndexable boxes,
   AXOM_ANNOTATE_SCOPE("LinearBVH::buildImpl");
 
   // STEP 1: Sort the boxes by spatial key and build a RadixTree.
-  SLIC_ASSERT(numBoxes <= std::numeric_limits<std::int32_t>::max());
+  SLIC_ERROR_IF(numBoxes < 0, "spin: Negative number of bounding boxes");
+  SLIC_ERROR_IF(numBoxes > std::numeric_limits<std::int32_t>::max(),
+                "spin: Number of bounding boxes exceeds the supported limit");
   const auto numBoxesInt = static_cast<std::int32_t>(numBoxes);
 
   lbvh::RadixTree<FloatType, NDIMS> radix_tree;
@@ -358,9 +375,9 @@ void LinearBVH<FloatType, NDIMS, ExecSpace>::buildImpl(const BoxIndexable boxes,
                                     allocatorID,
                                     ordering);
 
-  // STEP 2: emit the BVH data-structure from the radix tree
+  // STEP 2: emit the BVH data-structure from the radix tree, accounting for padding
   m_bounds = global_bounds;
-  allocate(numBoxesInt, allocatorID);
+  allocate(radix_tree.m_size, allocatorID);
 
   // STEP 3: emit the BVH
   const std::int32_t size = radix_tree.m_size;
