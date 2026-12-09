@@ -65,9 +65,11 @@ protected:
   /*!
    * \brief Estimate memory needed to perform MIR operations.
    *
+   * \param n_mesh The input mesh that will be copied to the execution space.
+   *
    * \return A size in bytes.
    */
-  size_t estimateMemoryPoolSize() const;
+  size_t estimateMemoryPoolSize(const conduit::Node& n_mesh) const;
 
   /*!
    * \brief A static error handler for Conduit.

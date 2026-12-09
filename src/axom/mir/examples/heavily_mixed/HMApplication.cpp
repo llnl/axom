@@ -15,12 +15,66 @@
 #include <conduit.hpp>
 #include <conduit_relay.hpp>
 
+#include <algorithm>
 #include <string>
 
 using RuntimePolicy = axom::runtime_policy::Policy;
 
 namespace detail
 {
+struct FragmentEstimate
+{
+  size_t cleanZones {0};
+  size_t mixedZones {0};
+  size_t numFragments {0};
+  size_t maxMaterialsPerMixedZone {0};
+  size_t totalCoordValues {0};
+  size_t totalFaceValues {0};
+  size_t totalSubelementConnValues {0};
+};
+
+/*!
+ * \brief Estimate the number of fragments that MIR will produce.
+ *
+ * \param n_mesh The Blueprint mesh
+ * \param dimension The dimension of the mesh.
+ *
+ * \return A FragmentEstimate object containing size estimates.
+ */
+FragmentEstimate estimateFragments(const conduit::Node& n_mesh, int dimension)
+{
+  FragmentEstimate estimate;
+  const conduit::Node& n_sizes = n_mesh["matsets/mat/sizes"];
+  const auto sizes = n_sizes.as_int_accessor();
+  for(conduit::index_t zone = 0; zone < n_sizes.dtype().number_of_elements(); zone++)
+  {
+    const size_t nmats = static_cast<size_t>(sizes[zone]);
+    if(nmats > 1)
+    {
+      estimate.mixedZones++;
+      estimate.numFragments += nmats;
+      estimate.maxMaterialsPerMixedZone = std::max(estimate.maxMaterialsPerMixedZone, nmats);
+
+      if(dimension == 3)
+      {
+        const auto cuts = nmats - 1;
+        const auto max_points_per_face = static_cast<size_t>(6) + cuts;
+        const auto max_faces_per_fragment = static_cast<size_t>(6) + cuts;
+        const auto max_points_per_fragment = static_cast<size_t>(8) + (cuts * static_cast<size_t>(2));
+        estimate.totalCoordValues += nmats * max_points_per_fragment;
+        estimate.totalFaceValues += nmats * max_faces_per_fragment;
+        estimate.totalSubelementConnValues += nmats * max_faces_per_fragment * max_points_per_face;
+      }
+    }
+    else if(nmats == 1)
+    {
+      estimate.cleanZones++;
+    }
+  }
+
+  return estimate;
+}
+
 /*!
  * \brief Turn a field on a fine mesh into a matset on the coarse mesh.
  *
@@ -439,14 +493,14 @@ int HMApplication::runMIR()
 #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
   else if(m_policy == RuntimePolicy::cuda)
   {
-    options["pool_size"] = estimateMemoryPoolSize();
+    options["pool_size"] = estimateMemoryPoolSize(mesh);
     retval = runMIR_cuda(dimension, mesh, options, resultMesh);
   }
 #endif
 #if defined(AXOM_RUNTIME_POLICY_USE_HIP)
   else if(m_policy == RuntimePolicy::hip)
   {
-    options["pool_size"] = estimateMemoryPoolSize();
+    options["pool_size"] = estimateMemoryPoolSize(mesh);
     retval = runMIR_hip(dimension, mesh, options, resultMesh);
   }
 #endif
@@ -469,23 +523,95 @@ int HMApplication::runMIR()
 }
 
 //--------------------------------------------------------------------------------
-size_t HMApplication::estimateMemoryPoolSize() const
+size_t HMApplication::estimateMemoryPoolSize(const conduit::Node& n_mesh) const
 {
-  // Estimate the mesh size
-  using FloatType = conduit::float64;
-  const auto nzones = static_cast<size_t>(m_dims[0] * m_dims[1] * m_dims[2]);
-  const auto nnodes = static_cast<size_t>((m_dims[0] + 1) * (m_dims[1] + 1) * (m_dims[2] + 1));
-  const auto topoSizeBytes = 0;
-  const auto coordSizeBytes =
-    static_cast<size_t>((m_dims[0] + m_dims[1] + m_dims[2] + 3) * sizeof(FloatType));
-  const auto mixFraction = 5.;
-  const auto matsetSizeBytes = (((nzones * mixFraction) * 2) * sizeof(int)) +
-    (((nzones * mixFraction) * 1) * sizeof(double)) + ((nzones * 2) * sizeof(int));
-  const auto fieldsSizeBytes = static_cast<size_t>((nzones * 2 + nnodes * 2) * sizeof(FloatType));
-  const auto estMeshSizeBytes = topoSizeBytes + coordSizeBytes + matsetSizeBytes + fieldsSizeBytes;
-  // Estimate pool size
-  const auto initialPoolSizeBytes = estMeshSizeBytes;
-  return initialPoolSizeBytes;
+  constexpr size_t index_bytes = sizeof(axom::IndexType);
+  constexpr size_t int_bytes = sizeof(int);
+  constexpr size_t float_bytes = sizeof(double);
+  constexpr size_t vector_components = 3;
+
+  const int dimension = (m_dims[2] > 1) ? 3 : 2;
+  const size_t stencil_size = dimension == 3 ? 27 : 9;
+  const size_t total_zones =
+    static_cast<size_t>(m_dims[0]) * static_cast<size_t>(m_dims[1]) * static_cast<size_t>(m_dims[2]);
+  const size_t input_mesh_bytes = static_cast<size_t>(n_mesh.total_bytes_allocated());
+
+  if(m_method != "elvira")
+  {
+    const auto generic_estimate = input_mesh_bytes * 2;
+    SLIC_INFO(axom::fmt::format("Estimated pool size for {} is {} bytes (generic 2x input mesh).",
+                                m_method,
+                                generic_estimate));
+    return generic_estimate;
+  }
+
+  // We estimate the memory pool we need for ElviraAlgorithm. It is kind of specific.
+  const auto fragment_estimate = detail::estimateFragments(n_mesh, dimension);
+  const auto mixed_zones = fragment_estimate.mixedZones;
+  const auto num_fragments = fragment_estimate.numFragments;
+  const auto max_materials_per_mixed_zone = fragment_estimate.maxMaterialsPerMixedZone;
+  const auto max_cuts = max_materials_per_mixed_zone > 0 ? max_materials_per_mixed_zone - 1 : 0;
+
+  const auto counting_bytes = mixed_zones * index_bytes * 2;
+  const auto offset_bytes = mixed_zones * index_bytes;
+  const auto center_bytes = total_zones * static_cast<size_t>(dimension) * float_bytes;
+  const auto sorted_bytes = num_fragments * (int_bytes + float_bytes);
+  const auto fragment_vf_stencil_bytes = num_fragments * stencil_size * float_bytes;
+  const auto coord_stencil_bytes = mixed_zones * stencil_size * vector_components * float_bytes;
+  const auto vector_bytes = num_fragments * vector_components * float_bytes;
+
+  size_t builder_layout_bytes = 0;
+  size_t mixed_output_bytes = 0;
+  if(dimension == 3)
+  {
+    builder_layout_bytes = mixed_zones * index_bytes * 9;
+    mixed_output_bytes += fragment_estimate.totalCoordValues * float_bytes * 3;
+    mixed_output_bytes += fragment_estimate.totalFaceValues * int_bytes;
+    mixed_output_bytes += num_fragments * int_bytes * 2;
+    mixed_output_bytes += fragment_estimate.totalSubelementConnValues * int_bytes;
+    mixed_output_bytes += fragment_estimate.totalFaceValues * int_bytes * 2;
+  }
+  else
+  {
+    const auto max_points_per_fragment = static_cast<size_t>(4) + max_cuts;
+    const auto num_coord_values = num_fragments * max_points_per_fragment;
+    mixed_output_bytes += num_coord_values * float_bytes * 2;
+    mixed_output_bytes += num_coord_values * int_bytes;
+    mixed_output_bytes += num_fragments * int_bytes * 2;
+  }
+
+  mixed_output_bytes += num_fragments * int_bytes;
+  mixed_output_bytes += num_fragments * float_bytes;
+  mixed_output_bytes += num_fragments * int_bytes * 4;
+
+  const auto elvira_temp_bytes = counting_bytes + offset_bytes + center_bytes + sorted_bytes +
+    fragment_vf_stencil_bytes + coord_stencil_bytes + vector_bytes + builder_layout_bytes;
+
+  const auto merge_allowance_bytes =
+    (m_cleanMesh && fragment_estimate.cleanZones > 0) ? (input_mesh_bytes + mixed_output_bytes) : 0;
+
+  const auto estimated_peak_bytes =
+    input_mesh_bytes + elvira_temp_bytes + mixed_output_bytes + merge_allowance_bytes;
+  const auto requested_pool_bytes = estimated_peak_bytes * 2;
+
+  SLIC_INFO(
+    axom::fmt::format("Pool estimate: input_mesh={} mixed_zones={} clean_zones={} "
+                      "fragments={} max_materials_per_mixed_zone={}",
+                      input_mesh_bytes,
+                      fragment_estimate.mixedZones,
+                      fragment_estimate.cleanZones,
+                      num_fragments,
+                      max_materials_per_mixed_zone));
+  SLIC_INFO(
+    axom::fmt::format("Pool estimate breakdown: temp={} mixed_output={} merge_allowance={} "
+                      "estimated_peak={}",
+                      elvira_temp_bytes,
+                      mixed_output_bytes,
+                      merge_allowance_bytes,
+                      estimated_peak_bytes));
+  SLIC_INFO(axom::fmt::format("Pool estimate request: {} (2x estimated peak)", requested_pool_bytes));
+
+  return requested_pool_bytes;
 }
 
 //--------------------------------------------------------------------------------
