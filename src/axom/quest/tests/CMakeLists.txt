@@ -87,8 +87,7 @@ if(CONDUIT_FOUND AND AXOM_DATA_DIR)
             )
     set(quest_data_dir  ${AXOM_DATA_DIR}/quest)
 
-    # These examples currently segfault on windows without MPI when loading the test data into conduit
-    if(AXOM_ENABLE_TESTS AND AXOM_DATA_DIR AND NOT WIN32)
+    if(AXOM_ENABLE_TESTS AND AXOM_DATA_DIR)
         axom_add_test(
             NAME    quest_mesh_view_util
             COMMAND quest_mesh_view_util_test --verbose)

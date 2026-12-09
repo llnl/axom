@@ -7,61 +7,44 @@
 .. _isosurface-detection:
 
 ********************
-Isosurface Detection
+Isosurface detection
 ********************
 
-Quest can generate isosurface meshes for node-centered scalar fields.
-This feature takes a structured mesh with some scalar nodal field and
-generates an ``UnstructuredMesh`` at a user-specified isovalue.  The
-isosurface mesh contains information on which elements of the field
-mesh it crosses.  The output may be useful for material surface
-reconstruction and visualization, among other things.
+Quest's ``MarchingCubes`` class extracts an isocontour of a vertex-associated scalar
+field on a Conduit Blueprint mesh: line segments in 2D and triangles in 3D.
+Each output cell records the input cell and domain that produced it.
 
-We support 2D and 3D configurations.  The isosurface mesh is a
-composed of line segments in 2D and triangles in 3D.
+Two backends are available. The default *legacy* backend supports structured meshes.
+The *Bump* backend also supports uniform, rectilinear and unstructured meshes,
+and can return its contour as a Blueprint mesh. See `Choosing a backend`_.
 
 .. Note::
 
-   The current implementation is for the original algorithm:
+   The legacy backend implements the original algorithm:
 
-   Lorensen, William E.; Cline, Harvey E. (1 August 1987).
+   William E. Lorensen and Harvey E. Cline (1 August 1987).
    "Marching cubes: A high resolution 3D surface construction algorithm".
    *ACM SIGGRAPH Computer Graphics*. 21 (**4**): 163-169
 
-   Other similar or improved algorithms could be added in the future.
-
 .. Note::
 
-   If an input mesh cell contains an isosurface saddle point, the
-   isocontour topology is ambiguous.  The algorithm will choose
-   the topology arbitrarily but consistently.
+   When a cell contains a saddle point of the field, its contour topology is ambiguous.
+   Each backend resolves these cases consistently, but the two backends may choose differently.
 
 .. figure:: figs/planar_and_spherical_isosurfaces.png
    :width: 400px
 
-   Planar isocontour generated using the field :math:`f(\mathbf{r}) =
-   f_0 + \mathbf{r} \cdot \mathbf{n}` and spherical contour generated
-   using the field field :math:`g(\mathbf{r}) = |\textbf{r} -
-   \textbf{r}_0|`.  Colors denote the domain index in the multi-domain
-   cubic mesh.
+   Planar and spherical isocontours generated from
+   :math:`f(\mathbf{r}) = f_0 + \mathbf{r} \cdot \mathbf{n}` and
+   :math:`g(\mathbf{r}) = |\textbf{r} - \textbf{r}_0|`, respectively.
+   Colors denote domain indices in the multi-domain cubic mesh.
 
-The algorithm is implemented in the class ``quest::MarchingCubes``.
+Running the example
+-------------------
 
-The inputs are:
-
-#. The mesh containing the scalar field.  This mesh should be in
-   Conduit's blueprint format.  See
-   https://llnl-conduit.readthedocs.io/en/latest/blueprint_mesh.html
-#. The name of the blueprint coordinates data for the input mesh.
-#. The name of the scalar field data within the input mesh.
-#. The contour value.
-
-The following example shows usage of the ``MarchingCubes`` class.
-(A complete example is provided in
-``src/axom/quest/examples/quest_marching_cubes_example.cpp``.)
-
-To run the example, first list the scalar fields in a Blueprint mesh.
-Then choose a vertex-associated ``float64`` field to contour:
+``src/axom/quest/examples/quest_marching_cubes_example.cpp`` contours a field in a
+Blueprint mesh file. First list the mesh's scalar fields. The ``Marching Cubes``
+column shows which fields can be contoured and, if not, why. Then contour one of them:
 
 .. code-block:: bash
 
@@ -69,78 +52,104 @@ Then choose a vertex-associated ``float64`` field to contour:
    ./examples/quest_marching_cubes_ex -m mdmesh.2x2x1.root -f gyroid_fcn --contourVal 1.25
 
 If the topology is not named ``mesh``, set ``--topology`` to its name.
+Add ``--useBumpBackend`` to use the Bump backend.
 Use ``src/tools/gen-cartesian-blueprint-mesh.py --field all`` to generate
-an input mesh with scalar fields.
+a mesh with scalar fields.
+
+Using MarchingCubes
+-------------------
 
 Relevant header files:
 
 .. sourcecode:: C++
 
-   #include "conduit_relay_io_blueprint.hpp"
+   #include "axom/core.hpp"
    #include "axom/quest/MarchingCubes.hpp"
    #include "axom/mint/mesh/UnstructuredMesh.hpp"
 
-Set up the user's blueprint mesh and the ``MarchingCubes`` object:
-
-The blueprint mesh must be a structured mesh defined by a single- or multi-domain Blueprint mesh,
-where a domain is a part of a global mesh that has been subdivided for parallel partitioning.
-A multi-domain mesh may contain any number of domains, including zero.
-
-Blueprint convention allows for named coordinate sets and scalar
-fields.  Here, we tell the ``MarchingCubes`` constructor that the
-topology is "mesh", and the name of the nodal scalar
-field is "scalarFieldName".
-
-The constructor's ``quest::MarchingCubesRuntimePolicy::seq`` argument
-tells ``mc`` to run sequentially on the host.  ``MarchingCubes``
-currently also supports OpenMP and GPU device executions using CUDA
-and HIP.
+Create a ``MarchingCubes`` object, give it the mesh and the field, and compute
+the contour:
 
 .. sourcecode:: C++
 
-   conduit::Node blueprintMesh = blueprint_mesh_from_user();
-   quest::MarchingCubes mc(quest::MarchingCubesRuntimePolicy::seq,
-                           blueprintMesh,
-                           "mesh",
-                           "scalarFieldName");
+   axom::quest::MarchingCubes mc(
+     axom::runtime_policy::Policy::seq,
+     axom::getDefaultAllocatorID(),
+     axom::quest::MarchingCubesDataParallelism::byPolicy);
+   mc.setBackend(axom::quest::MarchingCubesBackend::bump);  // Optional. Default: legacy
+   mc.setMesh(blueprintMesh, "mesh");
+   mc.setFunctionField("scalarFieldName");
+   mc.computeIsocontour(0.5);
 
-Run the algorithm:
+* ``blueprintMesh`` is a single-domain or multi-domain Blueprint mesh.
+  A rank may have any number of domains, including zero.
+  ``MarchingCubes`` keeps references to its data, so keep the mesh unchanged
+  until you are done with ``mc``.
+* The runtime policy selects sequential, OpenMP, CUDA or HIP execution.
+  The mesh data must be accessible from that policy, for example in device memory
+  for CUDA or HIP. Output arrays use the allocator passed to the constructor.
+* ``MarchingCubesDataParallelism`` tunes the legacy backend. ``byPolicy`` is a good
+  default, and the Bump backend ignores it.
+* Call ``setBackend`` before ``setMesh``. If you change the backend later, call
+  ``setMesh`` again.
+
+To contour only some cells, pass the name of an ``int32`` element-associated field
+as the third argument of ``setMesh``. ``computeIsocontour`` then processes only
+the cells whose value equals the one set by ``setMaskValue`` (1 by default).
+Each ``computeIsocontour`` call appends to the output. Call ``clearOutput`` to start over.
+
+Getting the contour
+^^^^^^^^^^^^^^^^^^^
+
+``populateContourMesh`` copies the contour to an ``axom::mint::UnstructuredMesh``
+in host memory. It can also add two cell fields, whose names you choose
+(pass an empty string to skip one):
+
+#. the flat ID of the input cell that produced each contour cell, and
+#. the input domain's ``state/domain_id``, or its local index when that value is absent.
 
 .. sourcecode:: C++
 
-   double contourValue = 0.5;
-   mc.computeIsocontour(contourValue);
-
-Place the isocontour in an output ``mint::UnstructuredMesh`` object:
-
-``MarchingCubes`` generates the isocontour mesh in an internal format.
-Use ``populateContourMesh`` to put it in a ``mint::UnstructuredMesh``
-object.  In the future, we will support outputs in blueprint format.
-
-``populateContourMesh`` provides two scalar fields for the generated
-mesh:
-
-#. the ID of the cell from the input mesh that generated the
-   isocontour cell.
-#. the ID of the domain from the input mesh that generated the
-   isocontour cell.
-
-The names of these fields are user-specified.  Use empty strings if
-you don't need these fields.  This example puts cell IDs in
-"cellIds" and domain IDs in "domainIds".
-
-.. sourcecode:: C++
-
-   mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE> contourMesh;
+   axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>
+     contourMesh(3, axom::mint::TRIANGLE);
    mc.populateContourMesh(contourMesh, "cellIds", "domainIds");
 
-After putting the isosurface in the ``UnstructuredMesh`` object,
-the ``MarchingCubes`` object is no longer needed.
+To avoid the copy, read the same data in the constructor's memory space with
+``getContourNodeCoords``, ``getContourFacetCorners``, ``getContourFacetParents`` and
+``getContourFacetDomainIds``, or take ownership of the arrays with ``relinquishContourData``.
 
-MPI-parallel runs:
+With the Bump backend, ``populateContourMeshBlueprint`` copies the contour to a
+Blueprint mesh, and ``relinquishContourDataBlueprint`` moves it without copying.
+The result has one domain per input domain with a nonempty contour.
+In 3D its cells are polygons unless you ask ``populateContourMeshBlueprint`` to triangulate them.
+These methods need exactly one ``computeIsocontour`` call since the last ``clearOutput``.
 
-For MPI-parallel runs, the input mesh may have local and remote
-domains.  The algorithm is local in that no data communication is
-required to run.  The output isosurface mesh uses node and cell
-numbers that are locally unique.  Users requiring these numbers to be
-globally unique should renumber them.
+Choosing a backend
+------------------
+
+Legacy backend
+  The default. It requires a ``structured`` topology with an ``explicit`` coordset,
+  including ghost-padded (strided) structured meshes.
+
+Bump backend
+  Requires a build with Bump. It accepts everything the legacy backend does,
+  plus ``uniform`` and ``rectilinear`` topologies and unstructured meshes of
+  quadrilaterals in 2D or hexahedra in 3D. Coordinates and the contoured field
+  must be ``float64``.
+
+The backends' results differ in these ways:
+
+* *Shared vertices.* Bump's contour cells share vertices with neighboring cells
+  in the same domain.
+  The legacy backend gives each contour cell its own vertices.
+* *Precision.* Bump interpolates contour vertices in single precision, so their positions
+  can differ slightly from the legacy backend's.
+* *Polygons.* In 3D, Bump's contour cells can be polygons. The array and Mint outputs
+  split them into triangles, so their triangulation may differ from the legacy backend's.
+
+MPI-parallel runs
+-----------------
+
+Each rank contours its own domains, with no communication between ranks.
+The array and Mint outputs number contour nodes and cells per rank, and the Blueprint
+output numbers them per domain. Applications that need globally unique IDs must assign them.
