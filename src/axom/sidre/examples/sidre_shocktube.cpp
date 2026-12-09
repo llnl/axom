@@ -26,9 +26,6 @@
  *
  *************************************************************************/
 
-//#include "Vista.h"
-//#include "View.h"
-
 #include "axom/config.hpp"
 
 // Sidre component headers
@@ -37,6 +34,7 @@
 // Standard library headers
 #include <cmath>
 #include <cstdlib>
+#include <ctype.h>
 #include <fstream>
 
 using axom::sidre::Buffer;
@@ -77,6 +75,8 @@ void GetUserInput(Group* const prob)
   {
     int numElems, numFaces;
 
+    //std::cout << "How many zones for the 1D shock tube? ";
+    //std::cin >> numElems;
     numElems = 10;
 
     numElems += 2; /* add an inflow and outflow zone */
@@ -94,13 +94,22 @@ void GetUserInput(Group* const prob)
   {
     double pratio = -1.0, dratio = -1.0;
 
+#if 0
+    std::cout << "What cfl number would you like to use? ";
+    std::cin >> cfl;
+#endif
+
     while(pratio < 0.0 || pratio > 1.0)
     {
+      //std::cout << "What pressure ratio would you like (0 <= x <= 1)? ";
+      //std::cin >> pratio;
       pratio = 0.5;
     }
 
     while(dratio < 0.0 || dratio > 1.0)
     {
+      //std::cout << "What density ratio would you like (0 <= x <= 1)? ";
+      //std::cin >> dratio;
       dratio = 0.5;
     }
 
@@ -115,8 +124,12 @@ void GetUserInput(Group* const prob)
   {
     int numUltraDumps, numCyclesPerDump;
 
+    //std::cout << "How many Ultra dumps would you like? ";
+    //std::cin >> numUltraDumps;
     numUltraDumps = 10;
 
+    //std::cout << "How many cycles per Ultra dump would you like? ";
+    //std::cin >> numCyclesPerDump;
     numCyclesPerDump = 10;
 
     CreateScalarIntViewAndSetVal(prob, "numUltraDumps", numUltraDumps);
@@ -453,10 +466,6 @@ void UpdateElemInfo(Group* const prob)
 
   return;
 }
-
-#include <ctype.h>
-
-#include <fstream>
 
 void DumpUltra(Group* const prob)
 {

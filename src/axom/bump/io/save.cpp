@@ -154,8 +154,6 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
       file << type << '\n';
     }
   }
-
-  // TODO: write fields.
 }
 
 void save_vtk(const conduit::Node& mesh, const std::string& path)
