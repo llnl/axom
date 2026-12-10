@@ -14,8 +14,8 @@
  * Execution spaces include sequential, OpenMP, CUDA and HIP.
  *
  * scanCrossings() runs CutField and caches its Blueprint output.
- * computeFacets() copies that output into the MarchingCubes fixed-stride arrays,
- * and fan-triangulating polygons in 3D.
+ * computeFacets() copies that output into the fixed-stride MarchingCubes arrays.
+ * In 3D it splits polygons into triangle fans.
  */
 
 #pragma once
@@ -85,6 +85,13 @@ struct IsStructuredTopologyView<axom::bump::views::StructuredTopologyView<IndexP
   : std::true_type
 { };
 
+//! @brief True for single-shape unstructured hex views.
+template <typename TopologyView>
+inline constexpr bool IsHexTopologyView =
+  std::is_same_v<TopologyView,
+                 axom::bump::views::UnstructuredTopologySingleShapeView<
+                   axom::bump::views::HexShape<typename TopologyView::ConnectivityType>>>;
+
 /*!
  * @brief Bump-backed single-domain marching cubes implementation.
  *
@@ -101,6 +108,8 @@ public:
   static constexpr int ShapeTypes = (DIM == 3)
     ? axom::bump::views::select_shapes(axom::bump::views::Hex_ShapeID)
     : axom::bump::views::select_shapes(axom::bump::views::Quad_ShapeID);
+
+  static constexpr bool IsSeq = std::is_same_v<ExecSpace, axom::SEQ_EXEC>;
 
   MarchingCubesBumpImpl(int allocatorID) : m_allocatorID(allocatorID) { }
 
@@ -313,6 +322,14 @@ private:
     return std::nextafter(value, -std::numeric_limits<FieldType>::infinity());
   }
 
+  //--------------------------------------------------------------------------
+  // Crossing-zone selection
+  //
+  // Pass CutField the crossing zone ids in ascending order.
+  // Match FieldIntersector by casting each corner value to IsoFieldType before testing
+  // whether it is strictly above isoForBump. A zone crosses if only some corners are above it.
+  //--------------------------------------------------------------------------
+
   /*!
    * @brief Select cells that cross the isovalue and match the optional mask.
    *
@@ -325,10 +342,6 @@ private:
    * @param[out] crossingZones Selected zone ids. Keep this storage alive while CutField
    *             uses \a n_options.
    * @return True if at least one cell crosses the isovalue and matches the mask.
-   *
-   * Corners are classified as in FieldIntersector (value cast to IsoFieldType, then a strict comparison),
-   * so this never drops a zone that CutField would cut. The float64 field is read directly,
-   * which avoids FieldIntersector's conversion of the whole field.
    */
   template <typename IsoFieldType, typename TopologyView>
   bool attachCrossingSelectedZonesOption(const TopologyView& topologyView,
@@ -386,8 +399,9 @@ private:
   /*!
    * @brief Fill \a crossingZones with the ids of zones that pass \a useZone and cross the isovalue.
    *
-   * Structured topologies on SEQ_EXEC use a cache of node signs. Unstructured SEQ_EXEC
-   * appends crossing zones directly. Other execution spaces compact flags with a scan.
+   * SEQ caches node signs for structured grids, reads packed hex corners directly,
+   * and uses the topology view for other unstructured meshes.
+   * Other policies flag crossing zones and compact the flags with a parallel scan.
    */
   template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
   void selectCrossingZones(const TopologyView& topologyView,
@@ -397,147 +411,42 @@ private:
                            ZonePredicate useZone,
                            axom::Array<axom::IndexType>& crossingZones) const
   {
-    if constexpr(std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
-                 IsStructuredTopologyView<TopologyView>::value)
+    if constexpr(!IsSeq)
+    {
+      selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+    else if constexpr(IsStructuredTopologyView<TopologyView>::value)
     {
       selectStructuredCrossingZonesSeq(topologyView, fieldView, isoForBump, useZone, crossingZones);
     }
-    else if constexpr(std::is_same_v<ExecSpace, axom::SEQ_EXEC>)
+    else
     {
       const axom::IndexType nZones = topologyView.numberOfZones();
-      using ConnectivityType = typename TopologyView::ConnectivityType;
-      using HexView = axom::bump::views::UnstructuredTopologySingleShapeView<
-        axom::bump::views::HexShape<ConnectivityType>>;
-      if constexpr(std::is_same_v<TopologyView, HexView>)
+      if constexpr(IsHexTopologyView<TopologyView>)
       {
-        if(fieldView.minStride() == 1 && !n_topo.has_path("elements/sizes") &&
-           !n_topo.has_path("elements/offsets"))
+        using ConnectivityType = typename TopologyView::ConnectivityType;
+        if(const auto* hexNodeIds = packedHexConnectivity<ConnectivityType>(n_topo, fieldView))
         {
-          const auto connectivity = axom::bump::utilities::make_array_view<ConnectivityType>(
-            n_topo.fetch_existing("elements/connectivity"));
-          if(connectivity.minStride() == 1)
-          {
-            appendPackedHexCrossingZonesSeq(nZones,
-                                            connectivity.data(),
-                                            fieldView.data(),
-                                            isoForBump,
-                                            useZone,
-                                            crossingZones);
-            return;
-          }
+          selectPackedHexCrossingZonesSeq(nZones,
+                                          hexNodeIds,
+                                          fieldView.data(),
+                                          isoForBump,
+                                          useZone,
+                                          crossingZones);
+          return;
         }
       }
       appendCrossingZonesSeq(
         nZones,
         useZone,
-        [&](axom::IndexType zone_index) {
-          return zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zone_index);
-        },
-        crossingZones);
-    }
-    else
-    {
-      selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
-    }
-  }
-
-  /// Check whether the previous hex's right face matches the current hex's left face.
-  template <typename ConnectivityType>
-  static bool packedHexFacesMatch(const ConnectivityType* previous, const ConnectivityType* current)
-  {
-    return previous && current[0] == previous[1] && current[3] == previous[2] &&
-      current[4] == previous[5] && current[7] == previous[6];
-  }
-
-  /// Reuse the previous eligible hex's face count when the four node IDs match.
-  /// Sample a short prefix to keep the direct classifier for other orderings and sparse masks.
-  template <typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
-  void appendPackedHexCrossingZonesSeq(axom::IndexType n_zones,
-                                       const ConnectivityType* node_ids,
-                                       const double* values,
-                                       IsoFieldType isoForBump,
-                                       ZonePredicate useZone,
-                                       axom::Array<axom::IndexType>& crossingZones) const
-  {
-    constexpr auto num_corners = axom::bump::views::HexTraits::numberOfNodes();
-    const auto sample_size = axom::utilities::min(n_zones, axom::IndexType {64});
-    const ConnectivityType* previous = nullptr;
-    int eligible = 0;
-    int matches = 0;
-    for(axom::IndexType zone_index = 0; zone_index < sample_size; ++zone_index)
-    {
-      if(useZone(zone_index))
-      {
-        const auto* corners = node_ids + zone_index * num_corners;
-        matches += packedHexFacesMatch(previous, corners);
-        previous = corners;
-        ++eligible;
-      }
-    }
-
-    const auto above = [=](ConnectivityType id) {
-      return static_cast<IsoFieldType>(values[id]) > isoForBump;
-    };
-    if(eligible > 1 && 4 * matches >= 3 * eligible)
-    {
-      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
-      previous = nullptr;
-      int previous_right = 0;
-      for(axom::IndexType zone_index = 0; zone_index < n_zones; ++zone_index)
-      {
-        if(!useZone(zone_index))
-        {
-          continue;
-        }
-        const auto* corners = node_ids + zone_index * num_corners;
-        const int left = packedHexFacesMatch(previous, corners)
-          ? previous_right
-          : above(corners[0]) + above(corners[3]) + above(corners[4]) + above(corners[7]);
-        const int right =
-          above(corners[1]) + above(corners[2]) + above(corners[5]) + above(corners[6]);
-        previous = corners;
-        previous_right = right;
-        const int n_above = left + right;
-        if(n_above != 0 && n_above != num_corners)
-        {
-          crossingZones.push_back(zone_index);
-        }
-      }
-    }
-    else
-    {
-      appendCrossingZonesSeq(
-        n_zones,
-        useZone,
-        [=](axom::IndexType zone_index) {
-          const auto* corners = node_ids + zone_index * num_corners;
-          int n_above = 0;
-          for(int corner = 0; corner < num_corners; ++corner)
-          {
-            n_above += above(corners[corner]);
-          }
-          return n_above != 0 && n_above != num_corners;
+        [&](axom::IndexType zoneIndex) {
+          return zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zoneIndex);
         },
         crossingZones);
     }
   }
 
-  template <typename ZonePredicate, typename Classifier>
-  void appendCrossingZonesSeq(axom::IndexType n_zones,
-                              ZonePredicate useZone,
-                              Classifier crosses,
-                              axom::Array<axom::IndexType>& crossingZones) const
-  {
-    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
-    for(axom::IndexType zone_index = 0; zone_index < n_zones; ++zone_index)
-    {
-      if(useZone(zone_index) && crosses(zone_index))
-      {
-        crossingZones.push_back(zone_index);
-      }
-    }
-  }
-
+  //! @brief Return true if a zone has some, but not all, corners above the isovalue.
   template <typename IsoFieldType, typename TopologyView, typename FieldView>
   AXOM_HOST_DEVICE static bool zoneCrossesIsovalue(const TopologyView& topologyView,
                                                    FieldView fieldView,
@@ -601,6 +510,23 @@ private:
     });
   }
 
+  /// @brief Append zones that pass both predicates without a flag array or scan.
+  template <typename ZonePredicate, typename Classifier>
+  void appendCrossingZonesSeq(axom::IndexType nZones,
+                              ZonePredicate useZone,
+                              Classifier crosses,
+                              axom::Array<axom::IndexType>& crossingZones) const
+  {
+    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+    for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+    {
+      if(useZone(zoneIndex) && crosses(zoneIndex))
+      {
+        crossingZones.push_back(zoneIndex);
+      }
+    }
+  }
+
   /*!
    * @brief Select crossing zones on a structured topology with SEQ_EXEC.
    *
@@ -619,11 +545,7 @@ private:
     const auto nodeIndexing = topologyView.indexing().expand();
 
     // Field index of node (i, j, k) is nodeBase + i + j * jp + k * kp.
-    typename TopologyView::LogicalIndex origin;
-    for(int d = 0; d < DIM; ++d)
-    {
-      origin[d] = 0;
-    }
+    const typename TopologyView::LogicalIndex origin {};
     const axom::IndexType nodeBase = nodeIndexing.globalToGlobal(nodeIndexing.localToGlobal(origin));
     const axom::IndexType jp = nodeIndexing.jStride();
     axom::IndexType kp = 0;
@@ -653,6 +575,7 @@ private:
     crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
     crossingZones.reserve(nZones);
 
+    constexpr int nCorners = (DIM == 3) ? 8 : 4;
     const axom::IndexType nk = (DIM == 3) ? zoneDims[DIM - 1] : 1;
     fillPlane(lo, 0);
     axom::IndexType zoneIndex = 0;
@@ -672,11 +595,9 @@ private:
           }
           const axom::IndexType c = j * ni + i;
           int nAbove = lo[c] + lo[c + 1] + lo[c + ni] + lo[c + ni + 1];
-          int nCorners = 4;
           if constexpr(DIM == 3)
           {
             nAbove += hi[c] + hi[c + 1] + hi[c + ni] + hi[c + ni + 1];
-            nCorners = 8;
           }
           if(nAbove != 0 && nAbove != nCorners)
           {
@@ -685,6 +606,130 @@ private:
         }
       }
       std::swap(lo, hi);
+    }
+  }
+
+  /*!
+   * @brief Return packed hex connectivity, or nullptr to use the topology view.
+   *
+   * The packed path requires unit-stride field values and connectivity. Explicit
+   * sizes or offsets use the topology view even if the hexes are packed.
+   */
+  template <typename ConnectivityType, typename FieldView>
+  static const ConnectivityType* packedHexConnectivity(const conduit::Node& n_topo,
+                                                       const FieldView& fieldView)
+  {
+    const conduit::Node& n_elems = n_topo.fetch_existing("elements");
+    if(fieldView.minStride() != 1 || n_elems.has_child("sizes") || n_elems.has_child("offsets"))
+    {
+      return nullptr;
+    }
+    const auto connectivity = axom::bump::utilities::make_array_view<ConnectivityType>(
+      n_elems.fetch_existing("connectivity"));
+    return connectivity.minStride() == 1 ? connectivity.data() : nullptr;
+  }
+
+  /*!
+   * @brief Check whether the current x-min face matches the previous x-max face.
+   *
+   * Compare corners 0, 3, 4, 7 with 1, 2, 5, 6 in that order.
+   */
+  template <typename ConnectivityType>
+  static bool hexSharesFaceWithPrevious(const ConnectivityType* previous,
+                                        const ConnectivityType* current)
+  {
+    return previous && current[0] == previous[1] && current[3] == previous[2] &&
+      current[4] == previous[5] && current[7] == previous[6];
+  }
+
+  /*!
+   * @brief Select crossing zones on a packed unstructured hex mesh with SEQ_EXEC.
+   *
+   * @param[in] nZones Number of hexes.
+   * @param[in] hexNodeIds Packed connectivity, eight node ids per hex.
+   * @param[in] values Unit-stride nodal field values.
+   *
+   * When the four node ids match, reuse the previous hex's x-max count for the current x-min face.
+   * This saves four field loads and comparisons. Check the ids before each reuse so the result
+   * does not depend on mesh order.
+   *
+   * Use face reuse only if matches reach 75% of the mask-eligible hexes in the first 64 zones.
+   * Otherwise, classify all eight corners directly.
+   *
+   * @note Keep sampling and the face-reuse loop together.
+   *       Clang did not inline the stateful classifier in the shared append loop, which erased most of the speedup.
+   *       Moving sampling into a helper changed register allocation and made selection about 6% slower.
+   */
+  template <typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
+  void selectPackedHexCrossingZonesSeq(axom::IndexType nZones,
+                                       const ConnectivityType* hexNodeIds,
+                                       const double* values,
+                                       IsoFieldType isoForBump,
+                                       ZonePredicate useZone,
+                                       axom::Array<axom::IndexType>& crossingZones) const
+  {
+    constexpr int nCorners = axom::bump::views::HexTraits::numberOfNodes();
+
+    const auto sampleSize = axom::utilities::min(nZones, axom::IndexType {64});
+    const ConnectivityType* previous = nullptr;
+    int eligible = 0;
+    int matches = 0;
+    for(axom::IndexType zoneIndex = 0; zoneIndex < sampleSize; ++zoneIndex)
+    {
+      if(useZone(zoneIndex))
+      {
+        const auto* corners = hexNodeIds + zoneIndex * nCorners;
+        matches += hexSharesFaceWithPrevious(previous, corners);
+        previous = corners;
+        ++eligible;
+      }
+    }
+
+    const auto above = [=](ConnectivityType id) {
+      return static_cast<IsoFieldType>(values[id]) > isoForBump;
+    };
+    if(eligible > 1 && 4 * matches >= 3 * eligible)
+    {
+      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+      previous = nullptr;
+      int previousXMaxAbove = 0;
+      for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+      {
+        if(!useZone(zoneIndex))
+        {
+          continue;
+        }
+        const auto* corners = hexNodeIds + zoneIndex * nCorners;
+        const int xMinAbove = hexSharesFaceWithPrevious(previous, corners)
+          ? previousXMaxAbove
+          : above(corners[0]) + above(corners[3]) + above(corners[4]) + above(corners[7]);
+        const int xMaxAbove =
+          above(corners[1]) + above(corners[2]) + above(corners[5]) + above(corners[6]);
+        previous = corners;
+        previousXMaxAbove = xMaxAbove;
+
+        const int nAbove = xMinAbove + xMaxAbove;
+        if(nAbove != 0 && nAbove != nCorners)
+        {
+          crossingZones.push_back(zoneIndex);
+        }
+      }
+    }
+    else
+    {
+      appendCrossingZonesSeq(
+        nZones,
+        useZone,
+        [=](axom::IndexType zoneIndex) {
+          const auto* corners = hexNodeIds + zoneIndex * nCorners;
+          int nAbove = 0;
+          for(int corner = 0; corner < nCorners; ++corner)
+          {
+            nAbove += above(corners[corner]);
+          }
+          return nAbove != 0 && nAbove != nCorners;
+        },
+        crossingZones);
     }
   }
 
@@ -734,11 +779,13 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
+          // For unstructured 3D SEQ cuts, convert field values to float on demand.
+          // CutField visits only the selected zones. Other paths keep the float copy.
+          constexpr bool readFieldAsDouble =
+            DIM == 3 && IsSeq && !IsStructuredTopologyView<TopologyView>::value;
+          using FieldStorageType = std::conditional_t<readFieldAsDouble, double, float>;
           using Intersector =
-            std::conditional_t<DIM == 3 && std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
-                                 !IsStructuredTopologyView<TopologyView>::value,
-                               bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, double>,
-                               bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>>;
+            bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, FieldStorageType>;
           using Cut = bumpx::CutField<ExecSpace, TopologyView, CoordsetView, Intersector>;
 
           Intersector intersector;
