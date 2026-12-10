@@ -8,6 +8,7 @@
 
 #include "axom/core.hpp"
 #include "axom/bump/extraction/BlendGroupBuilder.hpp"
+#include "axom/bump/extraction/CutTableManager.hpp"
 #include "axom/bump/extraction/ExtractionConstants.hpp"
 #include "axom/bump/extraction/ExtractorOptions.hpp"
 #include "axom/bump/extraction/TableManager.hpp"
@@ -623,6 +624,9 @@ template <typename ExecSpace,
           bool AllowEdgePointConversion = true>
 class TableBasedExtractor
 {
+  static constexpr bool UsesOnlyEdgePoints = std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
+    std::is_same_v<TableManagerType, CutTableManager> && !AllowEdgePointConversion;
+
 public:
   using BlendData = axom::bump::BlendData;
   using SliceData = axom::bump::SliceData;
@@ -781,12 +785,14 @@ public:
     // Allocate some memory and store views in NodeData.
     NodeData nodeData;
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-    const auto nnodes = m_coordsetView.numberOfNodes();
-    axom::Array<IndexType> oldNodeToNewNode(axom::ArrayOptions::Uninitialized(),
-                                            nnodes,
-                                            nnodes,
-                                            allocatorID);
-    nodeData.m_oldNodeToNewNodeView = oldNodeToNewNode.view();
+    axom::Array<IndexType> oldNodeToNewNode;
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      const auto nnodes = m_coordsetView.numberOfNodes();
+      oldNodeToNewNode =
+        axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(), nnodes, nnodes, allocatorID);
+      nodeData.m_oldNodeToNewNodeView = oldNodeToNewNode.view();
+    }
 #endif
 
     // Allocate some memory and store views in FragmentData.
@@ -850,13 +856,17 @@ public:
 
     // Compute original node count that we're preserving, make node maps.
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-    const IndexType compactSize = scanOriginalNodes(nodeData);
-    axom::Array<IndexType> compactNodes(axom::ArrayOptions::Uninitialized(),
-                                        compactSize,
-                                        compactSize,
-                                        allocatorID);
-    nodeData.m_originalIdsView = compactNodes.view();
-    createNodeMaps(nodeData);
+    axom::Array<IndexType> compactNodes;
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      const IndexType compactSize = scanOriginalNodes(nodeData);
+      compactNodes = axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(),
+                                            compactSize,
+                                            compactSize,
+                                            allocatorID);
+      nodeData.m_originalIdsView = compactNodes.view();
+      createNodeMaps(nodeData);
+    }
 #endif
 
     // Further initialize the blend group builder.
@@ -932,9 +942,12 @@ public:
 
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
       // Filter the unique names/indices to remove single node blend groups.
-      builder.filterUnique(newUniqueNames, newUniqueIndices);
-      uNames.clear();
-      uIndices.clear();
+      if constexpr(!UsesOnlyEdgePoints)
+      {
+        builder.filterUnique(newUniqueNames, newUniqueIndices);
+        uNames.clear();
+        uIndices.clear();
+      }
 #endif
     }
 
@@ -1117,10 +1130,13 @@ private:
     auto blendGroupsLenView = builder.state().m_blendGroupsLenView;
 
     // Initialize node-use flags in the old-to-new map.
-    axom::for_all<ExecSpace>(nodeData.m_oldNodeToNewNodeView.size(),
-                             [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-                               nodeData.m_oldNodeToNewNodeView[index] = IndexType {0};
-                             });
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      axom::for_all<ExecSpace>(nodeData.m_oldNodeToNewNodeView.size(),
+                               [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+                                 nodeData.m_oldNodeToNewNodeView[index] = IndexType {0};
+                               });
+    }
 
     const auto deviceIntersector = m_intersector.view();
 
@@ -1129,6 +1145,7 @@ private:
     axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
       // Avoid first-capture in constexpr-if context error
       (void)selection;
+      (void)nodeData;
       const auto zoneIndex = selectedZonesView[szIndex];
       const auto zone = deviceTopologyView.zone(zoneIndex);
 
@@ -1206,22 +1223,24 @@ private:
       // Save the flags for the points that were used in this zone
       zoneData.m_pointsUsedView[szIndex] = ptused;
 
-      const auto PMAX = detail::maxPointForDimension(zone.dimension(), zone.numberOfNodes());
       const auto EMAX = detail::maxEdgeForDimension(zone.dimension(), zone.numberOfNodes());
-#if defined(AXOM_REDUCE_BLEND_GROUPS)
-      // NOTE: We are not going to emit blend groups for P0..P7 points.
-
-      // If the zone uses a node, mark it in the old-to-new map.
-      for(IndexType pid = P0; pid <= PMAX; pid++)
+      if constexpr(!UsesOnlyEdgePoints)
       {
-        if(axom::utilities::bitIsSet(ptused, pid))
-        {
-          const auto nodeId = zone.getId(pid);
+        const auto PMAX = detail::maxPointForDimension(zone.dimension(), zone.numberOfNodes());
+#if defined(AXOM_REDUCE_BLEND_GROUPS)
+        // NOTE: We are not going to emit blend groups for P0..P7 points.
 
-          // NOTE: Multiple threads may write to this node but they all write the same value.
-          nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
+        // If the zone uses a node, mark it in the old-to-new map.
+        for(IndexType pid = P0; pid <= PMAX; pid++)
+        {
+          if(axom::utilities::bitIsSet(ptused, pid))
+          {
+            const auto nodeId = zone.getId(pid);
+
+            // NOTE: Multiple threads may write to this node but they all write the same value.
+            nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
+          }
         }
-      }
 #else
         // Count which points in the original cell are used.
         for(IndexType pid = P0; pid <= PMAX; pid++)
@@ -1232,6 +1251,7 @@ private:
           thisBlendGroups += incr;
         }
 #endif
+      }
 
       // Count edges that are used.
       for(IndexType pid = EA; pid <= EMAX; pid++)
@@ -1657,6 +1677,7 @@ private:
       const TopologyView deviceTopologyView(m_topologyView);
       const auto selectedZonesView = selectedZones.view();
       axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
+        (void)nodeData;
         // If there are no fragments, return from lambda.
         if(fragmentData.m_fragmentsView[szIndex] == 0) return;
 
@@ -1672,28 +1693,29 @@ private:
         // in the final points.
         const BitSet ptused = zoneData.m_pointsUsedView[szIndex];
         ConnectivityType point_2_new[N3 + 1];
-        for(BitSet pid = N0; pid <= N3; pid++)
+        if constexpr(!UsesOnlyEdgePoints)
         {
-          if(axom::utilities::bitIsSet(ptused, pid))
+          for(BitSet pid = N0; pid <= N3; pid++)
           {
-            point_2_new[pid] = origSize + groups.uniqueBlendGroupIndex();
-            groups++;
+            if(axom::utilities::bitIsSet(ptused, pid))
+            {
+              point_2_new[pid] = origSize + groups.uniqueBlendGroupIndex();
+              groups++;
+            }
           }
-        }
 
-        const BitSet PMAX = detail::maxPointForDimension(zone.dimension(), zone.numberOfNodes());
-        const BitSet EMAX = detail::maxEdgeForDimension(zone.dimension(), zone.numberOfNodes());
+          const BitSet PMAX = detail::maxPointForDimension(zone.dimension(), zone.numberOfNodes());
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-        // For single nodes, we did not make a blend group. We look up the new
-        // node id from nodeData.m_oldNodeToNewNodeView.
-        for(BitSet pid = P0; pid <= PMAX; pid++)
-        {
-          if(axom::utilities::bitIsSet(ptused, pid))
+          // For single nodes, we did not make a blend group. We look up the new
+          // node id from nodeData.m_oldNodeToNewNodeView.
+          for(BitSet pid = P0; pid <= PMAX; pid++)
           {
-            const auto nodeId = zone.getId(pid);
-            point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
+            if(axom::utilities::bitIsSet(ptused, pid))
+            {
+              const auto nodeId = zone.getId(pid);
+              point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
+            }
           }
-        }
 #else
           for(BitSet pid = P0; pid <= PMAX; pid++)
           {
@@ -1704,6 +1726,8 @@ private:
             }
           }
 #endif
+        }
+        const BitSet EMAX = detail::maxEdgeForDimension(zone.dimension(), zone.numberOfNodes());
         for(BitSet pid = EA; pid <= EMAX; pid++)
         {
           if(axom::utilities::bitIsSet(ptused, pid))
@@ -1711,18 +1735,18 @@ private:
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
             // There is a chance that the edge blend group was emitted with a
             // single node if the edge was really close to a corner node.
-            if(groups.size() == 1)
+            if constexpr(!UsesOnlyEdgePoints)
             {
-              const auto nodeId = groups.id(0);
-              point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
+              if(groups.size() == 1)
+              {
+                const auto nodeId = groups.id(0);
+                point_2_new[pid] = nodeData.m_oldNodeToNewNodeView[nodeId] - 1;
+                groups++;
+                continue;
+              }
             }
-            else
-            {
-              point_2_new[pid] = origSize + groups.uniqueBlendGroupIndex();
-            }
-#else
-              point_2_new[pid] = origSize + groups.uniqueBlendGroupIndex();
 #endif
+            point_2_new[pid] = origSize + groups.uniqueBlendGroupIndex();
             groups++;
           }
         }
