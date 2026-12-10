@@ -417,22 +417,12 @@ private:
             n_topo.fetch_existing("elements/connectivity"));
           if(connectivity.minStride() == 1)
           {
-            const auto* node_ids = connectivity.data();
-            const auto* values = fieldView.data();
-            appendCrossingZonesSeq(
-              nZones,
-              useZone,
-              [=](axom::IndexType zone_index) {
-                constexpr auto num_corners = axom::bump::views::HexTraits::numberOfNodes();
-                const auto* corners = node_ids + zone_index * num_corners;
-                int n_above = 0;
-                for(int corner = 0; corner < num_corners; ++corner)
-                {
-                  n_above += static_cast<IsoFieldType>(values[corners[corner]]) > isoForBump;
-                }
-                return n_above != 0 && n_above != num_corners;
-              },
-              crossingZones);
+            appendPackedHexCrossingZonesSeq(nZones,
+                                            connectivity.data(),
+                                            fieldView.data(),
+                                            isoForBump,
+                                            useZone,
+                                            crossingZones);
             return;
           }
         }
@@ -448,6 +438,87 @@ private:
     else
     {
       selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+  }
+
+  /// Check whether the previous hex's right face matches the current hex's left face.
+  template <typename ConnectivityType>
+  static bool packedHexFacesMatch(const ConnectivityType* previous, const ConnectivityType* current)
+  {
+    return previous && current[0] == previous[1] && current[3] == previous[2] &&
+      current[4] == previous[5] && current[7] == previous[6];
+  }
+
+  /// Reuse the previous eligible hex's face count when the four node IDs match.
+  /// Sample a short prefix to keep the direct classifier for other orderings and sparse masks.
+  template <typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
+  void appendPackedHexCrossingZonesSeq(axom::IndexType n_zones,
+                                       const ConnectivityType* node_ids,
+                                       const double* values,
+                                       IsoFieldType isoForBump,
+                                       ZonePredicate useZone,
+                                       axom::Array<axom::IndexType>& crossingZones) const
+  {
+    constexpr auto num_corners = axom::bump::views::HexTraits::numberOfNodes();
+    const auto sample_size = axom::utilities::min(n_zones, axom::IndexType {64});
+    const ConnectivityType* previous = nullptr;
+    int eligible = 0;
+    int matches = 0;
+    for(axom::IndexType zone_index = 0; zone_index < sample_size; ++zone_index)
+    {
+      if(useZone(zone_index))
+      {
+        const auto* corners = node_ids + zone_index * num_corners;
+        matches += packedHexFacesMatch(previous, corners);
+        previous = corners;
+        ++eligible;
+      }
+    }
+
+    const auto above = [=](ConnectivityType id) {
+      return static_cast<IsoFieldType>(values[id]) > isoForBump;
+    };
+    if(eligible > 1 && 4 * matches >= 3 * eligible)
+    {
+      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+      previous = nullptr;
+      int previous_right = 0;
+      for(axom::IndexType zone_index = 0; zone_index < n_zones; ++zone_index)
+      {
+        if(!useZone(zone_index))
+        {
+          continue;
+        }
+        const auto* corners = node_ids + zone_index * num_corners;
+        const int left = packedHexFacesMatch(previous, corners)
+          ? previous_right
+          : above(corners[0]) + above(corners[3]) + above(corners[4]) + above(corners[7]);
+        const int right =
+          above(corners[1]) + above(corners[2]) + above(corners[5]) + above(corners[6]);
+        previous = corners;
+        previous_right = right;
+        const int n_above = left + right;
+        if(n_above != 0 && n_above != num_corners)
+        {
+          crossingZones.push_back(zone_index);
+        }
+      }
+    }
+    else
+    {
+      appendCrossingZonesSeq(
+        n_zones,
+        useZone,
+        [=](axom::IndexType zone_index) {
+          const auto* corners = node_ids + zone_index * num_corners;
+          int n_above = 0;
+          for(int corner = 0; corner < num_corners; ++corner)
+          {
+            n_above += above(corners[corner]);
+          }
+          return n_above != 0 && n_above != num_corners;
+        },
+        crossingZones);
     }
   }
 

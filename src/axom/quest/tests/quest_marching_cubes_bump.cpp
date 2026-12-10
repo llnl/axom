@@ -614,7 +614,8 @@ void test_unstructured_hex_planar_mask_seq()
 {
   conduit::Node mesh;
   PlanarField field {{0.3, 0.5, 0.5}, {1.0, 0.0, 0.0}};
-  mctest::buildStructured<3>(mesh, 8, field, "fcn");
+  constexpr int cells_per_axis = 8;
+  mctest::buildStructured<3>(mesh, cells_per_axis, field, "fcn");
   mctest::addCellField<3>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
   axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
                                                                            "mesh",
@@ -635,9 +636,15 @@ void test_unstructured_hex_planar_mask_seq()
     copyBlueprintToHost(output, contour);
   };
 
+  auto& elements = mesh.fetch_existing("topologies/mesh/elements");
+  auto* connectivity = elements.fetch_existing("connectivity").as_index_t_ptr();
+  constexpr int corners_per_hex = 8;
+  constexpr int swapped_cell = 2 + cells_per_axis * (2 + cells_per_axis);
+  auto* swapped_hex = connectivity + corners_per_hex * swapped_cell;
+  std::swap_ranges(swapped_hex, swapped_hex + corners_per_hex, swapped_hex + corners_per_hex);
+
   conduit::Node with_offsets;
   extract(with_offsets);
-  auto& elements = mesh.fetch_existing("topologies/mesh/elements");
   elements.remove("sizes");
   elements.remove("offsets");
   runAndVerify<3>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
