@@ -287,6 +287,32 @@ translate:
   }
 };
 
+TEST(bump_cutfield, cut_tables_use_only_edge_points)
+{
+  using namespace axom::bump::extraction;
+  CutTableManager tables;
+  tables.load(-1);
+  for(const auto shape : tables.shapes(-1))
+  {
+    const auto table = tables[shape].view();
+    ASSERT_GT(table.size(), 0u) << "shape " << shape;
+    for(size_t caseId = 0; caseId < table.size(); ++caseId)
+    {
+      for(auto fragmentIt = table.begin(caseId); fragmentIt != table.end(caseId); ++fragmentIt)
+      {
+        const auto fragment = *fragmentIt;
+        SCOPED_TRACE(axom::fmt::format("shape {}, case {}", shape, caseId));
+        ASSERT_NE(fragment[0], ST_PNT);
+        for(axom::IndexType point = 2; point < fragment.size(); ++point)
+        {
+          EXPECT_GE(fragment[point], EA);
+          EXPECT_LE(fragment[point], EL);
+        }
+      }
+    }
+  }
+}
+
 TEST(bump_cutfield, strided_structured_2d_mismatched_field_layout_seq)
 {
   axom::slic::ScopedAbortToThrow abort_guard;
