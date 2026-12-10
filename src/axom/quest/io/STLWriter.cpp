@@ -10,8 +10,10 @@
 #include "axom/mint/execution/interface.hpp"
 #include "axom/primal/geometry/Vector.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <string_view>
 
 namespace axom::quest
 {
@@ -140,8 +142,8 @@ int STLWriter::write(const mint::Mesh* mesh)
     // Fill with spaces
     memset(header, ' ', sizeof(std::uint8_t) * STL_HEADER_SIZE);
     // Copy in string (without terminator)
-    constexpr char msg[] = "STL Binary File Written By Axom";
-    memcpy(header, msg, strlen(msg));
+    constexpr std::string_view msg = "STL Binary File Written By Axom";
+    std::copy(msg.begin(), msg.end(), header);
     out.write(reinterpret_cast<const char*>(header), STL_HEADER_SIZE);
 
     // Write number of triangles

@@ -11,7 +11,7 @@
 #include "gtest/gtest.h"
 
 // C/C++ includes
-#include <cstring>
+#include <string_view>
 
 namespace mint = axom::mint;
 namespace xargs = mint::xargs;
@@ -24,7 +24,7 @@ void check_valid()
 {
   SLIC_INFO("checking [" << mint::xargs_traits<ArgType>::name() << "]");
   EXPECT_TRUE(mint::xargs_traits<ArgType>::valid());
-  EXPECT_TRUE(strlen(mint::xargs_traits<ArgType>::name()) > 0);
+  EXPECT_FALSE(std::string_view {mint::xargs_traits<ArgType>::name()}.empty());
 }
 
 //------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ void check_invalid()
 {
   SLIC_INFO("checking invalid policy!");
   EXPECT_FALSE(mint::xargs_traits<ArgType>::valid());
-  EXPECT_TRUE(strlen(mint::xargs_traits<ArgType>::name()) == 0);
+  EXPECT_TRUE(std::string_view {mint::xargs_traits<ArgType>::name()}.empty());
 }
 
 //------------------------------------------------------------------------------

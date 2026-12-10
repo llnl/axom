@@ -14,6 +14,8 @@
   #include "axom/sidre.hpp"
 #endif
 
+#include <string_view>
+
 namespace axom
 {
 namespace mint
@@ -134,10 +136,11 @@ FieldData::FieldData(int association, sidre::Group* fields_group, const std::str
 
     // NOTE: currently the blue-print supports
     const char* assoc = gp->getView("association")->getString();
-    const bool isVertex = (strcmp(assoc, "vertex") == 0);
-    const bool isElement = (strcmp(assoc, "element") == 0);
-    const bool isFace = (strcmp(assoc, "face") == 0);
-    const bool isEdge = (strcmp(assoc, "edge") == 0);
+    const std::string_view association {assoc};
+    const bool isVertex = (association == "vertex");
+    const bool isElement = (association == "element");
+    const bool isFace = (association == "face");
+    const bool isEdge = (association == "edge");
     SLIC_ERROR_IF(!isVertex && !isElement && !isFace && !isEdge,
                   "field [" << gp->getName() << "] has invalid association!"
                             << " => association= " << assoc);

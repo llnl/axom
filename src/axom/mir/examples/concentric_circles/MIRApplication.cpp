@@ -27,6 +27,7 @@ MIRApplication::MIRApplication()
   , dimension(2)
   , numTrials(1)
   , writeFiles(true)
+  , cleanMesh(true)
   , outputFilePath("output")
   , method("equiz")
   , policy(RuntimePolicy::seq)
@@ -54,6 +55,10 @@ int MIRApplication::initialize(int argc, char** argv)
     ->check(axom::CLI::Range(2, 3));  // Restrict the value to the range [2, 3]
   bool disable_write = !writeFiles;
   app.add_flag("--disable-write", disable_write)->description("Disable writing data files");
+  app.add_option("--cleanmesh", cleanMesh)
+    ->check(axom::CLI::IsMember({"on", "off"}))
+    ->description("Enable or disable ELVIRA mesh cleanup (on/off).")
+    ->default_str("on");
   app.add_option("--trials", numTrials)
     ->check(axom::CLI::PositiveNumber)
     ->description("The number of MIR trials to run on the mesh.");
@@ -179,6 +184,7 @@ int MIRApplication::runMIR()
   options["matset"] = "mat";
   options["method"] = method;  // pass method via options.
   options["trials"] = numTrials;
+  options["cleanmesh"] = cleanMesh ? 1 : 0;
 
   int retval = 0;
   if(policy == RuntimePolicy::seq)

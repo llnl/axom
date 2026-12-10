@@ -9,8 +9,9 @@
 #include "axom/bump/views/Shapes.hpp"
 #include "axom/bump/views/dispatch_coordset.hpp"
 
+#include <fstream>
+#include <iomanip>
 #include <string>
-#include <cstdio>
 
 namespace views = axom::bump::views;
 
@@ -52,18 +53,20 @@ static int ShapeID_to_vtk_cell(int shape_value)
 
 static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& path)
 {
-  FILE* file = fopen(path.c_str(), "wt");
-  if(file == nullptr)
+  std::ofstream file(path);
+  if(!file)
   {
     SLIC_ERROR(fmt::format("The file {} could not be created.", path));
     return;
   }
 
+  file << std::fixed << std::setprecision(6);
+
   // Write the VTK file header
-  fprintf(file, "# vtk DataFile Version 3.0\n");
-  fprintf(file, "Unstructured Grid Example\n");
-  fprintf(file, "ASCII\n");
-  fprintf(file, "DATASET UNSTRUCTURED_GRID\n");
+  file << "# vtk DataFile Version 3.0\n";
+  file << "Unstructured Grid Example\n";
+  file << "ASCII\n";
+  file << "DATASET UNSTRUCTURED_GRID\n";
 
   // Write the points
   const conduit::Node& coordset = mesh["coordsets"][0];
@@ -73,7 +76,7 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
   size_t num_points = 0;
   views::dispatch_coordset(coordset, [&](auto coordsetView) {
     num_points = coordsetView.size();
-    fprintf(file, "POINTS %zu float\n", num_points);
+    file << "POINTS " << num_points << " float\n";
 
     if(coordsetView.dimension() == 3)
     {
@@ -81,11 +84,8 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
       for(size_t i = 0; i < num_points; ++i)
       {
         const auto p = coordsetView[i];
-        fprintf(file,
-                "%f %f %f\n",
-                static_cast<float>(p[0]),
-                static_cast<float>(p[1]),
-                static_cast<float>(p[2]));
+        file << static_cast<float>(p[0]) << ' ' << static_cast<float>(p[1]) << ' '
+             << static_cast<float>(p[2]) << '\n';
       }
     }
     else
@@ -93,7 +93,7 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
       for(size_t i = 0; i < num_points; ++i)
       {
         const auto p = coordsetView[i];
-        fprintf(file, "%f %f 0\n", static_cast<float>(p[0]), static_cast<float>(p[1]));
+        file << static_cast<float>(p[0]) << ' ' << static_cast<float>(p[1]) << " 0\n";
       }
     }
   });
@@ -106,19 +106,19 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
   size_t num_cells = elements["sizes"].dtype().number_of_elements();
   size_t total_num_indices = connectivity.dtype().number_of_elements();
 
-  fprintf(file, "CELLS %zu %zu\n", num_cells, total_num_indices + num_cells);
+  file << "CELLS " << num_cells << ' ' << total_num_indices + num_cells << '\n';
   if(elements.has_path("offsets"))
   {
     for(size_t i = 0; i < num_cells; ++i)
     {
       size_t cell_size = elements["sizes"].as_int32_array()[i];
       size_t index = elements["offsets"].as_int32_array()[i];
-      fprintf(file, "%zu", cell_size);
+      file << cell_size;
       for(size_t j = 0; j < cell_size; ++j)
       {
-        fprintf(file, " %d", connectivity.as_int32_array()[index++]);
+        file << ' ' << connectivity.as_int32_array()[index++];
       }
-      fprintf(file, "\n");
+      file << '\n';
     }
   }
   else
@@ -127,24 +127,24 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
     for(size_t i = 0; i < num_cells; ++i)
     {
       size_t cell_size = elements["sizes"].as_int32_array()[i];
-      fprintf(file, "%zu", cell_size);
+      file << cell_size;
       for(size_t j = 0; j < cell_size; ++j)
       {
-        fprintf(file, " %d", connectivity.as_int32_array()[index++]);
+        file << ' ' << connectivity.as_int32_array()[index++];
       }
-      fprintf(file, "\n");
+      file << '\n';
     }
   }
 
   // Write the cell types
-  fprintf(file, "CELL_TYPES %zu\n", num_cells);
+  file << "CELL_TYPES " << num_cells << '\n';
   if(elements.has_child("shapes"))
   {
     const conduit::Node& shapes = elements["shapes"];
     for(size_t i = 0; i < num_cells; ++i)
     {
       const auto type = ShapeID_to_vtk_cell(shapes.as_int32_array()[i]);
-      fprintf(file, "%d\n", type);
+      file << type << '\n';
     }
   }
   else
@@ -153,14 +153,9 @@ static void save_unstructured_vtk(const conduit::Node& mesh, const std::string& 
       ShapeID_to_vtk_cell(views::shapeNameToID(utilities::unstructuredTopologyShape(topo)));
     for(size_t i = 0; i < num_cells; ++i)
     {
-      fprintf(file, "%d\n", type);
+      file << type << '\n';
     }
   }
-
-  // TODO: write fields.
-
-  // Close the file
-  fclose(file);
 }
 
 void save_vtk(const conduit::Node& mesh, const std::string& path)

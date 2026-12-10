@@ -48,15 +48,15 @@ namespace filesystem
 {
 std::string getCWD()
 {
-  char cCurrentPath[FILENAME_MAX];
-
-  if(!GetCurrentDir(cCurrentPath, FILENAME_MAX))
+  std::error_code err;
+  const std::filesystem::path cwd = std::filesystem::current_path(err);
+  if(err)
   {
     //Note: Cannot use slic logging in core component
     return std::string("./");
   }
 
-  return std::string(cCurrentPath);
+  return cwd.string();
 }
 
 int changeCWD(const std::string& dirName) { return ChangeCurrentDir(dirName.c_str()); }

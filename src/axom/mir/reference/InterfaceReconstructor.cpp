@@ -131,7 +131,7 @@ void InterfaceReconstructor::computeReconstructedInterfaceIterative(mir::MIRMesh
 
   for(int it = 0; it < numIterations; ++it)
   {
-    printf("iteration %d\n", it);
+    SLIC_INFO("iteration " << it);
     // Calculate the output element volume fractions of the resulting output mesh
     std::vector<std::vector<axom::float64>> resultingElementVF =
       outputMesh.computeOriginalElementVolumeFractions();

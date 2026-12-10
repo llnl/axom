@@ -11,7 +11,7 @@
 
 #include "gtest/gtest.h"
 
-#include <cstring>
+#include <string_view>
 #include <vector>
 
 using axom::sidre::Buffer;
@@ -1367,7 +1367,7 @@ TEST(sidre_group, view_copy_move)
   EXPECT_TRUE(view2->isAllocated());
   EXPECT_TRUE(view2->isApplied());
   const char* svalue = view1->getString();
-  EXPECT_TRUE(strcmp("I am string", svalue) == 0);
+  EXPECT_EQ(std::string_view {svalue}, "I am string");
 
   // flds->print();
 
