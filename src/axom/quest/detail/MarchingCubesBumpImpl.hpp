@@ -42,6 +42,7 @@
 #include "axom/bump/extraction/FieldIntersector.hpp"
 #include "axom/bump/IndexingPolicies.hpp"
 #include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/UnstructuredTopologySingleShapeView.hpp"
 #include "axom/bump/views/dispatch_coordset.hpp"
 #include "axom/bump/views/dispatch_topology.hpp"
 #include "axom/bump/views/Shapes.hpp"
@@ -350,6 +351,7 @@ private:
     {
       selectCrossingZones(
         topologyView,
+        n_topo,
         fieldView,
         isoForBump,
         [] AXOM_HOST_DEVICE(axom::IndexType) { return true; },
@@ -365,6 +367,7 @@ private:
       const int maskVal = m_maskVal;
       selectCrossingZones(
         topologyView,
+        n_topo,
         fieldView,
         isoForBump,
         [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
@@ -388,6 +391,7 @@ private:
    */
   template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
   void selectCrossingZones(const TopologyView& topologyView,
+                           const conduit::Node& n_topo,
                            FieldView fieldView,
                            IsoFieldType isoForBump,
                            ZonePredicate useZone,
@@ -401,18 +405,65 @@ private:
     else if constexpr(std::is_same_v<ExecSpace, axom::SEQ_EXEC>)
     {
       const axom::IndexType nZones = topologyView.numberOfZones();
-      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
-      for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+      using ConnectivityType = typename TopologyView::ConnectivityType;
+      using HexView = axom::bump::views::UnstructuredTopologySingleShapeView<
+        axom::bump::views::HexShape<ConnectivityType>>;
+      if constexpr(std::is_same_v<TopologyView, HexView>)
       {
-        if(useZone(zoneIndex) && zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zoneIndex))
+        if(fieldView.minStride() == 1 && !n_topo.has_path("elements/sizes") &&
+           !n_topo.has_path("elements/offsets"))
         {
-          crossingZones.push_back(zoneIndex);
+          const auto connectivity = axom::bump::utilities::make_array_view<ConnectivityType>(
+            n_topo.fetch_existing("elements/connectivity"));
+          if(connectivity.minStride() == 1)
+          {
+            const auto* node_ids = connectivity.data();
+            const auto* values = fieldView.data();
+            appendCrossingZonesSeq(
+              nZones,
+              useZone,
+              [=](axom::IndexType zone_index) {
+                constexpr auto num_corners = axom::bump::views::HexTraits::numberOfNodes();
+                const auto* corners = node_ids + zone_index * num_corners;
+                int n_above = 0;
+                for(int corner = 0; corner < num_corners; ++corner)
+                {
+                  n_above += static_cast<IsoFieldType>(values[corners[corner]]) > isoForBump;
+                }
+                return n_above != 0 && n_above != num_corners;
+              },
+              crossingZones);
+            return;
+          }
         }
       }
+      appendCrossingZonesSeq(
+        nZones,
+        useZone,
+        [&](axom::IndexType zone_index) {
+          return zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zone_index);
+        },
+        crossingZones);
     }
     else
     {
       selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+  }
+
+  template <typename ZonePredicate, typename Classifier>
+  void appendCrossingZonesSeq(axom::IndexType n_zones,
+                              ZonePredicate useZone,
+                              Classifier crosses,
+                              axom::Array<axom::IndexType>& crossingZones) const
+  {
+    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+    for(axom::IndexType zone_index = 0; zone_index < n_zones; ++zone_index)
+    {
+      if(useZone(zone_index) && crosses(zone_index))
+      {
+        crossingZones.push_back(zone_index);
+      }
     }
   }
 
