@@ -27,8 +27,9 @@ namespace extraction
 /*!
  * \brief This class helps TableBasedExtractor determine intersection cases and
  *        weights using a field designated by the options.
+ * \tparam FieldStorageType Type of values in the input view, converted to float on access.
  */
-template <typename ExecSpace, typename TopologyView, typename CoordsetView>
+template <typename ExecSpace, typename TopologyView, typename CoordsetView, typename FieldStorageType = float>
 class FieldIntersector
 {
 public:
@@ -65,8 +66,7 @@ public:
   {
     /*!
      * \brief Given a zone index and the node ids that comprise the zone, return
-     *        the appropriate table case, taking into account the field and
-     *        value.
+     *        the appropriate table case, taking into account the field and value.
      *
      * \param zone_index The zone index.
      * \param node_ids A view containing node ids for the zone.
@@ -79,7 +79,7 @@ public:
       for(IndexType i = 0; i < num_ids; i++)
       {
         const auto id = node_ids[i];
-        const auto distance = m_fieldView[id] - m_fieldValue;
+        const auto distance = static_cast<FieldType>(m_fieldView[id]) - m_fieldValue;
         case_number |= (distance > 0) ? (1 << i) : 0;
       }
       return case_number;
@@ -98,8 +98,8 @@ public:
                             ConnectivityType id0,
                             ConnectivityType id1) const
     {
-      const FieldType d0 = m_fieldView[id0];
-      const FieldType d1 = m_fieldView[id1];
+      const auto d0 = static_cast<FieldType>(m_fieldView[id0]);
+      const auto d1 = static_cast<FieldType>(m_fieldView[id1]);
       constexpr FieldType tiny = 1.e-09;
       return axom::utilities::clampVal(
         axom::utilities::abs(m_fieldValue - d0) / (axom::utilities::abs(d1 - d0) + tiny),
@@ -107,7 +107,7 @@ public:
         FieldType(1));
     }
 
-    axom::ArrayView<FieldType> m_fieldView {};
+    axom::ArrayView<FieldStorageType> m_fieldView {};
     FieldType m_fieldValue {};
   };
 
@@ -149,16 +149,17 @@ public:
     utils::validateVertexFieldIndexing(n_topology, n_field, opts.field());
 
     SLIC_ASSERT(!n_field_values.dtype().is_object());
-    if(n_field_values.dtype().id() == utils::cpp2conduit<FieldType>::id)
+    if(n_field_values.dtype().id() == utils::cpp2conduit<FieldStorageType>::id)
     {
       // Make a view.
-      m_view.m_fieldView = utils::make_array_view<FieldType>(n_field_values);
+      m_view.m_fieldView = utils::make_array_view<FieldStorageType>(n_field_values);
     }
     else
     {
-      // Convert to FieldType.
+      // Convert to the storage type.
       const IndexType n = static_cast<IndexType>(n_field_values.dtype().number_of_elements());
-      m_fieldData = axom::Array<FieldType>(axom::ArrayOptions::Uninitialized(), n, n, allocator_id);
+      m_fieldData =
+        axom::Array<FieldStorageType>(axom::ArrayOptions::Uninitialized(), n, n, allocator_id);
       m_view.m_fieldView = m_fieldData.view();
       views::nodeToArrayView(n_field_values,
                              [&](auto clip_field_view_src) { copyValues(clip_field_view_src); });
@@ -201,11 +202,11 @@ private:
   {
     auto clip_field_view = m_fieldData.view();
     axom::for_all<ExecSpace>(src_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-      clip_field_view[index] = static_cast<FieldType>(src_view[index]);
+      clip_field_view[index] = static_cast<FieldStorageType>(src_view[index]);
     });
   }
 
-  axom::Array<FieldType> m_fieldData {};
+  axom::Array<FieldStorageType> m_fieldData {};
   View m_view {};
   int m_allocator_id;
 };

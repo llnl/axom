@@ -663,7 +663,11 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
-          using Intersector = bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>;
+          using Intersector =
+            std::conditional_t<DIM == 3 && std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
+                                 !IsStructuredTopologyView<TopologyView>::value,
+                               bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, double>,
+                               bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>>;
           using Cut = bumpx::CutField<ExecSpace, TopologyView, CoordsetView, Intersector>;
 
           Intersector intersector;
@@ -672,8 +676,7 @@ private:
           iso.setAllocatorID(m_allocatorID);
 
           // Use the same shifted threshold for selection and extraction.
-          using IsoFieldType =
-            typename bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>::FieldType;
+          using IsoFieldType = typename Intersector::FieldType;
           const IsoFieldType isoForBump = isoValueForBump<IsoFieldType>(m_contourVal);
           n_options["value"] = static_cast<double>(isoForBump);
 
