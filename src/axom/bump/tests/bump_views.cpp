@@ -408,6 +408,128 @@ TEST(bump_views, explicit_coordsetview)
 
 //------------------------------------------------------------------------------
 template <typename ExecSpace>
+struct test_single_zone_device_views
+{
+  static void initialize(conduit::Node& hostMesh)
+  {
+    axom::blueprint::testing::data::make_one_hex(hostMesh);
+
+    const axom::StackArray<axom::IndexType, 3> zoneDims {1, 1, 1};
+    axom::blueprint::testing::data::make_matset("unibuffer", "topo", zoneDims, false, false, hostMesh);
+
+    hostMesh["fields/zone_value/topology"] = "topo";
+    hostMesh["fields/zone_value/association"] = "element";
+    hostMesh["fields/zone_value/values"].set(std::vector<float> {3.5f});
+  }
+
+  static void test()
+  {
+    conduit::Node hostMesh, deviceMesh;
+    initialize(hostMesh);
+    utils::copy<ExecSpace>(deviceMesh, hostMesh);
+
+    auto coordsetView =
+      views::make_explicit_coordset<float, 3>::view(deviceMesh["coordsets/coords"]);
+    auto topoView = views::make_unstructured_single_shape_topology<views::HexShape<int>>::view(
+      deviceMesh["topologies/topo"]);
+    auto matsetView = views::make_unibuffer_matset<int, float, 3>::view(deviceMesh["matsets/mat"]);
+    auto fieldView = utils::make_array_view<float>(deviceMesh["fields/zone_value/values"]);
+
+    axom::ReduceSum<ExecSpace, float> coordSum(0.f);
+    axom::for_all<ExecSpace>(coordsetView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+      const auto pt = coordsetView[index];
+      coordSum += pt[0] + pt[1] + pt[2];
+    });
+
+    axom::ReduceSum<ExecSpace, int> topologySum(0);
+    axom::for_all<ExecSpace>(topoView.numberOfZones(),
+                             [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+                               const auto zone = topoView.zone(zoneIndex);
+                               for(const auto& id : zone.getIds())
+                               {
+                                 topologySum += id;
+                               }
+                             });
+
+    axom::ReduceSum<ExecSpace, float> matsetVFSum(0.f);
+    axom::ReduceSum<ExecSpace, int> matsetMaterialCount(0);
+    axom::for_all<ExecSpace>(
+      matsetView.numberOfZones(),
+      [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        for(auto it = matsetView.beginZone(zoneIndex); it != matsetView.endZone(zoneIndex); it++)
+        {
+          matsetVFSum += it.volume_fraction();
+          matsetMaterialCount += 1;
+        }
+      });
+
+    axom::ReduceSum<ExecSpace, float> fieldSum(0.f);
+    axom::for_all<ExecSpace>(fieldView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+      fieldSum += fieldView[index];
+    });
+
+    EXPECT_FLOAT_EQ(coordSum.get(), 12.f);
+    EXPECT_EQ(topologySum.get(), 28);
+    EXPECT_EQ(matsetMaterialCount.get(), 3);
+    EXPECT_NEAR(matsetVFSum.get(), 1.f, 1.e-6f);
+    EXPECT_FLOAT_EQ(fieldSum.get(), 3.5f);
+  }
+};
+
+TEST(bump_views, single_zone_device_views_seq) { test_single_zone_device_views<seq_exec>::test(); }
+#if defined(AXOM_USE_OPENMP)
+TEST(bump_views, single_zone_device_views_omp) { test_single_zone_device_views<omp_exec>::test(); }
+#endif
+#if defined(AXOM_USE_CUDA)
+TEST(bump_views, single_zone_device_views_cuda)
+{
+  test_single_zone_device_views<cuda_exec>::test();
+}
+#endif
+#if defined(AXOM_USE_HIP)
+TEST(bump_views, single_zone_device_views_hip) { test_single_zone_device_views<hip_exec>::test(); }
+#endif
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
+void test_has_compatible_memory()
+{
+  conduit::Node hostMesh, mesh;
+  std::vector<int> dims {3, 3};
+  axom::blueprint::testing::data::braid("quads", dims, hostMesh);
+  utils::copy<ExecSpace>(mesh, hostMesh);
+
+  axom::Array<axom::IndexType> values(4, 4, axom::execution_space<ExecSpace>::allocatorID());
+  const bool seqCompatible =
+    axom::execution_space<axom::SEQ_EXEC>::usesAllocId(values.getAllocatorID());
+
+  auto coordsetView = views::make_explicit_coordset<double, 2>::view(mesh["coordsets/coords"]);
+  auto topoView = views::make_unstructured_single_shape_topology<views::QuadShape<int>>::view(
+    mesh["topologies/mesh"]);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(values.view()));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(values.view()), seqCompatible);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(coordsetView));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(coordsetView), seqCompatible);
+
+  EXPECT_TRUE(views::hasCompatibleMemory<ExecSpace>(topoView));
+  EXPECT_EQ(views::hasCompatibleMemory<axom::SEQ_EXEC>(topoView), seqCompatible);
+}
+
+TEST(bump_views, has_compatible_memory_seq) { test_has_compatible_memory<seq_exec>(); }
+#if defined(AXOM_USE_OPENMP)
+TEST(bump_views, has_compatible_memory_omp) { test_has_compatible_memory<omp_exec>(); }
+#endif
+#if defined(AXOM_USE_CUDA)
+TEST(bump_views, has_compatible_memory_cuda) { test_has_compatible_memory<cuda_exec>(); }
+#endif
+#if defined(AXOM_USE_HIP)
+TEST(bump_views, has_compatible_memory_hip) { test_has_compatible_memory<hip_exec>(); }
+#endif
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
 struct test_structured_topology_view_rectilinear
 {
   static void test()
@@ -944,15 +1066,81 @@ struct test_braid2d_mat
   }
 };
 
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
+struct test_single_zone_unibuffer_mat
+{
+  static void test(bool clean_mats)
+  {
+    conduit::Node hostMesh, deviceMesh;
+    const axom::StackArray<axom::IndexType, 2> zoneDims {1, 1};
+    axom::blueprint::testing::data::make_matset("unibuffer", "mesh", zoneDims, clean_mats, false, hostMesh);
+    utils::copy<ExecSpace>(deviceMesh, hostMesh);
+
+    auto matsetView = views::make_unibuffer_matset<int, float, 3>::view(deviceMesh["matsets/mat"]);
+    const int allocatorID = axom::execution_space<ExecSpace>::allocatorID();
+
+    axom::Array<int> results(6, 6, allocatorID);
+    auto resultsView = results.view();
+    axom::for_all<ExecSpace>(1, [=] AXOM_HOST_DEVICE(axom::IndexType) {
+      int ids_storage[3] {-1, -1, -1};
+      float vfs_storage[3] {0.f, 0.f, 0.f};
+      axom::ArrayView<int> ids(ids_storage, 3);
+      axom::ArrayView<float> vfs(vfs_storage, 3);
+
+      resultsView[0] = static_cast<int>(matsetView.numberOfZones());
+      resultsView[1] = static_cast<int>(matsetView.numberOfMaterials(0));
+      resultsView[2] = matsetView.zoneContainsMaterial(0, 22) ? 1 : 0;
+      resultsView[3] = matsetView.zoneContainsMaterial(0, 66) ? 1 : 0;
+      resultsView[4] = matsetView.zoneContainsMaterial(0, 33) ? 1 : 0;
+      resultsView[5] = static_cast<int>(matsetView.zoneMaterials(0, ids, vfs));
+    });
+
+    int resultsHost[6] = {};
+    axom::copy(resultsHost, results.data(), sizeof(resultsHost));
+
+    EXPECT_EQ(resultsHost[0], 1);
+    EXPECT_EQ(resultsHost[1], resultsHost[5]);
+    EXPECT_EQ(resultsHost[2] + resultsHost[3] + resultsHost[4], resultsHost[1]);
+    if(clean_mats)
+    {
+      EXPECT_EQ(resultsHost[1], 1);
+    }
+    else
+    {
+      EXPECT_EQ(resultsHost[1], 3);
+      EXPECT_EQ(resultsHost[2], 1);
+      EXPECT_EQ(resultsHost[3], 1);
+      EXPECT_EQ(resultsHost[4], 1);
+    }
+  }
+};
+
 // Unibuffer
 TEST(bump_views, matset_unibuffer_seq)
 {
   test_braid2d_mat<seq_exec>::test("uniform", "unibuffer", "uniform2d_unibuffer");
 }
+TEST(bump_views, matset_unibuffer_single_zone_mixed_seq)
+{
+  test_single_zone_unibuffer_mat<seq_exec>::test(false);
+}
+TEST(bump_views, matset_unibuffer_single_zone_clean_seq)
+{
+  test_single_zone_unibuffer_mat<seq_exec>::test(true);
+}
 #if defined(AXOM_USE_OPENMP)
 TEST(bump_views, matset_unibuffer_omp)
 {
   test_braid2d_mat<omp_exec>::test("uniform", "unibuffer", "uniform2d_unibuffer");
+}
+TEST(bump_views, matset_unibuffer_single_zone_mixed_omp)
+{
+  test_single_zone_unibuffer_mat<omp_exec>::test(false);
+}
+TEST(bump_views, matset_unibuffer_single_zone_clean_omp)
+{
+  test_single_zone_unibuffer_mat<omp_exec>::test(true);
 }
 #endif
 #if defined(AXOM_USE_CUDA)
@@ -960,11 +1148,27 @@ TEST(bump_views, matset_unibuffer_cuda)
 {
   test_braid2d_mat<cuda_exec>::test("uniform", "unibuffer", "uniform2d_unibuffer");
 }
+TEST(bump_views, matset_unibuffer_single_zone_mixed_cuda)
+{
+  test_single_zone_unibuffer_mat<cuda_exec>::test(false);
+}
+TEST(bump_views, matset_unibuffer_single_zone_clean_cuda)
+{
+  test_single_zone_unibuffer_mat<cuda_exec>::test(true);
+}
 #endif
 #if defined(AXOM_USE_HIP)
 TEST(bump_views, matset_unibuffer_hip)
 {
   test_braid2d_mat<hip_exec>::test("uniform", "unibuffer", "uniform2d_unibuffer");
+}
+TEST(bump_views, matset_unibuffer_single_zone_mixed_hip)
+{
+  test_single_zone_unibuffer_mat<hip_exec>::test(false);
+}
+TEST(bump_views, matset_unibuffer_single_zone_clean_hip)
+{
+  test_single_zone_unibuffer_mat<hip_exec>::test(true);
 }
 #endif
 

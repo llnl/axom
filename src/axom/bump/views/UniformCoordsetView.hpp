@@ -11,6 +11,8 @@
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/bump/views/StructuredIndexing.hpp"
 
+#include <functional>
+
 namespace axom
 {
 namespace bump
@@ -128,6 +130,18 @@ public:
   PointType operator[](IndexType vertex_index) const
   {
     return getPoint(m_indexing.indexToLogicalIndex(vertex_index));
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> AXOM_UNUSED_PARAM(usesAllocId)) const
+  {
+    return true;
   }
 
   StructuredIndexing<IndexType, NDIMS> m_indexing;

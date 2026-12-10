@@ -14,6 +14,7 @@
 #include "axom/mir/detail/equiz_detail.hpp"
 #include "axom/bump/extraction/TableBasedExtractor.hpp"
 #include "axom/bump/extraction/ClipTableManager.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/ExtractZones.hpp"
@@ -24,6 +25,7 @@
 #include "axom/bump/ZoneListBuilder.hpp"
 #include "axom/bump/views/dispatch_coordset.hpp"
 #include "axom/bump/views/MaterialView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include <conduit/conduit.hpp>
 
@@ -139,6 +141,12 @@ protected:
     AXOM_ANNOTATE_SCOPE("EquizAlgorithm");
     SLIC_ERROR_IF(m_topologyView.numberOfZones() != m_matsetView.numberOfZones(),
                   "The mesh and the material do not have the same number of zones.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
 
     // Copy the options.
     const axom::bump::Options opts(n_options);
@@ -335,6 +343,8 @@ protected:
     {
       auto selectedZonesView =
         utils::make_array_view<axom::IndexType>(n_options.fetch_existing(m_selectionKey));
+      SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                    "Selected zones are not compatible with execution space.");
       zlb.execute(m_coordsetView.numberOfNodes(), selectedZonesView, cleanZones, mixedZones);
       expectedSize = selectedZonesView.size();
     }
@@ -574,6 +584,7 @@ protected:
   {
     AXOM_ANNOTATE_SCOPE("processMixedZones");
     namespace views = axom::bump::views;
+    namespace utils = axom::bump::utilities;
 
     // Make some nodes that will contain the inputs to subsequent iterations.
     // Store them under a single node so the nodes will have names.
@@ -595,7 +606,7 @@ protected:
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); i++)
     {
       const conduit::Node& n_field = n_fields[i];
-      if(n_field["topology"].as_string() == n_newTopo.name())
+      if(utils::fieldTopology(n_field) == n_newTopo.name())
       {
         n_InputFields[n_fields[i].name()].set_external(n_fields[i]);
       }
@@ -1075,7 +1086,7 @@ protected:
     if(n_options.has_child("newNodesField"))
     {
       // Pass along newNodesField, if present.
-      options["newNodesField"] = n_options.fetch_existing("newNodesField").as_string();
+      options["newNodesField"] = utils::hostReadString(n_options.fetch_existing("newNodesField"));
     }
     options["topology"] = n_options["topology"];
 

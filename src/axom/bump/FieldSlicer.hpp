@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/IndexingPolicies.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
@@ -160,6 +161,8 @@ private:
                                 ValuesView values_view,
                                 OutputView output_view) const
   {
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(values_view),
+                  "The component view is not compatible with execution space.");
     IndexingPolicy device_indexing(m_indexing);
     SliceData device_slice(slice);
     axom::for_all<ExecSpace>(output_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
