@@ -23,9 +23,6 @@
 
 #include "axom/mint/mesh/blueprint.hpp"  // for blueprint functions
 
-// C/C++ includes
-#include <cstring>  // for strcmp()
-
 namespace axom
 {
 namespace mint

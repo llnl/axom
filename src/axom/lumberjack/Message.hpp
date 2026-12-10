@@ -16,6 +16,7 @@
 
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace axom
@@ -381,7 +382,7 @@ void unpackMessages(std::vector<Message*>& messages, const char* packedMessages,
 inline bool isPackedMessagesEmpty(const char* packedMessages)
 {
   return (packedMessages == nullptr) || (packedMessages[0] == '\0') ||
-    (strcmp(packedMessages, zeroMessage) == 0);
+    (std::string_view {packedMessages} == zeroMessage);
 }
 
 }  // end namespace lumberjack

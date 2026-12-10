@@ -26,18 +26,16 @@
  *
  *************************************************************************/
 
-//#include "Vista.h"
-//#include "View.h"
-
 #include "axom/config.hpp"
 
 // Sidre component headers
 #include "axom/sidre.hpp"
 
 // Standard library headers
-#include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <ctype.h>
+#include <fstream>
 
 using axom::sidre::Buffer;
 using axom::sidre::DataStore;
@@ -77,8 +75,8 @@ void GetUserInput(Group* const prob)
   {
     int numElems, numFaces;
 
-    //printf("How many zones for the 1D shock tube? ");
-    //scanf("%d", &numElems);
+    //std::cout << "How many zones for the 1D shock tube? ";
+    //std::cin >> numElems;
     numElems = 10;
 
     numElems += 2; /* add an inflow and outflow zone */
@@ -97,21 +95,21 @@ void GetUserInput(Group* const prob)
     double pratio = -1.0, dratio = -1.0;
 
 #if 0
-    printf("What cfl number would you like to use? ");
-    scanf("%lf", &cfl);
+    std::cout << "What cfl number would you like to use? ";
+    std::cin >> cfl;
 #endif
 
     while(pratio < 0.0 || pratio > 1.0)
     {
-      //printf("What pressure ratio would you like (0 <= x <= 1)? ");
-      //scanf("%lf", &pratio);
+      //std::cout << "What pressure ratio would you like (0 <= x <= 1)? ";
+      //std::cin >> pratio;
       pratio = 0.5;
     }
 
     while(dratio < 0.0 || dratio > 1.0)
     {
-      //printf("What density ratio would you like (0 <= x <= 1)? ");
-      //scanf("%lf", &dratio);
+      //std::cout << "What density ratio would you like (0 <= x <= 1)? ";
+      //std::cin >> dratio;
       dratio = 0.5;
     }
 
@@ -126,12 +124,12 @@ void GetUserInput(Group* const prob)
   {
     int numUltraDumps, numCyclesPerDump;
 
-    //printf("How many Ultra dumps would you like? ");
-    //    scanf("%d", &numUltraDumps);
+    //std::cout << "How many Ultra dumps would you like? ";
+    //std::cin >> numUltraDumps;
     numUltraDumps = 10;
 
-    //printf("How many cycles per Ultra dump would you like? ");
-    //    scanf("%d", &numCyclesPerDump);
+    //std::cout << "How many cycles per Ultra dump would you like? ";
+    //std::cin >> numCyclesPerDump;
     numCyclesPerDump = 10;
 
     CreateScalarIntViewAndSetVal(prob, "numUltraDumps", numUltraDumps);
@@ -469,39 +467,21 @@ void UpdateElemInfo(Group* const prob)
   return;
 }
 
-#include <stdio.h>
-#include <string.h>
-#include <ctype.h>
-
 void DumpUltra(Group* const prob)
 {
 #if 1
-  constexpr int fname_size = 100;
-  FILE* fp;
-  char fname[fname_size];
-  char* tail;
+  const std::string fname =
+    axom::fmt::format("problem_{:04d}.ult", prob->getView("cycle")->getData<int>());
 
-  //   VHashTraverse_t content ;
-
-  snprintf(fname, fname_size, "problem");
-
-  int fname_rem = fname_size;
-  /* Skip past the junk */
-  for(tail = fname; isalpha(*tail); ++tail)
+  std::ofstream fp(fname);
+  if(!fp)
   {
-    fname_rem--;
-  }
-
-  snprintf(tail, fname_rem, "_%04d.ult", prob->getView("cycle")->getData<int>());
-
-  if((fp = fopen(fname, "w")) == nullptr)
-  {
-    printf("Could not open file %s. Aborting.\n", fname);
+    std::cout << "Could not open file " << fname << ". Aborting.\n";
     exit(-1);
   }
 
-  fprintf(fp, "# Ultra Plot File\n");
-  fprintf(fp, "# Problem: %s\n", "problem");
+  fp << "# Ultra Plot File\n";
+  fp << "# Problem: problem\n";
 
   for(IndexType i = 0; i < prob->getNumViews(); i++)
   {
@@ -512,11 +492,11 @@ void DumpUltra(Group* const prob)
     {
       if(view->getTypeID() == axom::sidre::INT32_ID)
       {
-        fprintf(fp, "# %s = %d\n", name.c_str(), view->getData<int>());
+        fp << "# " << name << " = " << view->getData<int>() << '\n';
       }
       else if(view->getTypeID() == axom::sidre::FLOAT64_ID)
       {
-        fprintf(fp, "# %s = %f\n", name.c_str(), view->getData<double>());
+        fp << "# " << name << " = " << view->getData<double>() << '\n';
       }
     }
   }
@@ -528,29 +508,27 @@ void DumpUltra(Group* const prob)
     View* const view = elem->getView(i);
     const int length = view->getNumElements();
     const std::string& name = view->getName();
-    fprintf(fp, "# %s\n", name.c_str());
+    fp << "# " << name << '\n';
 
     if(view->getTypeID() == axom::sidre::INT32_ID)
     {
       int32 const* const data = view->getData();
       for(int j = 0; j < length; ++j)
       {
-        fprintf(fp, "%f %f\n", (double)j, (double)data[j]);
+        fp << static_cast<double>(j) << ' ' << static_cast<double>(data[j]) << '\n';
       }
-      fprintf(fp, "\n");
+      fp << '\n';
     }
     else if(view->getTypeID() == axom::sidre::FLOAT64_ID)
     {
       float64 const* const data = view->getData();
       for(int j = 0; j < length; ++j)
       {
-        fprintf(fp, "%f %f\n", (double)j, (double)data[j]);
+        fp << static_cast<double>(j) << ' ' << static_cast<double>(data[j]) << '\n';
       }
-      fprintf(fp, "\n");
+      fp << '\n';
     }
   }
-
-  fclose(fp);
 #endif
   return;
 }
