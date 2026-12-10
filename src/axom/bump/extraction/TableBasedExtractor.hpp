@@ -624,6 +624,13 @@ template <typename ExecSpace,
           bool AllowEdgePointConversion = true>
 class TableBasedExtractor
 {
+  /*!
+   * \brief Use the edge-only path for SEQ cuts without edge point conversion.
+   *
+   * Cut tables reference only edge points. With conversion off, each blend group
+   * keeps both endpoints, so SEQ can skip the original-node map and single-node
+   * filtering. The test \c cut_tables_use_only_edge_points checks every cut case.
+   */
   static constexpr bool UsesOnlyEdgePoints = std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
     std::is_same_v<TableManagerType, CutTableManager> && !AllowEdgePointConversion;
 
@@ -1143,7 +1150,7 @@ private:
     const TopologyView deviceTopologyView(m_topologyView);
     const auto selectedZonesView = selectedZones.view();
     axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
-      // Avoid first-capture in constexpr-if context error
+      // Force capture outside the if constexpr branches.
       (void)selection;
       (void)nodeData;
       const auto zoneIndex = selectedZonesView[szIndex];
@@ -1677,6 +1684,7 @@ private:
       const TopologyView deviceTopologyView(m_topologyView);
       const auto selectedZonesView = selectedZones.view();
       axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
+        // Force capture outside the if constexpr branches.
         (void)nodeData;
         // If there are no fragments, return from lambda.
         if(fragmentData.m_fragmentsView[szIndex] == 0) return;
