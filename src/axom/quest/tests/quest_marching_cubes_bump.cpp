@@ -610,6 +610,19 @@ void test_unstructured_hex_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
+void test_unstructured_hex_planar_mask_seq()
+{
+  conduit::Node mesh;
+  PlanarField field {{0.3, 0.5, 0.5}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<3>(mesh, 8, field, "fcn");
+  mctest::addCellField<3>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+
+  runAndVerify<3>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
+}
+
 void test_unstructured_quad_round(RuntimePolicy policy)
 {
   conduit::Node unstructured;
@@ -1065,6 +1078,10 @@ TEST(quest_marching_cubes_bump, strided_planar_mask_with_field_layout)
 TEST(quest_marching_cubes_bump, unstructured_hex_round)
 {
   forEachEnabledPolicy(test_unstructured_hex_round);
+}
+TEST(quest_marching_cubes_bump, unstructured_hex_planar_mask_seq)
+{
+  test_unstructured_hex_planar_mask_seq();
 }
 TEST(quest_marching_cubes_bump, unstructured_hex_round_int32)
 {
