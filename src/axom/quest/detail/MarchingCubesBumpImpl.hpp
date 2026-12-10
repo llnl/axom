@@ -383,8 +383,8 @@ private:
   /*!
    * @brief Fill \a crossingZones with the ids of zones that pass \a useZone and cross the isovalue.
    *
-   * Structured topologies on SEQ_EXEC use a cache of node signs.
-   * Everything else uses one parallel pass over the zones.
+   * Structured topologies on SEQ_EXEC use a cache of node signs. Unstructured SEQ_EXEC
+   * appends crossing zones directly. Other execution spaces compact flags with a scan.
    */
   template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
   void selectCrossingZones(const TopologyView& topologyView,
@@ -398,14 +398,42 @@ private:
     {
       selectStructuredCrossingZonesSeq(topologyView, fieldView, isoForBump, useZone, crossingZones);
     }
+    else if constexpr(std::is_same_v<ExecSpace, axom::SEQ_EXEC>)
+    {
+      const axom::IndexType nZones = topologyView.numberOfZones();
+      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+      for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+      {
+        if(useZone(zoneIndex) && zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zoneIndex))
+        {
+          crossingZones.push_back(zoneIndex);
+        }
+      }
+    }
     else
     {
       selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
     }
   }
 
+  template <typename IsoFieldType, typename TopologyView, typename FieldView>
+  AXOM_HOST_DEVICE static bool zoneCrossesIsovalue(const TopologyView& topologyView,
+                                                   FieldView fieldView,
+                                                   IsoFieldType isoForBump,
+                                                   axom::IndexType zoneIndex)
+  {
+    const auto zone = topologyView.zone(zoneIndex);
+    const auto ids = zone.getIds();
+    axom::IndexType nAbove = 0;
+    for(axom::IndexType corner = 0; corner < ids.size(); ++corner)
+    {
+      nAbove += static_cast<IsoFieldType>(fieldView[ids[corner]]) > isoForBump;
+    }
+    return nAbove != 0 && nAbove != ids.size();
+  }
+
   /*!
-   * @brief Select crossing zones on any topology and execution space.
+   * @brief Select crossing zones on any topology with a parallel execution space.
    *
    * Write a 0/1 flag per zone and scan the flags in place. The last entry is the count,
    * and a crossing zone's entry is its output position plus one.
@@ -426,19 +454,8 @@ private:
 
     const TopologyView deviceTopologyView(topologyView);
     axom::for_all<ExecSpace>(nZones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      axom::IndexType crosses = 0;
-      if(useZone(zoneIndex))
-      {
-        const auto zone = deviceTopologyView.zone(zoneIndex);
-        const auto ids = zone.getIds();
-        axom::IndexType nAbove = 0;
-        for(axom::IndexType i = 0; i < ids.size(); ++i)
-        {
-          nAbove += (static_cast<IsoFieldType>(fieldView[ids[i]]) > isoForBump) ? 1 : 0;
-        }
-        crosses = (nAbove != 0 && nAbove != ids.size()) ? 1 : 0;
-      }
-      flagsView[zoneIndex] = crosses;
+      flagsView[zoneIndex] = useZone(zoneIndex) &&
+        zoneCrossesIsovalue(deviceTopologyView, fieldView, isoForBump, zoneIndex);
     });
     axom::inclusive_scan_inplace<ExecSpace>(flagsView);
 
