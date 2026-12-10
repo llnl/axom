@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <random>
 #include <set>
+#include <string>
 
 using axom::sidre::DataStore;
 using axom::sidre::Group;
@@ -32,7 +33,7 @@ int main(int argc, char* argv[])
   size_t num_groups = 0;
   if(argc > 1)
   {
-    num_groups = static_cast<IndexType>(atoi(argv[1]));
+    num_groups = static_cast<IndexType>(std::stoi(argv[1]));
   }
   else
   {

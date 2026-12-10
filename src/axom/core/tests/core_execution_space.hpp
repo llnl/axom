@@ -23,7 +23,7 @@
 #include "gtest/gtest.h"
 
 // C/C++ includes
-#include <cstring>      // for strlen(),strcmp()
+#include <string_view>
 #include <type_traits>  // for std::is_same
 
 //------------------------------------------------------------------------------
@@ -34,23 +34,25 @@ namespace
 template <typename ExecSpace>
 void check_valid()
 {
-  std::cout << "checking execution space:" << axom::execution_space<ExecSpace>::name() << std::endl;
+  const std::string_view name {axom::execution_space<ExecSpace>::name()};
+  std::cout << "checking execution space:" << name << std::endl;
 
   EXPECT_TRUE(axom::execution_space<ExecSpace>::valid());
-  EXPECT_TRUE(strlen(axom::execution_space<ExecSpace>::name()) > 0);
+  EXPECT_FALSE(name.empty());
 }
 
 //------------------------------------------------------------------------------
 template <typename ExecSpace>
 void check_invalid()
 {
-  std::cout << "checking execution space:" << axom::execution_space<ExecSpace>::name() << std::endl;
+  const std::string_view name {axom::execution_space<ExecSpace>::name()};
+  std::cout << "checking execution space:" << name << std::endl;
 
   EXPECT_FALSE(axom::execution_space<ExecSpace>::valid());
 
   EXPECT_EQ(axom::execution_space<ExecSpace>::allocatorID(), axom::INVALID_ALLOCATOR_ID);
 
-  EXPECT_EQ(strcmp(axom::execution_space<ExecSpace>::name(), "[UNDEFINED]"), 0);
+  EXPECT_EQ(name, "[UNDEFINED]");
 }
 
 //------------------------------------------------------------------------------

@@ -223,6 +223,226 @@ AXOM_HOST_DEVICE inline ClipResultType clipToVolume(const ShapeType& shape,
 }
 
 /*!
+ * \brief Encodes the indices needed to write a fragment into the builder output.
+ *
+ * \tparam NDIMS The topological dimension of the fragment being emitted.
+ */
+template <int NDIMS>
+struct FragmentLocation
+{ };
+
+/*!
+ * \brief Specialization of FragmentLocation for 2D fragments.
+ *
+ * Stores the original zone id and the fragment's element offset in the output.
+ */
+template <>
+struct FragmentLocation<2>
+{
+  axom::IndexType zoneIndex {};
+  axom::IndexType fragmentOffset {};
+};
+
+/*!
+ * \brief Specialization of FragmentLocation for 3D fragments.
+ *
+ * Stores the sorted mixed-zone index plus the fragment's global and zone-local
+ * offsets in the output arrays.
+ */
+template <>
+struct FragmentLocation<3>
+{
+  axom::IndexType szIndex {};
+  axom::IndexType zoneIndex {};
+  axom::IndexType fragmentOffset {};
+  axom::IndexType localFragmentIndex {};
+};
+
+/*!
+ * \brief Create a FragmentLocation for the given dimension.
+ *
+ * \tparam NDIMS The topological dimension of the fragment being emitted.
+ *
+ * \param szIndex The index of the mixed zone in the sorted mixed-zone list.
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ * \param localFragmentIndex The fragment's local index within the current zone.
+ *
+ * \return A dimension-appropriate FragmentLocation.
+ */
+template <int NDIMS>
+AXOM_HOST_DEVICE inline FragmentLocation<NDIMS> makeFragmentLocation(axom::IndexType szIndex,
+                                                                     axom::IndexType zoneIndex,
+                                                                     axom::IndexType fragmentOffset,
+                                                                     axom::IndexType localFragmentIndex);
+
+/*!
+ * \brief Create a 2D FragmentLocation.
+ *
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ *
+ * \return A 2D FragmentLocation.
+ */
+template <>
+AXOM_HOST_DEVICE inline FragmentLocation<2> makeFragmentLocation<2>(
+  axom::IndexType AXOM_UNUSED_PARAM(szIndex),
+  axom::IndexType zoneIndex,
+  axom::IndexType fragmentOffset,
+  axom::IndexType AXOM_UNUSED_PARAM(localFragmentIndex))
+{
+  return {zoneIndex, fragmentOffset};
+}
+
+/*!
+ * \brief Create a 3D FragmentLocation.
+ *
+ * \param szIndex The index of the mixed zone in the sorted mixed-zone list.
+ * \param zoneIndex The original zone index.
+ * \param fragmentOffset The global fragment offset in fragment-indexed arrays.
+ * \param localFragmentIndex The fragment's local index within the current zone.
+ *
+ * \return A 3D FragmentLocation.
+ */
+template <>
+AXOM_HOST_DEVICE inline FragmentLocation<3> makeFragmentLocation<3>(axom::IndexType szIndex,
+                                                                    axom::IndexType zoneIndex,
+                                                                    axom::IndexType fragmentOffset,
+                                                                    axom::IndexType localFragmentIndex)
+{
+  return {szIndex, zoneIndex, fragmentOffset, localFragmentIndex};
+}
+
+/*!
+ * \brief Holds any dimension-specific state needed to size the builder allocation.
+ *
+ * \tparam ExecSpace The execution space where the builder sizing data is created.
+ * \tparam NDIMS The topological dimension of the output being built.
+ */
+template <typename ExecSpace, int NDIMS>
+struct BuilderLayout
+{
+  /*!
+   * \brief Populate dimension-specific allocation state.
+   *
+   * The primary template does nothing because some dimensions do not require
+   * additional allocation state beyond the existing `maxCuts` sizing.
+   *
+   * \param matCountView The material count for each mixed zone.
+   * \param nzones The number of mixed zones.
+   * \param allocator_id The allocator used for any temporary or persistent arrays.
+   */
+  void populate(axom::ArrayView<axom::IndexType> AXOM_UNUSED_PARAM(matCountView),
+                axom::IndexType AXOM_UNUSED_PARAM(nzones),
+                int AXOM_UNUSED_PARAM(allocator_id))
+  { }
+};
+
+/*!
+ * \brief Specialization of BuilderLayout for 3D ELVIRA output allocation.
+ *
+ * Stores per-zone maxima and scanned offsets that let each mixed zone write
+ * into a zone-specific slice of the shared output geometry arrays.
+ *
+ * \tparam ExecSpace The execution space where the builder sizing data is created.
+ */
+template <typename ExecSpace>
+struct BuilderLayout<ExecSpace, 3>
+{
+  axom::Array<axom::IndexType> zoneCoordOffsets {};
+  axom::Array<axom::IndexType> zoneFaceOffsets {};
+  axom::Array<axom::IndexType> zoneSubelementConnOffsets {};
+  axom::Array<axom::IndexType> zoneMaxPointsPerFace {};
+  axom::Array<axom::IndexType> zoneMaxFacesPerFragment {};
+  axom::Array<axom::IndexType> zoneMaxPointsPerFragment {};
+
+  axom::IndexType totalCoordValues {0};
+  axom::IndexType totalFaceValues {0};
+  axom::IndexType totalSubelementConnValues {0};
+
+  /*!
+   * \brief Populate the 3D allocation state from per-zone material counts.
+   *
+   * Computes per-zone worst-case storage requirements, saves the per-zone
+   * maxima, and exclusive-scans the per-zone totals into disjoint output slices.
+   *
+   * \param matCountView The material count for each mixed zone.
+   * \param nzones The number of mixed zones.
+   * \param allocator_id The allocator used for any temporary or persistent arrays.
+   */
+  void populate(axom::ArrayView<axom::IndexType> matCountView, axom::IndexType nzones, int allocator_id)
+  {
+    axom::Array<axom::IndexType> zoneCoordCounts(axom::ArrayOptions::Uninitialized {},
+                                                 nzones,
+                                                 nzones,
+                                                 allocator_id);
+    axom::Array<axom::IndexType> zoneFaceCounts(axom::ArrayOptions::Uninitialized {},
+                                                nzones,
+                                                nzones,
+                                                allocator_id);
+    axom::Array<axom::IndexType> zoneSubelementConnCounts(axom::ArrayOptions::Uninitialized {},
+                                                          nzones,
+                                                          nzones,
+                                                          allocator_id);
+    zoneCoordOffsets =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+    zoneFaceOffsets =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+    zoneSubelementConnOffsets =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+    zoneMaxPointsPerFace =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+    zoneMaxFacesPerFragment =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+    zoneMaxPointsPerFragment =
+      axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized {}, nzones, nzones, allocator_id);
+
+    auto zoneCoordCountsView = zoneCoordCounts.view();
+    auto zoneFaceCountsView = zoneFaceCounts.view();
+    auto zoneSubelementConnCountsView = zoneSubelementConnCounts.view();
+    auto zoneCoordOffsetsView = zoneCoordOffsets.view();
+    auto zoneFaceOffsetsView = zoneFaceOffsets.view();
+    auto zoneSubelementConnOffsetsView = zoneSubelementConnOffsets.view();
+    auto zoneMaxPointsPerFaceView = zoneMaxPointsPerFace.view();
+    auto zoneMaxFacesPerFragmentView = zoneMaxFacesPerFragment.view();
+    auto zoneMaxPointsPerFragmentView = zoneMaxPointsPerFragment.view();
+
+    axom::ReduceSum<ExecSpace, axom::IndexType> coord_reduce(0);
+    axom::ReduceSum<ExecSpace, axom::IndexType> face_reduce(0);
+    axom::ReduceSum<ExecSpace, axom::IndexType> subelement_conn_reduce(0);
+    axom::for_all<ExecSpace>(nzones, [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
+      const auto cuts = matCountView[szIndex] - 1;
+      const auto max_points_per_face = axom::IndexType {6} + cuts;
+      const auto max_faces_per_fragment = axom::IndexType {6} + cuts;
+      const auto max_points_per_fragment = axom::IndexType {8} + cuts * axom::IndexType {2};
+      const auto zone_fragments = matCountView[szIndex];
+      const auto zone_coord_count = zone_fragments * max_points_per_fragment;
+      const auto zone_face_count = zone_fragments * max_faces_per_fragment;
+      const auto zone_subelement_conn_count = zone_face_count * max_points_per_face;
+
+      zoneMaxPointsPerFaceView[szIndex] = max_points_per_face;
+      zoneMaxFacesPerFragmentView[szIndex] = max_faces_per_fragment;
+      zoneMaxPointsPerFragmentView[szIndex] = max_points_per_fragment;
+      zoneCoordCountsView[szIndex] = zone_coord_count;
+      zoneFaceCountsView[szIndex] = zone_face_count;
+      zoneSubelementConnCountsView[szIndex] = zone_subelement_conn_count;
+
+      coord_reduce += zone_coord_count;
+      face_reduce += zone_face_count;
+      subelement_conn_reduce += zone_subelement_conn_count;
+    });
+
+    totalCoordValues = coord_reduce.get();
+    totalFaceValues = face_reduce.get();
+    totalSubelementConnValues = subelement_conn_reduce.get();
+
+    axom::exclusive_scan<ExecSpace>(zoneCoordCountsView, zoneCoordOffsetsView);
+    axom::exclusive_scan<ExecSpace>(zoneFaceCountsView, zoneFaceOffsetsView);
+    axom::exclusive_scan<ExecSpace>(zoneSubelementConnCountsView, zoneSubelementConnOffsetsView);
+  }
+};
+
+/*!
  * \brief Base template for building a new Conduit mesh.
  */
 template <typename ExecSpace, typename CoordsetView, typename TopologyView, typename MatsetView, typename Shape, int NDIMS>
@@ -267,6 +487,7 @@ public:
    */
   void allocate(axom::IndexType numFragments,
                 axom::IndexType maxCuts,
+                BuilderLayout<ExecSpace, 2>& AXOM_UNUSED_PARAM(builderLayout),
                 conduit::Node& n_coordset,
                 conduit::Node& n_topology,
                 conduit::Node& n_fields,
@@ -402,11 +623,12 @@ public:
    */
   struct View
   {
+    using FragmentLocationType = FragmentLocation<2>;
+
     /*!
      * \brief Encode a polygon from MIR into the views that represent the Conduit data.
      *
-     * \param zoneIndex The original zone that yielded the fragment.
-     * \param fragmentOffset The offset into the per-fragment data.
+     * \param location The indices that identify where the fragment is stored.
      * \param shape The 2D primal polygon we're encoding.
      * \param matId The material id for the fragment.
      * \param pt The origin for the fragment's cutting plane.
@@ -414,14 +636,15 @@ public:
      * \param planeNormal The normal for the fragment's cutting plane.
      */
     AXOM_HOST_DEVICE
-    void addShape(axom::IndexType zoneIndex,
-                  axom::IndexType fragmentOffset,
+    void addShape(const FragmentLocationType& location,
                   const PolygonShape& shape,
                   int matId,
                   const PointType& pt,
                   double planeOffset,
                   const double* planeNormal) const
     {
+      const auto zoneIndex = location.zoneIndex;
+      const auto fragmentOffset = location.fragmentOffset;
       const int nverts = shape.numVertices();
       SLIC_ASSERT(nverts <= m_maxPointsPerFragment);
 
@@ -547,7 +770,10 @@ public:
    *
    * \param numFragments The total number of fragments that will be created for MIR.
    *                     This is the total number of fragments in all zones.
-   * \param maxCuts The max number of cuts that will happen in any zone.
+   * \param maxCuts The max number of cuts that will happen in any zone. This is
+   *        unused in the 3D specialization because the per-zone sizing data is
+   *        provided in \a builderLayout.
+   * \param builderLayout Dimension-specific sizing data used to allocate the output.
    * \param[out] n_coordset The Conduit node in which to build the new coordset.
    * \param[out] n_topology The Conduit node in which to build the new topology.
    * \param[out] n_fields The Conduit node in which to build the new fields.
@@ -560,7 +786,8 @@ public:
    *       the provided sizes/offsets.
    */
   void allocate(axom::IndexType numFragments,
-                axom::IndexType maxCuts,
+                axom::IndexType AXOM_UNUSED_PARAM(maxCuts),
+                BuilderLayout<ExecSpace, 3>& builderLayout,
                 conduit::Node& n_coordset,
                 conduit::Node& n_topology,
                 conduit::Node& n_fields,
@@ -576,17 +803,16 @@ public:
     const std::string originalElementsField(opts.originalElementsField());
     m_view.m_makePlane = opts.plane();
     m_view.m_makePointMesh = opts.pointmesh();
-
-    // Figure out some fragment size information given maxCuts, the max number of
-    // times a zone will be cut.
-    m_view.m_maxPointsPerFace = 6 + maxCuts;
-    m_view.m_maxFacesPerFragment = 6 + maxCuts;
-    m_view.m_maxPointsPerFragment = 8 + maxCuts * 2;
+    m_view.m_zoneCoordOffsets = builderLayout.zoneCoordOffsets.view();
+    m_view.m_zoneFaceOffsets = builderLayout.zoneFaceOffsets.view();
+    m_view.m_zoneSubelementConnOffsets = builderLayout.zoneSubelementConnOffsets.view();
+    m_view.m_zoneMaxPointsPerFace = builderLayout.zoneMaxPointsPerFace.view();
+    m_view.m_zoneMaxFacesPerFragment = builderLayout.zoneMaxFacesPerFragment.view();
+    m_view.m_zoneMaxPointsPerFragment = builderLayout.zoneMaxPointsPerFragment.view();
 
     // Set up coordset and allocate data arrays.
-    // Note that we overallocate the number of nodes to numCoordValues.
     const auto numCoordValues =
-      m_view.m_makePointMesh ? numFragments : (numFragments * m_view.m_maxPointsPerFragment);
+      m_view.m_makePointMesh ? numFragments : builderLayout.totalCoordValues;
     n_coordset["type"] = "explicit";
     n_coordset["values/x"].set_allocator(conduitAllocatorId);
     n_coordset["values/x"].set(conduit::DataType(utils::cpp2conduit<CoordType>::id, numCoordValues));
@@ -598,36 +824,16 @@ public:
     n_coordset["values/z"].set(conduit::DataType(utils::cpp2conduit<CoordType>::id, numCoordValues));
     m_view.m_z = utils::make_array_view<CoordType>(n_coordset["values/z"]);
 
-    {
-      const auto dev_x = m_view.m_x;
-      const auto dev_y = m_view.m_y;
-      const auto dev_z = m_view.m_z;
-      axom::for_all<ExecSpace>(numCoordValues, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-        dev_x[index] = CoordType(0);
-        dev_y[index] = CoordType(0);
-        dev_z[index] = CoordType(0);
-      });
-    }
-
     // elements (zone definitions)
-    constexpr ConnectivityType UnusedValue = axom::numeric_limits<ConnectivityType>::is_signed
-      ? -1
-      : axom::numeric_limits<ConnectivityType>::max();
     {
       const auto numConnValues =
-        m_view.m_makePointMesh ? numFragments : (numFragments * m_view.m_maxFacesPerFragment);
+        m_view.m_makePointMesh ? numFragments : builderLayout.totalFaceValues;
       n_topology["type"] = "unstructured";
       n_topology["elements/shape"] = m_view.m_makePointMesh ? "point" : "polyhedral";
       conduit::Node& n_conn = n_topology["elements/connectivity"];
       n_conn.set_allocator(conduitAllocatorId);
       n_conn.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, numConnValues));
       m_view.m_connectivity = utils::make_array_view<ConnectivityType>(n_conn);
-      {
-        const auto dev_connectivity = m_view.m_connectivity;
-        axom::for_all<ExecSpace>(numConnValues, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-          dev_connectivity[index] = UnusedValue;
-        });
-      }
       conduit::Node& n_sizes = n_topology["elements/sizes"];
       n_sizes.set_allocator(conduitAllocatorId);
       n_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, numFragments));
@@ -645,36 +851,20 @@ public:
       n_topology["subelements/shape"] = "polygonal";
       conduit::Node& n_se_conn = n_topology["subelements/connectivity"];
       n_se_conn.set_allocator(conduitAllocatorId);
-      const auto seConnSize = numFragments * m_view.m_maxFacesPerFragment * m_view.m_maxPointsPerFace;
+      const auto seConnSize = builderLayout.totalSubelementConnValues;
       n_se_conn.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, seConnSize));
       m_view.m_subelement_connectivity = utils::make_array_view<ConnectivityType>(n_se_conn);
-      {
-        const auto dev_subelement_connectivity = m_view.m_subelement_connectivity;
-        axom::for_all<ExecSpace>(seConnSize, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-          dev_subelement_connectivity[index] = UnusedValue;
-        });
-      }
       conduit::Node& n_se_sizes = n_topology["subelements/sizes"];
       n_se_sizes.set_allocator(conduitAllocatorId);
-      n_se_sizes.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                       numFragments * m_view.m_maxFacesPerFragment));
+      n_se_sizes.set(
+        conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, builderLayout.totalFaceValues));
       m_view.m_subelement_sizes = utils::make_array_view<ConnectivityType>(n_se_sizes);
 
       conduit::Node& n_se_offsets = n_topology["subelements/offsets"];
       n_se_offsets.set_allocator(conduitAllocatorId);
-      n_se_offsets.set(conduit::DataType(utils::cpp2conduit<ConnectivityType>::id,
-                                         numFragments * m_view.m_maxFacesPerFragment));
+      n_se_offsets.set(
+        conduit::DataType(utils::cpp2conduit<ConnectivityType>::id, builderLayout.totalFaceValues));
       m_view.m_subelement_offsets = utils::make_array_view<ConnectivityType>(n_se_offsets);
-
-      {
-        const auto dev_subelement_sizes = m_view.m_subelement_sizes;
-        const auto dev_subelement_offsets = m_view.m_subelement_offsets;
-        axom::for_all<ExecSpace>(numFragments * m_view.m_maxFacesPerFragment,
-                                 [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-                                   dev_subelement_sizes[index] = ConnectivityType {0};
-                                   dev_subelement_offsets[index] = UnusedValue;
-                                 });
-      }
     }
 
     // Make new fields.
@@ -734,12 +924,6 @@ public:
     n_mat_sizes.set_allocator(conduitAllocatorId);
     n_mat_sizes.set(conduit::DataType(utils::cpp2conduit<MaterialID>::id, numFragments));
     m_view.m_mat_sizes = utils::make_array_view<MaterialID>(n_mat_sizes);
-    {
-      const auto dev_mat_sizes = m_view.m_mat_sizes;
-      axom::for_all<ExecSpace>(numFragments, [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-        dev_mat_sizes[index] = MaterialID(0);
-      });
-    }
 
     conduit::Node& n_mat_offsets = n_matset["offsets"];
     n_mat_offsets.set_allocator(conduitAllocatorId);
@@ -752,11 +936,12 @@ public:
    */
   struct View
   {
+    using FragmentLocationType = FragmentLocation<3>;
+
     /*!
      * \brief Encode a polyhedron from MIR into the views that represent the Conduit data.
      *
-     * \param zoneIndex The original zone that yielded the fragment.
-     * \param fragmentOffset The offset into the per-fragment data.
+     * \param location The indices that identify where the fragment is stored.
      * \param shape The 3D primal polyhedron we're encoding.
      * \param matId The material id for the fragment.
      * \param planeOrigin The origin point for the fragment's cutting plane.
@@ -764,16 +949,21 @@ public:
      * \param planeNormal The normal for the fragment's cutting plane.
      */
     AXOM_HOST_DEVICE
-    void addShape(axom::IndexType zoneIndex,
-                  axom::IndexType fragmentOffset,
+    void addShape(const FragmentLocationType& location,
                   const PHShape& shape,
                   int matId,
                   const PointType& planeOrigin,
                   double planeOffset,
                   const double* planeNormal) const
     {
+      const auto szIndex = location.szIndex;
+      const auto zoneIndex = location.zoneIndex;
+      const auto fragmentOffset = location.fragmentOffset;
+      const auto localFragmentIndex = location.localFragmentIndex;
+      constexpr ConnectivityType UnusedValue = axom::numeric_limits<ConnectivityType>::is_signed
+        ? static_cast<ConnectivityType>(-1)
+        : axom::numeric_limits<ConnectivityType>::max();
       const int nverts = shape.numVertices();
-      SLIC_ASSERT(nverts <= m_maxPointsPerFragment);
 
       if(m_makePointMesh)
       {
@@ -787,9 +977,19 @@ public:
       }
       else
       {
+        const auto maxPointsPerFace = m_zoneMaxPointsPerFace[szIndex];
+        const auto maxFacesPerFragment = m_zoneMaxFacesPerFragment[szIndex];
+        const auto maxPointsPerFragment = m_zoneMaxPointsPerFragment[szIndex];
+        const auto coordOffset =
+          m_zoneCoordOffsets[szIndex] + localFragmentIndex * maxPointsPerFragment;
+        const auto faceOffset = m_zoneFaceOffsets[szIndex] + localFragmentIndex * maxFacesPerFragment;
+        const auto connOffset = faceOffset;
+        const auto subelementConnOffset = m_zoneSubelementConnOffsets[szIndex] +
+          localFragmentIndex * (maxFacesPerFragment * maxPointsPerFace);
+        SLIC_ASSERT(nverts <= maxPointsPerFragment);
+
         // Copy coordinates into coordinate arrays. We might end up with unreferenced
         // coordinates for now.
-        const auto coordOffset = fragmentOffset * m_maxPointsPerFragment;
         for(int i = 0; i < nverts; i++)
         {
           const auto destIndex = coordOffset + i;
@@ -798,11 +998,17 @@ public:
           m_y[destIndex] = pt[1];
           m_z[destIndex] = pt[2];
         }
+        for(axom::IndexType i = nverts; i < maxPointsPerFragment; i++)
+        {
+          const auto destIndex = coordOffset + i;
+          m_x[destIndex] = CoordType(0);
+          m_y[destIndex] = CoordType(0);
+          m_z[destIndex] = CoordType(0);
+        }
 
         // Get pointers to where this shape's faces should be stored in the subelement data.
-        const auto faceOffset = fragmentOffset * m_maxFacesPerFragment;
-        ConnectivityType* subelement_connectivity = m_subelement_connectivity.data() +
-          fragmentOffset * (m_maxFacesPerFragment * m_maxPointsPerFace);
+        ConnectivityType* subelement_connectivity =
+          m_subelement_connectivity.data() + subelementConnOffset;
         ConnectivityType* subelement_sizes = m_subelement_sizes.data() + faceOffset;
         ConnectivityType* subelement_offsets = m_subelement_offsets.data() + faceOffset;
         axom::IndexType numFaces;
@@ -815,17 +1021,17 @@ public:
         std::stringstream ss;
         ss << "addShape: zoneIndex=" << zoneIndex << ", fragmentOffset=" << fragmentOffset
            << ", nverts=" << nverts << ", numFaces=" << numFaces << ", subelement_connectivity={";
-        for(int i = 0; i < m_maxFacesPerFragment * m_maxPointsPerFace; i++)
+        for(axom::IndexType i = 0; i < maxFacesPerFragment * maxPointsPerFace; i++)
         {
           ss << subelement_connectivity[i] << ", ";
         }
         ss << "}, subelement_sizes={";
-        for(int i = 0; i < m_maxFacesPerFragment; i++)
+        for(axom::IndexType i = 0; i < maxFacesPerFragment; i++)
         {
           ss << subelement_sizes[i] << ", ";
         }
         ss << "}, subelement_offsets={";
-        for(int i = 0; i < m_maxFacesPerFragment; i++)
+        for(axom::IndexType i = 0; i < maxFacesPerFragment; i++)
         {
           ss << subelement_offsets[i] << ", ";
         }
@@ -836,35 +1042,44 @@ public:
         axom::IndexType index = 0;
         for(axom::IndexType f = 0; f < numFaces; f++)
         {
-          subelement_offsets[f] += fragmentOffset * m_maxPointsPerFace * m_maxFacesPerFragment;
+          subelement_offsets[f] += static_cast<ConnectivityType>(subelementConnOffset);
 
 #if !defined(AXOM_DEVICE_CODE)
           SLIC_ASSERT_MSG(
-            subelement_sizes[f] <= m_maxPointsPerFace,
+            subelement_sizes[f] <= maxPointsPerFace,
             axom::fmt::format(
               "Zone {} has {} points in face {} but should have no more than {} points. shape={}",
               zoneIndex,
               subelement_sizes[f],
               f,
-              m_maxPointsPerFace,
+              maxPointsPerFace,
               shape));
 #endif
 
           for(ConnectivityType i = 0; i < subelement_sizes[f]; i++)
           {
-            subelement_connectivity[index++] += fragmentOffset * m_maxPointsPerFragment;
+            subelement_connectivity[index++] += static_cast<ConnectivityType>(coordOffset);
           }
         }
 
         // Make connectivity.
-        auto connOffset = fragmentOffset * m_maxFacesPerFragment;
         for(axom::IndexType i = 0; i < numFaces; i++)
         {
           const auto idx = static_cast<ConnectivityType>(connOffset + i);
           m_connectivity[idx] = idx;
         }
+        for(axom::IndexType i = numFaces; i < maxFacesPerFragment; i++)
+        {
+          m_connectivity[connOffset + i] = UnusedValue;
+          subelement_sizes[i] = ConnectivityType {0};
+          subelement_offsets[i] = UnusedValue;
+        }
+        for(axom::IndexType i = index; i < maxFacesPerFragment * maxPointsPerFace; i++)
+        {
+          subelement_connectivity[i] = UnusedValue;
+        }
         m_sizes[fragmentOffset] = static_cast<ConnectivityType>(numFaces);
-        m_offsets[fragmentOffset] = connOffset;
+        m_offsets[fragmentOffset] = static_cast<ConnectivityType>(connOffset);
       }
 
       // Save fields.
@@ -909,10 +1124,12 @@ public:
     bool m_makePlane {false};
     bool m_makePointMesh {false};
 
-    // Fragment sizing information
-    axom::IndexType m_maxPointsPerFace {0};
-    axom::IndexType m_maxFacesPerFragment {0};
-    axom::IndexType m_maxPointsPerFragment {0};
+    axom::ArrayView<axom::IndexType> m_zoneCoordOffsets {};
+    axom::ArrayView<axom::IndexType> m_zoneFaceOffsets {};
+    axom::ArrayView<axom::IndexType> m_zoneSubelementConnOffsets {};
+    axom::ArrayView<axom::IndexType> m_zoneMaxPointsPerFace {};
+    axom::ArrayView<axom::IndexType> m_zoneMaxFacesPerFragment {};
+    axom::ArrayView<axom::IndexType> m_zoneMaxPointsPerFragment {};
   };
 
   /*!

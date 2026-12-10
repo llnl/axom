@@ -106,6 +106,7 @@ protected:
   using Builder =
     detail::TopologyBuilder<ExecSpace, CoordsetView, TopologyView, MatsetView, ClipResultType, NDIMS>;
   using BuilderView = typename Builder::View;
+  using BuilderLayoutType = detail::BuilderLayout<ExecSpace, NDIMS>;
 
 public:
   /*!
@@ -684,24 +685,40 @@ protected:
     AXOM_ANNOTATE_BEGIN("stencil");
     const auto numFragmentsStencil = numFragments * StencilSize;
 
-    axom::Array<double> fragmentVFStencil(numFragmentsStencil, numFragmentsStencil, getAllocatorID());
+    axom::Array<double> fragmentVFStencil(axom::ArrayOptions::Uninitialized {},
+                                          numFragmentsStencil,
+                                          numFragmentsStencil,
+                                          getAllocatorID());
     auto fragmentVFStencilView = fragmentVFStencil.view();
 
     // Sorted material ids / vfs for each zone.
-    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
-    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
+    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
+    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
     auto sortedMaterialIdsView = sortedMaterialIds.view();
     auto sortedMaterialVfsView = sortedMaterialVfs.view();
 
     // Coordinate stencil data for each zone.
     const auto nzonesStencil = nzones * StencilSize;
-    axom::Array<double> xcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> ycStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> zcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
+    axom::Array<double> xcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> ycStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> zcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
     auto xcStencilView = xcStencil.view();
     auto ycStencilView = ycStencil.view();
     auto zcStencilView = zcStencil.view();
@@ -869,9 +886,14 @@ protected:
     zcStencil.clear();
 
     // Make the builder that will set up the Blueprint output.
+    BuilderLayoutType builderLayout;
+    builderLayout.populate(matCountView, nzones, getAllocatorID());
+    reportErrors(__LINE__);
+
     Builder build;
     build.allocate(numFragments,
                    maxCuts,
+                   builderLayout,
                    n_newCoordset,
                    n_newTopo,
                    n_newFields,
@@ -1045,7 +1067,9 @@ protected:
         planeOffset = P.getOffset();
 
         // Emit clippedShape as material matId
-        buildView.addShape(zoneIndex, fragmentIndex, clippedShape, matId, pt, planeOffset, normalPtr);
+        const auto fragmentLocation =
+          detail::makeFragmentLocation<NDIMS>(szIndex, zoneIndex, fragmentIndex, m);
+        buildView.addShape(fragmentLocation, clippedShape, matId, pt, planeOffset, normalPtr);
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
         // Examine clippedShape's bounding box. It should NEVER be larger than the
@@ -1092,7 +1116,9 @@ protected:
       {
         lastNormal[d] = -normal[d];
       }
-      buildView.addShape(zoneIndex, fragmentIndex, remaining, matId, pt, -planeOffset, lastNormal);
+      const auto fragmentLocation =
+        detail::makeFragmentLocation<NDIMS>(szIndex, zoneIndex, fragmentIndex, matCount - 1);
+      buildView.addShape(fragmentLocation, remaining, matId, pt, -planeOffset, lastNormal);
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
       // Examine remaining's bounding box. It should NEVER be larger than the

@@ -11,7 +11,6 @@
 
   #include <string>
   #include <iomanip>      // for setw, setfill
-  #include <cstdio>       // for snprintf()
   #include <type_traits>  // for checking layout
 
   #include "conduit_blueprint.hpp"
@@ -839,9 +838,6 @@ void MFEMSidreDataCollection::createMeshBlueprintAdjacencies(bool hasBP)
 {
   mfem::ParMesh* pmesh = dynamic_cast<mfem::ParMesh*>(mesh);
 
-  const int GRP_SZ = 25;
-  char group_str[GRP_SZ];
-
   // TODO(JRC): Separate this out into group hierarchy setup and data allocation
   // stages like all of the other "createMeshBlueprint*" functions.
   SLIC_WARNING_IF(hasBP, "The case hasBP == true is not supported yet!");
@@ -892,12 +888,10 @@ void MFEMSidreDataCollection::createMeshBlueprintAdjacencies(bool hasBP)
 
     if(has_shared_elements && (num_gneighbors > 1))
     {
-      std::snprintf(group_str,
-                    GRP_SZ,
-                    "groups/g%d_%d",
-                    pmesh->gtopo.GetGroupMasterRank(gi),
-                    pmesh->gtopo.GetGroupMasterGroup(gi));
-      sidre::Group* group_grp = adjset_grp->createGroup(group_str);
+      const std::string group_name = axom::fmt::format("groups/g{}_{}",
+                                                       pmesh->gtopo.GetGroupMasterRank(gi),
+                                                       pmesh->gtopo.GetGroupMasterGroup(gi));
+      sidre::Group* group_grp = adjset_grp->createGroup(group_name);
 
       sidre::View* gneighbors_view =
         group_grp->createViewAndAllocate("neighbors", sidre::INT_ID, num_gneighbors - 1);
@@ -1570,9 +1564,6 @@ void MFEMSidreDataCollection::addVectorBasedField(const std::string& field_name,
   sidre::Group* grp = m_bp_grp->getGroup("fields/" + field_name);
   SLIC_ASSERT_MSG(grp != nullptr, "field " << field_name << " does not exist");
 
-  const int FLD_SZ = 20;
-  char fidxName[FLD_SZ];
-
   if(field->GetData() == nullptr)
   {
     AllocNamedBuffer(buffer_name, offset + vdim * ndof);
@@ -1601,8 +1592,8 @@ void MFEMSidreDataCollection::addVectorBasedField(const std::string& field_name,
 
     for(int d = 0; d < vdim; d++)
     {
-      std::snprintf(fidxName, FLD_SZ, "x%d", d);
-      sidre::View* xv = alloc_view(vg, fidxName, dtype);
+      const std::string component_name = axom::fmt::format("x{}", d);
+      sidre::View* xv = alloc_view(vg, component_name, dtype);
       xv->attachBuffer(bv->getBuffer());
       dtype.set_offset(dtype.offset() + dtype.element_bytes() * vdim_stride);
     }
@@ -1613,8 +1604,8 @@ void MFEMSidreDataCollection::addVectorBasedField(const std::string& field_name,
   {
     for(int d = 0; d < vdim; d++)
     {
-      std::snprintf(fidxName, FLD_SZ, "x%d", d);
-      sidre::View* xv = alloc_view(vg, fidxName, dtype);
+      const std::string component_name = axom::fmt::format("x{}", d);
+      sidre::View* xv = alloc_view(vg, component_name, dtype);
       xv->setExternalDataPtr(field->GetData());
       dtype.set_offset(dtype.offset() + dtype.element_bytes() * vdim_stride);
     }
@@ -1623,8 +1614,8 @@ void MFEMSidreDataCollection::addVectorBasedField(const std::string& field_name,
   #if AXOM_SLIC_DEBUG_MACROS_ENABLED
   for(int d = 0; d < vdim; d++)
   {
-    std::snprintf(fidxName, FLD_SZ, "x%d", d);
-    sidre::View* xv = vg->getView(fidxName);
+    const std::string component_name = axom::fmt::format("x{}", d);
+    sidre::View* xv = vg->getView(component_name);
     SLIC_ASSERT_MSG(
       (ndof > 0 && xv->isApplied()) || (ndof == 0 && xv->isEmpty() && xv->isDescribed()),
       "invalid View state");

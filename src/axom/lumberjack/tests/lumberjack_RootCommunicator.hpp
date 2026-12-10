@@ -8,8 +8,8 @@
 
 #include "gtest/gtest.h"
 
-#include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "mpi.h"
@@ -58,7 +58,7 @@ TEST(lumberjack_RootCommunicator, basic)
   const char* packedMessage = s.c_str();
   std::vector<const char*> receivedPackedMessages;
   c.push(packedMessage, receivedPackedMessages);
-  EXPECT_EQ(strcmp(packedMessage, origS.c_str()), 0);
+  EXPECT_EQ(std::string_view {packedMessage}, std::string_view {origS});
 
   if(commRank != 0)
   {
@@ -74,7 +74,7 @@ TEST(lumberjack_RootCommunicator, basic)
       bool found = false;
       for(auto& rm : receivedPackedMessages)
       {
-        if(strcmp(rm, currMessage.c_str()) == 0)
+        if(std::string_view {rm} == currMessage)
         {
           found = true;
         }
@@ -116,7 +116,7 @@ TEST(lumberjack_RootCommunicator, pushNothing)
   std::string origEmptyString = "";
   const char* packedMessage = emptyString.c_str();
   c.push(packedMessage, receivedPackedMessages);
-  EXPECT_EQ(strcmp(packedMessage, origEmptyString.c_str()), 0);
+  EXPECT_EQ(std::string_view {packedMessage}, std::string_view {origEmptyString});
   EXPECT_EQ((int)receivedPackedMessages.size(), 0);
 
   // Call push with a nullptr
