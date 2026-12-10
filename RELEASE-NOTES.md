@@ -50,6 +50,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
 - Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
   a Conduit mesh blueprint.
+- Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 
 ### Removed
 
@@ -71,6 +72,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   including layouts that specify only one of those keys.
 - Spin: Replaces `LinearBVHTraverser::reduce_tree()` with `reduce_leaves()` and passes the original primitive ID to its leaf action.
 - Build: Stop exporting CMake targets for external projects (mfem, scr, c2c, hdf5, lua, opencascade)
+- Quest: `MeshClipper` uses analytic sphere-tetrahedron overlap when tetrahedron screening is enabled,
+  making that path independent of sphere refinement. Lower screening levels retain discretized clipping.
+  CPU clipping also reduces traversal overhead and accelerates cone/cylinder screening.
 
 ### Fixed
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
