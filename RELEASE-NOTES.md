@@ -50,6 +50,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
 - Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
   a Conduit mesh blueprint.
+- Spin: Adds a `BucketedLinearBVH` policy to `spin::BVH` which allows multiple primitives in the same leaf node.
 
 ### Removed
 
