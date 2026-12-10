@@ -620,7 +620,45 @@ void test_unstructured_hex_planar_mask_seq()
                                                                            "mesh",
                                                                            RuntimePolicy::seq);
 
+  const auto extract = [&](conduit::Node& output) {
+    axom::quest::MarchingCubes mc(RuntimePolicy::seq,
+                                  hostAllocatorID(),
+                                  axom::quest::MarchingCubesDataParallelism::byPolicy);
+    mc.setBackend(axom::quest::MarchingCubesBackend::bump);
+    mc.setMesh(mesh, "mesh", "mask");
+    mc.setMaskValue(1);
+    mc.setFunctionField("fcn");
+    mc.computeIsocontour(0.0);
+    ASSERT_GT(mc.getContourCellCount(), 0);
+    conduit::Node contour;
+    mc.populateContourMeshBlueprint(contour, true);
+    copyBlueprintToHost(output, contour);
+  };
+
+  conduit::Node with_offsets;
+  extract(with_offsets);
+  auto& elements = mesh.fetch_existing("topologies/mesh/elements");
+  elements.remove("sizes");
+  elements.remove("offsets");
   runAndVerify<3>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
+
+  conduit::Node packed;
+  conduit::Node info;
+  extract(packed);
+  EXPECT_FALSE(packed.diff(with_offsets, info)) << info.to_yaml();
+
+  auto& values = mesh.fetch_existing("fields/fcn/values");
+  const auto count = values.dtype().number_of_elements();
+  std::vector<double> strided_values(2 * count, 1.0);
+  for(conduit::index_t index = 0; index < count; ++index)
+  {
+    strided_values[2 * index] = values.as_float64_ptr()[index];
+  }
+  values.set_external(conduit::DataType::float64(count, 0, 2 * sizeof(double)),
+                      strided_values.data());
+  conduit::Node strided;
+  extract(strided);
+  EXPECT_FALSE(packed.diff(strided, info)) << info.to_yaml();
 }
 
 void test_unstructured_quad_round(RuntimePolicy policy)
@@ -678,6 +716,13 @@ void test_unstructured_hex_round_int32(RuntimePolicy policy)
                   "fcn",
                   /*expect_closed_interior=*/true,
                   5.0e-3);
+
+  if(policy == RuntimePolicy::seq)
+  {
+    n_elems.remove("sizes");
+    n_elems.remove("offsets");
+    runAndVerify<3>(unstructured, f, 0.0, policy, "fcn", true, 5.0e-3);
+  }
 }
 
 // Exercise physical-edge interpolation on a curvilinear hex mesh.
