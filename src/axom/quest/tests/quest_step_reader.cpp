@@ -1948,6 +1948,50 @@ TEST(quest_step_reader, small_uv_overshoot_extends_patch)
   }
 }
 
+TEST(quest_step_reader, failed_extension_preserves_rational_patch)
+{
+  constexpr double topV = 1.0005;
+  const auto face = makeTrimDiagnosticFace(2. * topV - .8, 0.);
+  // Represent the same plane with denominator W(v) = 1 + 6000(1-v)^2.
+  // Its cubic weights [6001, 2001, 1, 1] are positive on the original domain.
+  // Extending to topV makes the third weight negative.
+  const auto surface = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+  ASSERT_FALSE(surface.IsNull());
+  surface->IncreaseDegree(1, 3);
+  for(int i = 1; i <= 2; ++i)
+  {
+    surface->SetWeight(i, 1, 6001.);
+    surface->SetPole(i, 2, gp_Pnt(.004 * (i - 1), 6001. / 6003., 0.), 2001.);
+  }
+
+  fs::TempFile file("axom_step_rational_overshoot_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
+  for(bool validate : {false, true})
+  {
+    SCOPED_TRACE(validate);
+    quest::STEPReader reader;
+    reader.setFileName(file.getPath());
+    const auto messages = readWithDiagnostics(reader, validate);
+    ASSERT_EQ(reader.numPatches(), 1);
+    const auto& patch = reader.getPatchArray()[0];
+    ASSERT_TRUE(patch.isValidNURBS()) << messages;
+    EXPECT_TRUE(patch.isRational());
+    EXPECT_EQ(patch.getMinKnot_v(), 0.);
+    EXPECT_EQ(patch.getMaxKnot_v(), 1.);
+    const auto center = patch.evaluate(.5, .5);
+    EXPECT_NEAR(center[0], .002, 1e-12);
+    EXPECT_NEAR(center[1], .5, 1e-12);
+    ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, 0, 4));
+    double maxV = 0.;
+    for(const auto& curve : patch.getTrimmingCurves())
+    {
+      maxV = std::max(maxV, curve.evaluate((curve.getMinKnot() + curve.getMaxKnot()) * .5)[1]);
+    }
+    EXPECT_NEAR(maxV, topV, 1e-12);
+    EXPECT_EQ(messages.find("leave the exported UV domain") != std::string::npos, validate);
+  }
+}
+
 TEST(quest_step_reader, exported_uv_gap_diagnostics)
 {
   for(bool reversed : {false, true})

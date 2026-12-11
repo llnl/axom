@@ -58,6 +58,7 @@
 #include "opencascade/TopoDS_Wire.hxx"
 #include "opencascade/TopoDS.hxx"
 #include "opencascade/TopTools_MapOfShape.hxx"
+#include "opencascade/gp.hxx"
 #include "opencascade/gp_Vec2d.hxx"
 #include "opencascade/TColgp_Array1OfPnt2d.hxx"
 #include "opencascade/TColgp_Array2OfPnt.hxx"
@@ -1249,8 +1250,19 @@ opencascade::handle<Geom_BSplineSurface> extendDomain(
     for(int j = 0; j < numPoles[1]; ++j)
     {
       const auto& h = poles(i, j);
-      newPoles(i + 1, j + 1) = gp_Pnt(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
-      newWeights(i + 1, j + 1) = h[3];
+      // Even a small extension can make a rational control weight nonpositive.
+      const double w = h[3];
+      if(!std::isfinite(w) || w <= gp::Resolution())
+      {
+        throw Standard_ConstructionError("Invalid weight after STEP surface extension");
+      }
+      const gp_Pnt pole(h[0] / w, h[1] / w, h[2] / w);
+      if(!std::isfinite(pole.X()) || !std::isfinite(pole.Y()) || !std::isfinite(pole.Z()))
+      {
+        throw Standard_ConstructionError("Nonfinite pole after STEP surface extension");
+      }
+      newPoles(i + 1, j + 1) = pole;
+      newWeights(i + 1, j + 1) = w;
     }
   }
   TColStd_Array1OfReal uknots = surface->UKnots(), vknots = surface->VKnots();
@@ -1554,7 +1566,6 @@ public:
         }
         const auto window = chooseWindow(splineSurface, curves.view(), patchIndex);
         clamped = clampToWindow(splineSurface, window, patchIndex);
-        clamped = extendToTrims(clamped, curves.view());
       }
       catch(const Standard_Failure& failure)
       {
@@ -1563,6 +1574,20 @@ public:
                             patchIndex,
                             failure.GetMessageString()));
         continue;
+      }
+
+      // Extension is optional. Keep the clamped surface and its trims if it fails.
+      try
+      {
+        clamped = extendToTrims(clamped, curves.view());
+      }
+      catch(const Standard_Failure& failure)
+      {
+        SLIC_WARNING_ROOT(
+          axom::fmt::format("[Patch {}] Could not extend the surface to its trims ({}). "
+                            "Keeping the clamped surface.",
+                            patchIndex,
+                            failure.GetMessageString()));
       }
 
       auto& patch = patches[patchIndex];
