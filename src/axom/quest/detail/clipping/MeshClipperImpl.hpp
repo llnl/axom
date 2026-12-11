@@ -13,6 +13,8 @@
 #include "axom/quest/MeshClipper.hpp"
 #include "axom/spin/BVH.hpp"
 #include "axom/primal/geometry/CoordinateTransformer.hpp"
+#include "axom/primal/geometry/Triangle.hpp"
+#include "axom/primal/operators/compute_bounding_box.hpp"
 
 namespace axom
 {
@@ -312,7 +314,7 @@ public:
         BoundingBoxType meshTetBox;
         if(useBoxTraversal)
         {
-          meshTetBox = BoundingBoxType {meshTet[0], meshTet[1], meshTet[2], meshTet[3]};
+          meshTetBox = primal::compute_bounding_box(meshTet);
         }
         Point3DType unitTet[] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
         CoordTransformer toUnitTet(&meshTet[0], unitTet);
@@ -820,6 +822,7 @@ public:
    * \param [in] box the bounding box to test
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetBoxCollision(const TetrahedronType& tet,
                                                       const BoundingBoxType& box)
@@ -846,6 +849,7 @@ public:
    * \param [in] toUnitTet the precomputed map from \p tet to the unit tetrahedron
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetBoxCollision(const TetrahedronType& tet,
                                                       const BoundingBoxType& box,
@@ -869,6 +873,7 @@ public:
    * \param [in] toUnitTet the precomputed map from the reference tet to the unit tetrahedron
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetBoxCollision(const BoundingBoxType& box,
                                                       const CoordTransformer& toUnitTet)
@@ -909,6 +914,7 @@ public:
    * \param [in] oct the octahedron to test
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetOctCollision(const TetrahedronType& tet,
                                                       const OctahedronType& oct)
@@ -930,6 +936,7 @@ public:
    * \param [in] toUnitTet the precomputed map from \p tet to the unit tetrahedron
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetOctCollision(const TetrahedronType& tet,
                                                       const OctahedronType& oct,
@@ -974,9 +981,7 @@ public:
       auto& v0 = oct[fIds[0]];
       auto& v1 = oct[fIds[1]];
       auto& v2 = oct[fIds[2]];
-      axom::primal::Vector<double, 3> r1(v0, v1);
-      axom::primal::Vector<double, 3> r2(v0, v2);
-      axom::primal::Vector<double, 3> normal = axom::primal::Vector<double, 3>::cross_product(r1, r2);
+      const auto normal = primal::Triangle<double, 3>(v0, v1, v2).normal();
       if(normal.squared_norm() < EPS)
       {
         continue;
@@ -984,32 +989,23 @@ public:
       axom::primal::Plane<double, 3> octBase(normal, v0);
 
       // Compute height range of vertices not in face fi.
-      double maxHeight = 0.0;
-      double minHeight = 0.0;
+      primal::BoundingBox<double, 1> heightRange(primal::Point<double, 1> {0.0});
       const ThreeIds& nonFids = octFIds[(fi + 4) % 8];  // 3 oct vertices not part of face fi.
       for(int vi = 0; vi < 3; ++vi)
       {
         const auto& vert = oct[nonFids[vi]];
-        double vertHeight = octBase.signedDistance(vert);
-        if(maxHeight < vertHeight)
-        {
-          maxHeight = vertHeight;
-        }
-        if(minHeight > vertHeight)
-        {
-          minHeight = vertHeight;
-        }
+        heightRange.addPoint(primal::Point<double, 1> {octBase.signedDistance(vert)});
       }
 
-      // Number of tet vertices outside [minHeight,maxHeight]..
+      // Number of tet vertices outside the octahedron's height range.
       int tetVertsAbove = 0;
       int tetVertsBelow = 0;
       for(int ti = 0; ti < 4; ++ti)
       {
         const auto& tetVert = tet[ti];
         double tetVertHeight = octBase.signedDistance(tetVert);
-        tetVertsAbove += tetVertHeight >= maxHeight;
-        tetVertsBelow += tetVertHeight <= minHeight;
+        tetVertsAbove += tetVertHeight >= heightRange.getMax()[0];
+        tetVertsBelow += tetVertHeight <= heightRange.getMin()[0];
       }
 
       if(tetVertsAbove == TetrahedronType::NUM_VERTS || tetVertsBelow == TetrahedronType::NUM_VERTS)
@@ -1028,6 +1024,7 @@ public:
    * \param [in] flip whether to test \p tetA against the planes of \p tetB when needed
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetTetCollision(const TetrahedronType& tetA,
                                                       const TetrahedronType& tetB,
@@ -1051,6 +1048,7 @@ public:
    * \param [in] flip whether to test \p tetA against the planes of \p tetB when needed
    * \return true when the inputs may intersect; false when they are disjoint
    * \note The result may be a false positive but is never a false negative.
+   * This guarantee applies to positive-volume overlap; boundary-only contact may be rejected.
    */
   AXOM_HOST_DEVICE static inline bool tetTetCollision(const TetrahedronType& tetA,
                                                       const TetrahedronType& tetB,
