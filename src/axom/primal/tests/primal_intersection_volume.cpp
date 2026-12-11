@@ -6,8 +6,9 @@
 
 #include "axom/config.hpp"
 
+#include "axom/core/Array.hpp"
+#include "axom/core/ArrayView.hpp"
 #include "axom/core/execution/for_all.hpp"
-#include "axom/core/memory_management.hpp"
 #include "axom/primal.hpp"
 
 #include "axom/fmt.hpp"
@@ -107,29 +108,33 @@ void check_sphere_tet_intersection_volume_on_device()
     {tets[0].volume(), 4. * M_PI / 3., 0., M_PI / 6., 0., 5. * M_PI / 24.}};
 
   const int allocator_id = axom::execution_space<ExecPolicy>::allocatorID();
-  SphereType* device_spheres = axom::allocate<SphereType>(num_cases, allocator_id);
-  TetrahedronType* device_tets = axom::allocate<TetrahedronType>(num_cases, allocator_id);
-  double* device_results = axom::allocate<double>(2 * num_cases, allocator_id);
-  axom::copy(device_spheres, spheres.data(), sizeof(SphereType) * num_cases);
-  axom::copy(device_tets, tets.data(), sizeof(TetrahedronType) * num_cases);
+  const axom::Array<SphereType> device_spheres(
+    axom::ArrayView<const SphereType>(spheres.data(), num_cases),
+    allocator_id);
+  const axom::Array<TetrahedronType> device_tets(
+    axom::ArrayView<const TetrahedronType>(tets.data(), num_cases),
+    allocator_id);
+  axom::Array<double> device_results(axom::ArrayOptions::Uninitialized(),
+                                     2 * num_cases,
+                                     2 * num_cases,
+                                     allocator_id);
+  const auto device_spheres_view = device_spheres.view();
+  const auto device_tets_view = device_tets.view();
+  const auto device_results_view = device_results.view();
 
   axom::for_all<ExecPolicy>(num_cases, [=] AXOM_HOST_DEVICE(axom::IndexType i) {
-    device_results[i] = axom::primal::intersection_volume(device_spheres[i], device_tets[i]);
-    device_results[num_cases + i] =
-      axom::primal::intersection_volume(device_tets[i], device_spheres[i]);
+    device_results_view[i] =
+      axom::primal::intersection_volume(device_spheres_view[i], device_tets_view[i]);
+    device_results_view[num_cases + i] =
+      axom::primal::intersection_volume(device_tets_view[i], device_spheres_view[i]);
   });
 
-  std::array<double, 2 * num_cases> results;
-  axom::copy(results.data(), device_results, sizeof(double) * results.size());
+  const axom::Array<double, 1, axom::MemorySpace::Host> results(device_results);
   for(int i = 0; i < num_cases; ++i)
   {
     EXPECT_NEAR(results[i], expected[i], 1.e-12) << "case " << i;
     EXPECT_NEAR(results[num_cases + i], expected[i], 1.e-12) << "reverse case " << i;
   }
-
-  axom::deallocate(device_results);
-  axom::deallocate(device_tets);
-  axom::deallocate(device_spheres);
 
   // Exercise every vertex ordering with runtime indices in the device kernel.
   constexpr int num_permutations = 24;
@@ -147,17 +152,22 @@ void check_sphere_tet_intersection_volume_on_device()
     ++permutation;
   } while(std::next_permutation(order.begin(), order.end()));
 
-  auto* device_permuted_tets = axom::allocate<TetrahedronType>(num_permuted_cases, allocator_id);
-  auto* device_permuted_results = axom::allocate<double>(2 * num_permuted_cases, allocator_id);
-  axom::copy(device_permuted_tets, permuted_tets.data(), sizeof(permuted_tets));
+  const axom::Array<TetrahedronType> device_permuted_tets(
+    axom::ArrayView<const TetrahedronType>(permuted_tets.data(), num_permuted_cases),
+    allocator_id);
+  axom::Array<double> device_permuted_results(axom::ArrayOptions::Uninitialized(),
+                                              2 * num_permuted_cases,
+                                              2 * num_permuted_cases,
+                                              allocator_id);
+  const auto device_permuted_tets_view = device_permuted_tets.view();
+  const auto device_permuted_results_view = device_permuted_results.view();
   axom::for_all<ExecPolicy>(num_permuted_cases, [=] AXOM_HOST_DEVICE(axom::IndexType i) {
-    device_permuted_results[i] =
-      axom::primal::intersection_volume(unit_sphere, device_permuted_tets[i]);
-    device_permuted_results[num_permuted_cases + i] =
-      axom::primal::intersection_volume(device_permuted_tets[i], unit_sphere);
+    device_permuted_results_view[i] =
+      axom::primal::intersection_volume(unit_sphere, device_permuted_tets_view[i]);
+    device_permuted_results_view[num_permuted_cases + i] =
+      axom::primal::intersection_volume(device_permuted_tets_view[i], unit_sphere);
   });
-  std::array<double, 2 * num_permuted_cases> permuted_results;
-  axom::copy(permuted_results.data(), device_permuted_results, sizeof(permuted_results));
+  const axom::Array<double, 1, axom::MemorySpace::Host> permuted_results(device_permuted_results);
   for(int i = 0; i < num_permuted_cases; ++i)
   {
     EXPECT_NEAR(permuted_results[i], expected[i % num_cases], 1.e-12)
@@ -165,8 +175,6 @@ void check_sphere_tet_intersection_volume_on_device()
     EXPECT_NEAR(permuted_results[num_permuted_cases + i], expected[i % num_cases], 1.e-12)
       << "reverse case " << i % num_cases << ", permutation " << i / num_cases;
   }
-  axom::deallocate(device_permuted_tets);
-  axom::deallocate(device_permuted_results);
 }
 #endif
 
