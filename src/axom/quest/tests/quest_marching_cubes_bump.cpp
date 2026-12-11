@@ -610,13 +610,19 @@ void test_unstructured_hex_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
-void test_unstructured_hex_planar_mask_seq()
+/*!
+ * Contour a masked unstructured quad or hex mesh with SEQ and compare the packed selector
+ * against the explicit-offset and strided-field paths. Two eligible cells are swapped after
+ * the 64-zone sample, so side reuse must check node ids rather than assume mesh order.
+ */
+template <int DIM>
+void test_unstructured_planar_mask_seq()
 {
   conduit::Node mesh;
   PlanarField field {{0.3, 0.5, 0.5}, {1.0, 0.0, 0.0}};
   constexpr int cells_per_axis = 8;
-  mctest::buildStructured<3>(mesh, cells_per_axis, field, "fcn");
-  mctest::addCellField<3>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
+  mctest::buildStructured<DIM>(mesh, cells_per_axis, field, "fcn");
+  mctest::addCellField<DIM>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
   axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
                                                                            "mesh",
                                                                            RuntimePolicy::seq);
@@ -638,16 +644,18 @@ void test_unstructured_hex_planar_mask_seq()
 
   auto& elements = mesh.fetch_existing("topologies/mesh/elements");
   auto* connectivity = elements.fetch_existing("connectivity").as_index_t_ptr();
-  constexpr int corners_per_hex = 8;
-  constexpr int swapped_cell = 2 + cells_per_axis * (2 + cells_per_axis);
-  auto* swapped_hex = connectivity + corners_per_hex * swapped_cell;
-  std::swap_ranges(swapped_hex, swapped_hex + corners_per_hex, swapped_hex + corners_per_hex);
+  constexpr int corners_per_cell = (DIM == 3) ? 8 : 4;
+  // Cell (2, 2[, 0]) and its +x neighbor are mask-eligible and lie past the 64-zone sample in 3D.
+  constexpr int swapped_cell =
+    (DIM == 3) ? 2 + cells_per_axis * (2 + cells_per_axis) : 2 + cells_per_axis * 3;
+  auto* swapped = connectivity + corners_per_cell * swapped_cell;
+  std::swap_ranges(swapped, swapped + corners_per_cell, swapped + corners_per_cell);
 
   conduit::Node with_offsets;
   extract(with_offsets);
   elements.remove("sizes");
   elements.remove("offsets");
-  runAndVerify<3>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
+  runAndVerify<DIM>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
 
   conduit::Node packed;
   conduit::Node info;
@@ -1133,7 +1141,11 @@ TEST(quest_marching_cubes_bump, unstructured_hex_round)
 }
 TEST(quest_marching_cubes_bump, unstructured_hex_planar_mask_seq)
 {
-  test_unstructured_hex_planar_mask_seq();
+  test_unstructured_planar_mask_seq<3>();
+}
+TEST(quest_marching_cubes_bump, unstructured_quad_planar_mask_seq)
+{
+  test_unstructured_planar_mask_seq<2>();
 }
 TEST(quest_marching_cubes_bump, unstructured_hex_round_int32)
 {
