@@ -307,7 +307,7 @@ bool SphereClipper::specializedClipTetsImpl(quest::experimental::ShapeMesh& shap
     SLIC_ASSERT(cellId >= 0 && cellId < ovlap.size());
     const auto& tet = meshTets[tetId];
     const double volume = primal::intersection_volume(sphere, tet);
-    axom::atomicAdd<ExecSpace>(ovlap.data() + cellId, volume);
+    axom::atomicAdd<ExecSpace>(&ovlap[cellId], volume);
   });
   AXOM_ANNOTATE_END("SphereClipper::exact_overlap");
 
