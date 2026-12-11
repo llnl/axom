@@ -8,6 +8,7 @@
 
 #include "axom/core/numerics/matvecops.hpp"
 #include "axom/core/utilities/Utilities.hpp"
+#include "axom/primal/geometry/BoundingBox.hpp"
 #include "axom/primal/operators/squared_distance.hpp"
 #include "axom/quest/Discretize.hpp"
 #include "axom/quest/detail/clipping/MonotonicZSORClipper.hpp"
@@ -24,14 +25,8 @@ namespace experimental
 namespace
 {
 
-/*! \brief Axial and squared-radial bounds in the SOR body frame. */
-struct RzBounds
-{
-  double zMin;
-  double zMax;
-  double rMinSquared;
-  double rMaxSquared;
-};
+/*! \brief Bounds in (axial z, squared radius) coordinates of the SOR-local frame. */
+using RzBounds = primal::BoundingBox<double, 2>;
 
 /*! \brief Coefficients and axial extent of a linear radius function. */
 struct LinearSorData
@@ -63,7 +58,7 @@ inline LinearSorData makeLinearSorData(double z0, double r0, double z1, double r
 /*!
  * \brief Conservatively classify radial-axial bounds against a linear SOR segment.
  *
- * \param [in] bounds the body-frame bounds to classify
+ * \param [in] bounds the SOR-local axial and squared-radial bounds to classify
  * \param [in] sor the linear SOR segment
  * \return whether the bounds are inside, outside, or on the SOR boundary
  * \note The boundary classification is conservative.
@@ -73,8 +68,10 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
   const LinearSorData& sor)
 {
   // Restrict the test to the axial interval shared by the bounds and SOR.
-  const double zLo = bounds.zMin > sor.zMin ? bounds.zMin : sor.zMin;
-  const double zHi = bounds.zMax < sor.zMax ? bounds.zMax : sor.zMax;
+  const auto& lo = bounds.getMin();
+  const auto& hi = bounds.getMax();
+  const double zLo = axom::utilities::max(lo[0], sor.zMin);
+  const double zHi = axom::utilities::min(hi[0], sor.zMax);
   if(zLo > zHi)
   {
     return MeshClipperStrategy::LabelType::LABEL_OUT;
@@ -87,7 +84,7 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
   const double rAllowedMaxSquared = rAllowedMax * rAllowedMax;
 
   // Even the closest point in the bounds lies beyond the widest allowed radius.
-  if(bounds.rMinSquared > rAllowedMaxSquared)
+  if(lo[1] > rAllowedMaxSquared)
   {
     return MeshClipperStrategy::LabelType::LABEL_OUT;
   }
@@ -95,7 +92,7 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
   const double rAllowedMin = rAtLo < rAtHi ? rAtLo : rAtHi;
   const double rAllowedMinSquared = rAllowedMin * rAllowedMin;
   // The bounds are inside only when their full axial and radial extents fit.
-  if(bounds.zMin >= sor.zMin && bounds.zMax <= sor.zMax && bounds.rMaxSquared <= rAllowedMinSquared)
+  if(lo[0] >= sor.zMin && hi[0] <= sor.zMax && hi[1] <= rAllowedMinSquared)
   {
     return MeshClipperStrategy::LabelType::LABEL_IN;
   }
@@ -105,10 +102,10 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
 }
 
 /*!
- * \brief Estimate radial-axial bounds for a body-frame polyhedron.
+ * \brief Estimate radial-axial bounds for a polyhedron in SOR-local coordinates.
  *
  * \tparam PolyhedronType a tetrahedron or hexahedron type
- * \param [in] vertices the body-frame polyhedron vertices
+ * \param [in] vertices the polyhedron vertices in SOR-local coordinates
  * \return conservative axial and squared-radial bounds
  */
 template <typename PolyhedronType>
@@ -116,30 +113,23 @@ AXOM_HOST_DEVICE inline RzBounds estimateRzBounds(const PolyhedronType& vertices
 {
   // Track axial bounds, transverse Cartesian bounds, and the farthest vertex
   // from the rotation axis in one pass.
-  double zMin = vertices[0][0];
-  double zMax = vertices[0][0];
-  double yMin = vertices[0][1];
-  double yMax = vertices[0][1];
-  double xMin = vertices[0][2];
-  double xMax = vertices[0][2];
+  primal::BoundingBox<double, 3> cartesianBounds(vertices[0]);
   double rMaxSquared = vertices[0][1] * vertices[0][1] + vertices[0][2] * vertices[0][2];
   for(int i = 1; i < PolyhedronType::numVertices(); ++i)
   {
     const auto& vert = vertices[i];
-    zMin = axom::utilities::min(zMin, vert[0]);
-    zMax = axom::utilities::max(zMax, vert[0]);
-    yMin = axom::utilities::min(yMin, vert[1]);
-    yMax = axom::utilities::max(yMax, vert[1]);
-    xMin = axom::utilities::min(xMin, vert[2]);
-    xMax = axom::utilities::max(xMax, vert[2]);
+    cartesianBounds.addPoint(vert);
     rMaxSquared = axom::utilities::max(rMaxSquared, vert[1] * vert[1] + vert[2] * vert[2]);
   }
 
   // The closest point of the transverse bounding rectangle supplies a
   // conservative lower bound on radius without computing square roots.
-  const double yClosest = yMin > 0.0 ? yMin : (yMax < 0.0 ? yMax : 0.0);
-  const double xClosest = xMin > 0.0 ? xMin : (xMax < 0.0 ? xMax : 0.0);
-  return {zMin, zMax, yClosest * yClosest + xClosest * xClosest, rMaxSquared};
+  const auto& lo = cartesianBounds.getMin();
+  const auto& hi = cartesianBounds.getMax();
+  const primal::BoundingBox<double, 2> transverseBounds({lo[1], lo[2]}, {hi[1], hi[2]});
+  const double rMinSquared =
+    primal::squared_distance(primal::Point<double, 2> {0.0, 0.0}, transverseBounds);
+  return RzBounds({lo[0], rMinSquared}, {hi[0], rMaxSquared});
 }
 
 }  // namespace
