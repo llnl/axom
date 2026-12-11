@@ -812,15 +812,16 @@ AXOM_HOST_DEVICE inline double unitSphereTetOverlap(const TetCache& tet)
   // analytical boundary terms.
   const auto tet_box = primal::compute_bounding_box(tet.geometry);
   const primal::BoundingBox<double, 3> sphere_box(Point3 {-1.0, -1.0, -1.0}, Point3 {1.0, 1.0, 1.0});
+  if(!tet_box.intersectsWith(sphere_box))
+  {
+    return 0.0;
+  }
+
   bool all_vertices_inside = true;
   const primal::Sphere<double, 3> unit_sphere(Point3 {}, 1.0);
   for(int vertex = 0; vertex < NUM_VERTICES; ++vertex)
   {
     all_vertices_inside = all_vertices_inside && unit_sphere.contains(tet.geometry[vertex]);
-  }
-  if(!tet_box.intersectsWith(sphere_box))
-  {
-    return 0.0;
   }
   if(all_vertices_inside)
   {
