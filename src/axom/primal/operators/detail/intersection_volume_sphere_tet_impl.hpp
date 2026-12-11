@@ -295,12 +295,17 @@ AXOM_HOST_DEVICE inline Vector3 normalizedOrZero(const Vector3& vector)
  * \param [in] lhs the first normalized vector
  * \param [in] rhs the second normalized vector
  * \return the angle in radians
- * \note The clamped dot product keeps roundoff from passing a value outside
- * the domain of `acos()`.
+ * \note Uses the half-angle formula to preserve accuracy near zero and pi.
+ * The `asin()` argument is clamped to its domain to account for roundoff.
+ * \see https://www.plunk.org/~hatch/rightway.html
  */
 AXOM_HOST_DEVICE inline double angle(const Vector3& lhs, const Vector3& rhs)
 {
-  return ::acos(axom::utilities::clampVal(lhs.dot(rhs), -1.0, 1.0));
+  const bool opposite = lhs.dot(rhs) < 0.0;
+  const Vector3 chord = opposite ? lhs + rhs : rhs - lhs;
+  const double chord_norm = ::hypot(::hypot(chord[0], chord[1]), chord[2]);
+  const double half_angle = ::asin(axom::utilities::clampVal(0.5 * chord_norm, 0.0, 1.0));
+  return opposite ? M_PI - 2.0 * half_angle : 2.0 * half_angle;
 }
 
 /// \brief Stores the representative point and unit normal for a tetrahedron face.

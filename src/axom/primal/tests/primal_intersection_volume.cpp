@@ -276,6 +276,28 @@ TEST(primal_intersection_volume, hex_tet_user_regression_cases)
   }
 }
 
+TEST(primal_intersection_volume, sphere_tet_unit_vector_angle)
+{
+  using axom::primal::detail::sphere_tet::angle;
+  using Primal3D::VectorType;
+
+  const VectorType axis {1., 0., 0.};
+  EXPECT_DOUBLE_EQ(angle(axis, axis), 0.);
+  EXPECT_DOUBLE_EQ(angle(axis, -axis), M_PI);
+  EXPECT_DOUBLE_EQ(angle(axis, VectorType {0., 1., 0.}), M_PI / 2.);
+
+  // The dot product rounds to +/-1 for these angles, losing the small offset in acos.
+  for(double offset : {1.e-8, 1.e-10, 1.e-200})
+  {
+    SCOPED_TRACE(offset);
+    const VectorType near_parallel {::cos(offset), ::sin(offset), 0.};
+    EXPECT_NEAR(angle(axis, near_parallel), offset, offset * 1.e-14);
+    EXPECT_NEAR(angle(near_parallel, axis), offset, offset * 1.e-14);
+    EXPECT_DOUBLE_EQ(angle(axis, -near_parallel), M_PI - offset);
+    EXPECT_DOUBLE_EQ(angle(-near_parallel, axis), M_PI - offset);
+  }
+}
+
 TEST(primal_intersection_volume, sphere_tet_trivial_and_analytic_cases)
 {
   using namespace Primal3D;
