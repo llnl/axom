@@ -35,7 +35,13 @@ class MonotonicZSORClipper : public MeshClipperStrategy
 {
 public:
   /*!
-   * \brief Cache body-frame mesh vertices shared by segments of the same SOR.
+   * \brief Cache mesh vertices in SOR-local coordinates shared by segments of the same SOR.
+   *
+   * SOR-local vertices are mesh vertices inverse-transformed from world
+   * coordinates into the SOR's local Cartesian coordinates, undoing its
+   * external transformation and axis placement. In this frame, the SOR origin
+   * is at (0,0,0) and its axis points along +x: x is the profile's axial
+   * coordinate z, and the radial coordinate is r = sqrt(y*y + z*z).
    *
    * The mesh and coordinate pointers are non-owning identity checks. The
    * implementation validates them before reusing \c vertices.
@@ -48,7 +54,7 @@ public:
     /// \brief Coordinate-array identities associated with the cached vertices.
     axom::StackArray<const double*, 3> sourceCoordinates {{nullptr, nullptr, nullptr}};
 
-    /// \brief Mesh vertices transformed into the SOR body frame.
+    /// \brief Mesh vertices transformed into SOR-local coordinates.
     axom::Array<Point3DType> vertices;
   };
 
@@ -192,7 +198,7 @@ private:
    */
   axom::primal::experimental::CoordinateTransformer<double> m_invTransformer;
 
-  //! \brief Body-frame vertices shared by segments of the same SOR.
+  //! \brief Mesh vertices in SOR-local coordinates shared by segments of the same SOR.
   std::shared_ptr<BodyVertexCache> m_bodyVertexCache;
 
   //! \brief Validate the SOR profile and initialize its bounds and coordinate transforms.
