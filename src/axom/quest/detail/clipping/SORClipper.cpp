@@ -28,7 +28,7 @@ SORClipper::SORClipper(const klee::Geometry& kGeom, const std::string& name)
   , m_minRadius(std::numeric_limits<double>::max())
 {
   extractClipperInfo();
-  const auto bodyVertexCache = std::make_shared<MonotonicZSORClipper::BodyVertexCache>();
+  const auto sorLocalVertexCache = std::make_shared<MonotonicZSORClipper::SORLocalVertexCache>();
 
   for(auto& pt : m_sorCurve)
   {
@@ -57,7 +57,7 @@ SORClipper::SORClipper(const klee::Geometry& kGeom, const std::string& name)
                                                                  m_sorOrigin,
                                                                  m_sorDirection,
                                                                  m_levelOfRefinement,
-                                                                 bodyVertexCache));
+                                                                 sorLocalVertexCache));
   }
 }
 

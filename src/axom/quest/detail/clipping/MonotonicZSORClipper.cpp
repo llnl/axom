@@ -6,9 +6,10 @@
 
 #include "axom/config.hpp"
 
-#include "axom/core/numerics/matvecops.hpp"
 #include "axom/core/utilities/Utilities.hpp"
 #include "axom/primal/geometry/BoundingBox.hpp"
+#include "axom/primal/geometry/Segment.hpp"
+#include "axom/primal/geometry/Vector.hpp"
 #include "axom/primal/operators/squared_distance.hpp"
 #include "axom/quest/Discretize.hpp"
 #include "axom/quest/detail/clipping/MonotonicZSORClipper.hpp"
@@ -31,8 +32,7 @@ using RzBounds = primal::BoundingBox<double, 2>;
 /*! \brief Coefficients and axial extent of a linear radius function. */
 struct LinearSorData
 {
-  double zMin;
-  double zMax;
+  primal::BoundingBox<double, 1> axialBounds;
   double drDz;
   double rIntercept;
 };
@@ -52,7 +52,7 @@ constexpr double LINEAR_SOR_Z_EPS = 1e-14;
 inline LinearSorData makeLinearSorData(double z0, double r0, double z1, double r1)
 {
   const double drDz = (r1 - r0) / (z1 - z0);
-  return {z0 < z1 ? z0 : z1, z0 < z1 ? z1 : z0, drDz, r0 - drDz * z0};
+  return {primal::BoundingBox<double, 1>({z0}, {z1}), drDz, r0 - drDz * z0};
 }
 
 /*!
@@ -70,14 +70,17 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
   // Restrict the test to the axial interval shared by the bounds and SOR.
   const auto& lo = bounds.getMin();
   const auto& hi = bounds.getMax();
-  const double zLo = axom::utilities::max(lo[0], sor.zMin);
-  const double zHi = axom::utilities::min(hi[0], sor.zMax);
-  if(zLo > zHi)
+  const primal::BoundingBox<double, 1> axialBounds({lo[0]}, {hi[0]});
+  auto sharedAxialBounds = axialBounds;
+  sharedAxialBounds.intersect(sor.axialBounds);
+  if(!sharedAxialBounds.isValid())
   {
     return MeshClipperStrategy::LabelType::LABEL_OUT;
   }
 
   // A linear radius reaches its extrema at the ends of this interval.
+  const double zLo = sharedAxialBounds.getMin()[0];
+  const double zHi = sharedAxialBounds.getMax()[0];
   const double rAtLo = sor.rIntercept + sor.drDz * zLo;
   const double rAtHi = sor.rIntercept + sor.drDz * zHi;
   const double rAllowedMax = rAtLo > rAtHi ? rAtLo : rAtHi;
@@ -92,7 +95,7 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType labelRzBoundsAgainstLinea
   const double rAllowedMin = rAtLo < rAtHi ? rAtLo : rAtHi;
   const double rAllowedMinSquared = rAllowedMin * rAllowedMin;
   // The bounds are inside only when their full axial and radial extents fit.
-  if(lo[0] >= sor.zMin && hi[0] <= sor.zMax && hi[1] <= rAllowedMinSquared)
+  if(sor.axialBounds.contains(axialBounds) && hi[1] <= rAllowedMinSquared)
   {
     return MeshClipperStrategy::LabelType::LABEL_IN;
   }
@@ -114,12 +117,13 @@ AXOM_HOST_DEVICE inline RzBounds estimateRzBounds(const PolyhedronType& vertices
   // Track axial bounds, transverse Cartesian bounds, and the farthest vertex
   // from the rotation axis in one pass.
   primal::BoundingBox<double, 3> cartesianBounds(vertices[0]);
-  double rMaxSquared = vertices[0][1] * vertices[0][1] + vertices[0][2] * vertices[0][2];
+  double rMaxSquared = primal::Vector<double, 2> {vertices[0][1], vertices[0][2]}.squared_norm();
   for(int i = 1; i < PolyhedronType::numVertices(); ++i)
   {
     const auto& vert = vertices[i];
     cartesianBounds.addPoint(vert);
-    rMaxSquared = axom::utilities::max(rMaxSquared, vert[1] * vert[1] + vert[2] * vert[2]);
+    const double rSquared = primal::Vector<double, 2> {vert[1], vert[2]}.squared_norm();
+    rMaxSquared = axom::utilities::max(rMaxSquared, rSquared);
   }
 
   // The closest point of the transverse bounding rectangle supplies a
@@ -140,7 +144,7 @@ MonotonicZSORClipper::MonotonicZSORClipper(const klee::Geometry& kGeom, const st
   , m_maxRadius(0.0)
   , m_minRadius(numerics::floating_point_limits<double>::max())
   , m_transformer()
-  , m_bodyVertexCache(std::make_shared<BodyVertexCache>())
+  , m_sorLocalVertexCache(std::make_shared<SORLocalVertexCache>())
 {
   extractClipperInfo();
 
@@ -153,7 +157,7 @@ MonotonicZSORClipper::MonotonicZSORClipper(const klee::Geometry& kGeom,
                                            const Point3DType& sorOrigin,
                                            const Vector3DType& sorDirection,
                                            axom::IndexType levelOfRefinement,
-                                           std::shared_ptr<BodyVertexCache> bodyVertexCache)
+                                           std::shared_ptr<SORLocalVertexCache> sorLocalVertexCache)
   : MeshClipperStrategy(kGeom)
   , m_name(name.empty() ? std::string("FSor") : name)
   , m_sorCurve(discreteFunction, axom::execution_space<axom::SEQ_EXEC>::allocatorID())
@@ -163,7 +167,8 @@ MonotonicZSORClipper::MonotonicZSORClipper(const klee::Geometry& kGeom,
   , m_sorDirection(sorDirection)
   , m_levelOfRefinement(levelOfRefinement)
   , m_transformer()
-  , m_bodyVertexCache(bodyVertexCache ? bodyVertexCache : std::make_shared<BodyVertexCache>())
+  , m_sorLocalVertexCache(sorLocalVertexCache ? sorLocalVertexCache
+                                              : std::make_shared<SORLocalVertexCache>())
 {
   initialize();
 }
@@ -180,11 +185,12 @@ void MonotonicZSORClipper::initialize()
       " in the axial direction.  Use SORClipper instead.");
   }
 
-  for(auto& pt : m_sorCurve)
+  for(const auto& pt : m_sorCurve)
   {
-    m_maxRadius = fmax(m_maxRadius, pt[1]);
-    m_minRadius = fmin(m_minRadius, pt[1]);
+    m_curveBb.addPoint(pt);
   }
+  m_maxRadius = m_curveBb.getMax()[1];
+  m_minRadius = m_curveBb.getMin()[1];
   SLIC_ERROR_IF(m_minRadius < 0.0,
                 axom::fmt::format("MonotonicZSORClipper '{}' has a negative radius", m_name));
 
@@ -193,11 +199,6 @@ void MonotonicZSORClipper::initialize()
   m_transformer.applyTranslation(m_sorOrigin.array());
   m_transformer.applyMatrix(m_extTrans);
   m_invTransformer = m_transformer.getInverse();
-
-  for(const auto& pt : m_sorCurve)
-  {
-    m_curveBb.addPoint(pt);
-  }
 }
 
 bool MonotonicZSORClipper::labelCellsInOut(quest::experimental::ShapeMesh& shapeMesh,
@@ -313,34 +314,35 @@ void MonotonicZSORClipper::labelCellsInOutImpl(quest::experimental::ShapeMesh& s
 
       // Transform each unique mesh vertex once and reuse it across adjacent
       // cells and the subsequent tetrahedron-labeling pass.
-      auto& bodyVertices = m_bodyVertexCache->vertices;
+      auto& sorLocalVertices = m_sorLocalVertexCache->vertices;
       // Reuse the cache only for the same mesh, coordinate storage, size, and
       // allocator; otherwise rebuild it in the mesh's execution space.
-      const bool bodyVerticesCached = m_bodyVertexCache->shapeMesh == &shapeMesh &&
-        m_bodyVertexCache->sourceCoordinates[0] == vX.data() &&
-        m_bodyVertexCache->sourceCoordinates[1] == vY.data() &&
-        m_bodyVertexCache->sourceCoordinates[2] == vZ.data() && bodyVertices.size() == vertCount &&
-        bodyVertices.getAllocatorID() == shapeMesh.getAllocatorID();
+      const bool sorLocalVerticesCached = m_sorLocalVertexCache->shapeMesh == &shapeMesh &&
+        m_sorLocalVertexCache->sourceCoordinates[0] == vX.data() &&
+        m_sorLocalVertexCache->sourceCoordinates[1] == vY.data() &&
+        m_sorLocalVertexCache->sourceCoordinates[2] == vZ.data() &&
+        sorLocalVertices.size() == vertCount &&
+        sorLocalVertices.getAllocatorID() == shapeMesh.getAllocatorID();
       AXOM_ANNOTATE_BEGIN("MonotonicZSORClipper::transform_vertices");
-      if(!bodyVerticesCached)
+      if(!sorLocalVerticesCached)
       {
-        bodyVertices = axom::Array<Point3DType>(ArrayOptions::Uninitialized(),
-                                                vertCount,
-                                                vertCount,
-                                                shapeMesh.getAllocatorID());
-        auto bodyVerticesView = bodyVertices.view();
+        sorLocalVertices = axom::Array<Point3DType>(ArrayOptions::Uninitialized(),
+                                                    vertCount,
+                                                    vertCount,
+                                                    shapeMesh.getAllocatorID());
+        auto sorLocalVerticesView = sorLocalVertices.view();
         axom::for_all<ExecSpace>(vertCount, [=] AXOM_HOST(axom::IndexType vertId) {
-          Point3DType bodyVertex {vX[vertId], vY[vertId], vZ[vertId]};
-          invTransformer.transform(bodyVertex.array());
-          bodyVerticesView[vertId] = bodyVertex;
+          Point3DType sorLocalVertex {vX[vertId], vY[vertId], vZ[vertId]};
+          invTransformer.transform(sorLocalVertex.array());
+          sorLocalVerticesView[vertId] = sorLocalVertex;
         });
-        m_bodyVertexCache->shapeMesh = &shapeMesh;
-        m_bodyVertexCache->sourceCoordinates[0] = vX.data();
-        m_bodyVertexCache->sourceCoordinates[1] = vY.data();
-        m_bodyVertexCache->sourceCoordinates[2] = vZ.data();
+        m_sorLocalVertexCache->shapeMesh = &shapeMesh;
+        m_sorLocalVertexCache->sourceCoordinates[0] = vX.data();
+        m_sorLocalVertexCache->sourceCoordinates[1] = vY.data();
+        m_sorLocalVertexCache->sourceCoordinates[2] = vZ.data();
       }
       AXOM_ANNOTATE_END("MonotonicZSORClipper::transform_vertices");
-      auto bodyVerticesView = bodyVertices.view();
+      auto sorLocalVerticesView = sorLocalVertices.view();
 
       AXOM_ANNOTATE_BEGIN("MonotonicZSORClipper::classify_cells_linear");
       axom::for_all<ExecSpace>(cellCount, [=] AXOM_HOST(axom::IndexType cellId) {
@@ -351,13 +353,13 @@ void MonotonicZSORClipper::labelCellsInOutImpl(quest::experimental::ShapeMesh& s
           return;
         }
 
-        // Gather the cached body-frame vertices, then classify squared-radial
+        // Gather the cached SOR-local vertices, then classify squared-radial
         // and axial bounds against the linear profile.
         HexahedronType cellHex;
         const auto cellVertIds = connView[cellId];
         for(int vi = 0; vi < HexahedronType::NUM_HEX_VERTS; ++vi)
         {
-          cellHex[vi] = bodyVerticesView[cellVertIds[vi]];
+          cellHex[vi] = sorLocalVerticesView[cellVertIds[vi]];
         }
 
         labels[cellId] = labelRzBoundsAgainstLinearSor(estimateRzBounds(cellHex), sorData);
@@ -423,26 +425,26 @@ void MonotonicZSORClipper::labelTetsInOutImpl(quest::experimental::ShapeMesh& sh
       const auto connView = shapeMesh.getCellNodeConnectivity();
       auto tetVolumes = shapeMesh.getTetVolumes();
       auto invTransformer = m_invTransformer;
-      const auto& bodyVertices = m_bodyVertexCache->vertices;
-      const bool bodyVerticesCached = m_bodyVertexCache->shapeMesh == &shapeMesh &&
-        bodyVertices.size() == shapeMesh.getVertexCount() &&
-        bodyVertices.getAllocatorID() == shapeMesh.getAllocatorID();
-      const auto bodyVerticesView = bodyVertices.view();
+      const auto& sorLocalVertices = m_sorLocalVertexCache->vertices;
+      const bool sorLocalVerticesCached = m_sorLocalVertexCache->shapeMesh == &shapeMesh &&
+        sorLocalVertices.size() == shapeMesh.getVertexCount() &&
+        sorLocalVertices.getAllocatorID() == shapeMesh.getAllocatorID();
+      const auto sorLocalVerticesView = sorLocalVertices.view();
       constexpr double EPS = 1e-10;
 
       AXOM_ANNOTATE_BEGIN("MonotonicZSORClipper::classify_tets_linear");
       axom::for_all<ExecSpace>(cellCount, [=] AXOM_HOST(axom::IndexType ci) {
         axom::IndexType cellId = cellIds[ci];
 
-        // Normally cell labeling populated the body-frame cache.  The fallback
+        // Normally cell labeling populated the SOR-local cache.  The fallback
         // also supports callers that request tetrahedron labels independently.
         HexahedronType hex;
-        if(bodyVerticesCached)
+        if(sorLocalVerticesCached)
         {
           const auto cellVertIds = connView[cellId];
           for(int vi = 0; vi < HexahedronType::NUM_HEX_VERTS; ++vi)
           {
-            hex[vi] = bodyVerticesView[cellVertIds[vi]];
+            hex[vi] = sorLocalVerticesView[cellVertIds[vi]];
           }
         }
         else
@@ -454,7 +456,7 @@ void MonotonicZSORClipper::labelTetsInOutImpl(quest::experimental::ShapeMesh& sh
           }
         }
 
-        // Decompose in the body frame so every tetrahedron uses the same
+        // Decompose in SOR-local coordinates so every tetrahedron uses the same
         // squared-radial classifier as its parent cell.
         TetrahedronType cellTets[NUM_TETS_PER_HEX];
         ShapeMesh::hexToTets(hex, cellTets);
@@ -525,7 +527,7 @@ void MonotonicZSORClipper::labelTetsInOutImpl(quest::experimental::ShapeMesh& sh
 
 /*
   Compute bounding box in rz space for a tet or hex geometry in
-  body frame (the 3D frame with the rotation along +x).
+  SOR-local coordinates (the 3D frame with the rotation axis along +x).
 
   1. Rotate the tet or hex vertices into the rz plane.
   2. Compute bounding box for vertices.
@@ -544,9 +546,8 @@ AXOM_HOST_DEVICE MonotonicZSORClipper::BoundingBox2DType MonotonicZSORClipper::e
   for(IndexType vi = 0; vi < vertices.numVertices(); ++vi)
   {
     auto& vert = vertices[vi];
-    Point2DType vertOnXPlane {vert[1], vert[2]};
-    Point2DType vertOnRz {vert[0],
-                          sqrt(numerics::dot_product(vertOnXPlane.data(), vertOnXPlane.data(), 2))};
+    const primal::Vector<double, 2> vertOnXPlane {vert[1], vert[2]};
+    Point2DType vertOnRz {vert[0], vertOnXPlane.norm()};
     bbInRz.addPoint(vertOnRz);
 
     double angle = atan2(vertOnXPlane[1], vertOnXPlane[0]);
@@ -587,8 +588,7 @@ AXOM_HOST_DEVICE inline MeshClipperStrategy::LabelType MonotonicZSORClipper::rzB
 
   for(const auto& bbOn : bbOn)
   {
-    double sqDist = axom::primal::squared_distance(bbInRz, bbOn);
-    if(sqDist <= 0.0)
+    if(bbInRz.intersectsWith(bbOn))
     {
       label = LabelType::LABEL_ON;
     }
@@ -661,8 +661,7 @@ void MonotonicZSORClipper::computeCurveBoxes(quest::experimental::ShapeMesh& sha
   axom::for_all<ExecSpace>(segCount, [=] AXOM_HOST_DEVICE(axom::IndexType i) {
     BoundingBox2DType& on = bbOnView[i];
     BoundingBox2DType& under = bbUnderView[i];
-    on.addPoint(sorCurveView[i]);
-    on.addPoint(sorCurveView[i + 1]);
+    on = primal::Segment<double, 2>(sorCurveView[i], sorCurveView[i + 1]).boundingBox();
     Point2DType underMin {on.getMin()[0], 0.0};
     Point2DType underMax {on.getMax()[0], on.getMin()[1]};
     under = BoundingBox2DType(underMin, underMax);
@@ -709,10 +708,10 @@ Array<MonotonicZSORClipper::Point2DType> MonotonicZSORClipper::subdivideCurve(
     const Point2DType& segStart = sorCurveIn[i - 1];
     const Point2DType& segEnd = sorCurveIn[i];
 
-    const auto delta = segEnd.array() - segStart.array();
-    const auto absDelta = axom::abs(delta);
-    const double segDz = absDelta[0];
-    const double segDr = absDelta[1];
+    const primal::Segment<double, 2> segment(segStart, segEnd);
+    const auto extent = segment.boundingBox().range();
+    const double segDz = extent[0];
+    const double segDr = extent[1];
     const double segMean = 2 * segDz * segDr / (segDz + segDr);
 
     int numSplitsByMean =
@@ -728,8 +727,7 @@ Array<MonotonicZSORClipper::Point2DType> MonotonicZSORClipper::subdivideCurve(
     for(int j = 1; j < numSplits; ++j)
     {
       double t = static_cast<double>(j) / numSplits;
-      Point2DType newPt(segStart.array() + t * delta);
-      sorCurveOut.push_back(newPt);
+      sorCurveOut.push_back(segment.at(t));
     }
     sorCurveOut.push_back(segEnd);
   }

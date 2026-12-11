@@ -46,7 +46,7 @@ public:
    * The mesh and coordinate pointers are non-owning identity checks. The
    * implementation validates them before reusing \c vertices.
    */
-  struct BodyVertexCache
+  struct SORLocalVertexCache
   {
     /// \brief Mesh associated with the cached vertices.
     const ShapeMesh* shapeMesh {nullptr};
@@ -87,7 +87,7 @@ public:
    * \param [in] sorOrigin the world-space origin of the SOR axis
    * \param [in] sorDirection the world-space direction of increasing axial coordinate
    * \param [in] levelOfRefinement the curved-boundary refinement level
-   * \param [in] bodyVertexCache optional cache shared by segments of the same SOR
+   * \param [in] sorLocalVertexCache optional cache shared by segments of the same SOR
    */
   MonotonicZSORClipper(const klee::Geometry& kGeom,
                        const std::string& name,
@@ -95,7 +95,7 @@ public:
                        const Point3DType& sorOrigin,
                        const Vector3DType& sorDirection,
                        axom::IndexType levelOfRefinement,
-                       std::shared_ptr<BodyVertexCache> bodyVertexCache = {});
+                       std::shared_ptr<SORLocalVertexCache> sorLocalVertexCache = {});
 
   virtual ~MonotonicZSORClipper() = default;
 
@@ -199,7 +199,7 @@ private:
   axom::primal::experimental::CoordinateTransformer<double> m_invTransformer;
 
   //! \brief Mesh vertices in SOR-local coordinates shared by segments of the same SOR.
-  std::shared_ptr<BodyVertexCache> m_bodyVertexCache;
+  std::shared_ptr<SORLocalVertexCache> m_sorLocalVertexCache;
 
   //! \brief Validate the SOR profile and initialize its bounds and coordinate transforms.
   void initialize();
