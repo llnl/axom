@@ -55,6 +55,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -85,12 +86,39 @@ struct IsStructuredTopologyView<axom::bump::views::StructuredTopologyView<IndexP
   : std::true_type
 { };
 
-//! @brief True for single-shape unstructured hex views.
+/*!
+ * @brief Corner ids of the x-min and x-max sides of a quad or hex,
+ *        listed so that \c xMin[i] of one zone is \c xMax[i] of its x-min neighbor.
+ *
+ * Only quads and hexes have a specialization. Other shapes use the topology view.
+ */
+template <typename ShapeTraits>
+struct PackedZoneSides;
+
+template <>
+struct PackedZoneSides<axom::bump::views::QuadTraits>
+{
+  static constexpr int xMin[] = {0, 3};
+  static constexpr int xMax[] = {1, 2};
+};
+
+template <>
+struct PackedZoneSides<axom::bump::views::HexTraits>
+{
+  static constexpr int xMin[] = {0, 3, 4, 7};
+  static constexpr int xMax[] = {1, 2, 5, 6};
+};
+
+//! @brief True for single-shape unstructured quad and hex views.
+template <typename TopologyView, typename = void>
+inline constexpr bool IsPackedZoneTopologyView = false;
+
 template <typename TopologyView>
-inline constexpr bool IsHexTopologyView =
+inline constexpr bool IsPackedZoneTopologyView<
+  TopologyView,
+  std::void_t<decltype(PackedZoneSides<typename TopologyView::ShapeType::Traits>::xMin)>> =
   std::is_same_v<TopologyView,
-                 axom::bump::views::UnstructuredTopologySingleShapeView<
-                   axom::bump::views::HexShape<typename TopologyView::ConnectivityType>>>;
+                 axom::bump::views::UnstructuredTopologySingleShapeView<typename TopologyView::ShapeType>>;
 
 /*!
  * @brief Bump-backed single-domain marching cubes implementation.
@@ -399,7 +427,7 @@ private:
   /*!
    * @brief Fill \a crossingZones with the ids of zones that pass \a useZone and cross the isovalue.
    *
-   * SEQ caches node signs for structured grids, reads packed hex corners directly,
+   * SEQ caches node signs for structured grids, reads packed quad and hex corners directly,
    * and uses the topology view for other unstructured meshes.
    * Other policies flag crossing zones and compact the flags with a parallel scan.
    */
@@ -422,17 +450,18 @@ private:
     else
     {
       const axom::IndexType nZones = topologyView.numberOfZones();
-      if constexpr(IsHexTopologyView<TopologyView>)
+      if constexpr(IsPackedZoneTopologyView<TopologyView>)
       {
         using ConnectivityType = typename TopologyView::ConnectivityType;
-        if(const auto* hexNodeIds = packedHexConnectivity<ConnectivityType>(n_topo, fieldView))
+        using ShapeTraits = typename TopologyView::ShapeType::Traits;
+        if(const auto* nodeIds = packedConnectivity<ConnectivityType>(n_topo, fieldView))
         {
-          selectPackedHexCrossingZonesSeq(nZones,
-                                          hexNodeIds,
-                                          fieldView.data(),
-                                          isoForBump,
-                                          useZone,
-                                          crossingZones);
+          selectPackedCrossingZonesSeq<ShapeTraits>(nZones,
+                                                    nodeIds,
+                                                    fieldView.data(),
+                                                    isoForBump,
+                                                    useZone,
+                                                    crossingZones);
           return;
         }
       }
@@ -610,14 +639,14 @@ private:
   }
 
   /*!
-   * @brief Return packed hex connectivity, or nullptr to use the topology view.
+   * @brief Return packed quad or hex connectivity, or nullptr to use the topology view.
    *
    * The packed path requires unit-stride field values and connectivity. Explicit
-   * sizes or offsets use the topology view even if the hexes are packed.
+   * sizes or offsets use the topology view even if the zones are packed.
    */
   template <typename ConnectivityType, typename FieldView>
-  static const ConnectivityType* packedHexConnectivity(const conduit::Node& n_topo,
-                                                       const FieldView& fieldView)
+  static const ConnectivityType* packedConnectivity(const conduit::Node& n_topo,
+                                                    const FieldView& fieldView)
   {
     const conduit::Node& n_elems = n_topo.fetch_existing("elements");
     if(fieldView.minStride() != 1 || n_elems.has_child("sizes") || n_elems.has_child("offsets"))
@@ -629,46 +658,54 @@ private:
     return connectivity.minStride() == 1 ? connectivity.data() : nullptr;
   }
 
-  /*!
-   * @brief Check whether the current x-min face matches the previous x-max face.
-   *
-   * Compare corners 0, 3, 4, 7 with 1, 2, 5, 6 in that order.
-   */
-  template <typename ConnectivityType>
-  static bool hexSharesFaceWithPrevious(const ConnectivityType* previous,
-                                        const ConnectivityType* current)
+  //! @brief Check whether the current zone's x-min side matches the previous zone's x-max side.
+  template <typename ShapeTraits, typename ConnectivityType>
+  static bool sharesSideWithPrevious(const ConnectivityType* previous, const ConnectivityType* current)
   {
-    return previous && current[0] == previous[1] && current[3] == previous[2] &&
-      current[4] == previous[5] && current[7] == previous[6];
+    using Sides = PackedZoneSides<ShapeTraits>;
+    if(previous == nullptr)
+    {
+      return false;
+    }
+    bool shared = true;
+    for(int i = 0; i < static_cast<int>(std::size(Sides::xMin)); ++i)
+    {
+      shared = shared && current[Sides::xMin[i]] == previous[Sides::xMax[i]];
+    }
+    return shared;
   }
 
   /*!
-   * @brief Select crossing zones on a packed unstructured hex mesh with SEQ_EXEC.
+   * @brief Select crossing zones on a packed unstructured quad or hex mesh with SEQ_EXEC.
    *
-   * @param[in] nZones Number of hexes.
-   * @param[in] hexNodeIds Packed connectivity, eight node ids per hex.
+   * @tparam ShapeTraits Bump QuadTraits or HexTraits.
+   * @param[in] nZones Number of zones.
+   * @param[in] nodeIds Packed connectivity, a fixed number of node ids per zone.
    * @param[in] values Unit-stride nodal field values.
    *
-   * When the four node ids match, reuse the previous hex's x-max count for the current x-min face.
-   * This saves four field loads and comparisons. Check the ids before each reuse so the result
-   * does not depend on mesh order.
+   * When the side node ids match, reuse the previous zone's x-max count for the current x-min side.
+   * This saves half of the field loads and comparisons. Check the ids before each reuse so the
+   * result does not depend on mesh order.
    *
-   * Use face reuse only if matches reach 75% of the mask-eligible hexes in the first 64 zones.
-   * Otherwise, classify all eight corners directly.
+   * Use side reuse only if matches reach 75% of the mask-eligible zones in the first 64 zones.
+   * Otherwise, classify all corners directly.
    *
-   * @note Keep sampling and the face-reuse loop together.
+   * @note Keep sampling and the side-reuse loop together.
    *       Clang did not inline the stateful classifier in the shared append loop, which erased most of the speedup.
    *       Moving sampling into a helper changed register allocation and made selection about 6% slower.
    */
-  template <typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
-  void selectPackedHexCrossingZonesSeq(axom::IndexType nZones,
-                                       const ConnectivityType* hexNodeIds,
-                                       const double* values,
-                                       IsoFieldType isoForBump,
-                                       ZonePredicate useZone,
-                                       axom::Array<axom::IndexType>& crossingZones) const
+  template <typename ShapeTraits, typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
+  void selectPackedCrossingZonesSeq(axom::IndexType nZones,
+                                    const ConnectivityType* nodeIds,
+                                    const double* values,
+                                    IsoFieldType isoForBump,
+                                    ZonePredicate useZone,
+                                    axom::Array<axom::IndexType>& crossingZones) const
   {
-    constexpr int nCorners = axom::bump::views::HexTraits::numberOfNodes();
+    using Sides = PackedZoneSides<ShapeTraits>;
+    constexpr int nCorners = ShapeTraits::numberOfNodes();
+    constexpr int nSideCorners = static_cast<int>(std::size(Sides::xMin));
+    static_assert(2 * nSideCorners == nCorners, "x-min and x-max sides must cover every corner");
 
     const auto sampleSize = axom::utilities::min(nZones, axom::IndexType {64});
     const ConnectivityType* previous = nullptr;
@@ -678,8 +715,8 @@ private:
     {
       if(useZone(zoneIndex))
       {
-        const auto* corners = hexNodeIds + zoneIndex * nCorners;
-        matches += hexSharesFaceWithPrevious(previous, corners);
+        const auto* corners = nodeIds + zoneIndex * nCorners;
+        matches += sharesSideWithPrevious<ShapeTraits>(previous, corners);
         previous = corners;
         ++eligible;
       }
@@ -687,6 +724,14 @@ private:
 
     const auto above = [=](ConnectivityType id) {
       return static_cast<IsoFieldType>(values[id]) > isoForBump;
+    };
+    const auto countAbove = [=](const ConnectivityType* corners, const int(&side)[nSideCorners]) {
+      int n = 0;
+      for(int i = 0; i < nSideCorners; ++i)
+      {
+        n += above(corners[side[i]]);
+      }
+      return n;
     };
     if(eligible > 1 && 4 * matches >= 3 * eligible)
     {
@@ -699,12 +744,11 @@ private:
         {
           continue;
         }
-        const auto* corners = hexNodeIds + zoneIndex * nCorners;
-        const int xMinAbove = hexSharesFaceWithPrevious(previous, corners)
+        const auto* corners = nodeIds + zoneIndex * nCorners;
+        const int xMinAbove = sharesSideWithPrevious<ShapeTraits>(previous, corners)
           ? previousXMaxAbove
-          : above(corners[0]) + above(corners[3]) + above(corners[4]) + above(corners[7]);
-        const int xMaxAbove =
-          above(corners[1]) + above(corners[2]) + above(corners[5]) + above(corners[6]);
+          : countAbove(corners, Sides::xMin);
+        const int xMaxAbove = countAbove(corners, Sides::xMax);
         previous = corners;
         previousXMaxAbove = xMaxAbove;
 
@@ -721,7 +765,7 @@ private:
         nZones,
         useZone,
         [=](axom::IndexType zoneIndex) {
-          const auto* corners = hexNodeIds + zoneIndex * nCorners;
+          const auto* corners = nodeIds + zoneIndex * nCorners;
           int nAbove = 0;
           for(int corner = 0; corner < nCorners; ++corner)
           {
@@ -779,10 +823,9 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
-          // For unstructured 3D SEQ cuts, convert field values to float on demand.
-          // CutField visits only the selected zones. Other paths keep the float copy.
-          constexpr bool readFieldAsDouble =
-            DIM == 3 && IsSeq && !IsStructuredTopologyView<TopologyView>::value;
+          // For SEQ cuts, read the float64 field directly and convert values to float on demand.
+          // CutField visits only the selected zones, so copying the whole field costs more.
+          constexpr bool readFieldAsDouble = IsSeq;
           using FieldStorageType = std::conditional_t<readFieldAsDouble, double, float>;
           using Intersector =
             bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, FieldStorageType>;
