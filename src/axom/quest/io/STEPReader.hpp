@@ -90,6 +90,8 @@ public:
    *
    * The i-th entry corresponds to `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`
    * and stores the 0-based wire index from the input face enumeration.
+   * Each wire's curves are contiguous and follow the wire's traversal order,
+   * including on reversed faces.
    */
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 

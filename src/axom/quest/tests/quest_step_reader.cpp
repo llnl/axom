@@ -56,9 +56,9 @@
 #include "opencascade/gp_Ax3.hxx"
 #include "opencascade/gp_Trsf.hxx"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <numbers>
 #include <string>
 
@@ -455,6 +455,10 @@ void expectSingleWireTrimGeometry(const quest::STEPReader& reader,
          (e.Current().Orientation() == TopAbs_REVERSED) != faceReversed});
     }
   }
+  if(faceReversed)
+  {
+    std::reverse(originals.begin(), originals.end());
+  }
   const auto& patch = reader.getPatchArray()[patchIndex];
   ASSERT_EQ(originals.size(), patch.getNumTrimmingCurves());
 
@@ -516,9 +520,9 @@ void expectSingleWireTrimGeometry(const quest::STEPReader& reader,
       const auto expected = edge.curve->Value(atEnd != edge.reversed ? edge.last : edge.first);
       EXPECT_LE(gp_Pnt(xyz[0], xyz[1], xyz[2]).Distance(expected), edge.tolerance);
     }
-    const auto end = curve.evaluate(faceReversed ? curve.getMinKnot() : curve.getMaxKnot());
+    const auto end = curve.evaluate(curve.getMaxKnot());
     const auto& next = patch.getTrimmingCurve((i + 1) % patch.getNumTrimmingCurves());
-    const auto start = next.evaluate(faceReversed ? next.getMaxKnot() : next.getMinKnot());
+    const auto start = next.evaluate(next.getMinKnot());
     EXPECT_LT(primal::squared_distance(end, start), 1e-14);
   }
 }
@@ -682,31 +686,22 @@ void expectTrimGaps(const quest::STEPReader::NURBSPatch& patch,
   ASSERT_EQ(wire_ids.size(), patch.getNumTrimmingCurves());
   double max_squared_gap = 0.0;
   double max_physical_gap = 0.0;
-  // Match endpoints within each wire without assuming traversal order.
-  // This avoids reusing STEPReader's consecutive-curve gap calculation.
-  for(int i = 0; i < patch.getNumTrimmingCurves(); ++i)
+  // Each diagnostic wire has four edges. Check the exported order, including
+  // the closing edge of each wire, independently of the reader's grouping.
+  ASSERT_EQ(wire_ids.size() % 4, 0);
+  for(int first = 0; first < wire_ids.size(); first += 4)
   {
-    const auto& curve = patch.getTrimmingCurve(i);
-    const auto end = curve.evaluate(curve.getMaxKnot());
-    const auto end_point = patch.evaluate(end[0], end[1]);
-    double nearest_squared_gap = std::numeric_limits<double>::max();
-    double physical_gap = 0.0;
-    for(int j = 0; j < patch.getNumTrimmingCurves(); ++j)
+    for(int i = 0; i < 4; ++i)
     {
-      if(wire_ids[i] == wire_ids[j])
-      {
-        const auto& next = patch.getTrimmingCurve(j);
-        const auto start = next.evaluate(next.getMinKnot());
-        const double squared_gap = primal::squared_distance(end, start);
-        if(squared_gap < nearest_squared_gap)
-        {
-          nearest_squared_gap = squared_gap;
-          physical_gap = Vector3D(end_point, patch.evaluate(start[0], start[1])).norm();
-        }
-      }
+      EXPECT_EQ(wire_ids[first + i], first / 4);
+      const auto& curve = patch.getTrimmingCurve(first + i);
+      const auto& next = patch.getTrimmingCurve(first + (i + 1) % 4);
+      const auto end = curve.evaluate(curve.getMaxKnot());
+      const auto start = next.evaluate(next.getMinKnot());
+      max_squared_gap = std::max(max_squared_gap, primal::squared_distance(end, start));
+      const Vector3D gap(patch.evaluate(end[0], end[1]), patch.evaluate(start[0], start[1]));
+      max_physical_gap = std::max(max_physical_gap, gap.norm());
     }
-    max_squared_gap = std::max(max_squared_gap, nearest_squared_gap);
-    max_physical_gap = std::max(max_physical_gap, physical_gap);
   }
   EXPECT_NEAR(std::sqrt(max_squared_gap), expected_uv_gap, eps);
   EXPECT_NEAR(max_physical_gap, expected_physical_gap, eps);
@@ -1824,11 +1819,6 @@ TEST(quest_step_reader, stored_uv_diagnostic_fixtures)
       EXPECT_TRUE(patch.isValidNURBS());
       ASSERT_EQ(patch.getNumTrimmingCurves(), 4);
       const auto wire_ids = reader.getTrimmingCurveWireIds(0);
-      ASSERT_EQ(wire_ids.size(), 4);
-      for(int wire_id : wire_ids)
-      {
-        EXPECT_EQ(wire_id, 0);
-      }
       EXPECT_DOUBLE_EQ(patch.getMinKnot_u(), 0.0);
       EXPECT_DOUBLE_EQ(patch.getMaxKnot_u(), 1.0);
       EXPECT_DOUBLE_EQ(patch.getMinKnot_v(), 0.0);
@@ -2032,9 +2022,6 @@ TEST(quest_step_reader, exported_uv_gap_diagnostics)
           const auto& patch = reader.getPatchArray()[0];
           const auto wireIds = reader.getTrimmingCurveWireIds(0);
           ASSERT_EQ(patch.getNumTrimmingCurves(), addHole ? 8 : 4);
-          ASSERT_EQ(wireIds.size(), patch.getNumTrimmingCurves());
-          EXPECT_EQ(wireIds[0], 0);
-          EXPECT_EQ(wireIds[wireIds.size() - 1], addHole ? 1 : 0);
           expectTrimGaps(patch, wireIds, gap, .004 * gap);
         }
       }

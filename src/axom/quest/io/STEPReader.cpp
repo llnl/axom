@@ -893,6 +893,21 @@ void unwrapLoops(axom::ArrayView<const PreparedPcurve> curves,
   }
 }
 
+/// Reverse the traversal of each wire without changing the order of the wires.
+void reverseWireTraversal(axom::ArrayView<PreparedPcurve> curves)
+{
+  for(axom::IndexType first = 0; first < curves.size();)
+  {
+    auto last = first + 1;
+    while(last < curves.size() && curves[last].wireIndex == curves[first].wireIndex)
+    {
+      ++last;
+    }
+    std::reverse(curves.begin() + first, curves.begin() + last);
+    first = last;
+  }
+}
+
 BBox2D surfaceBounds(const opencascade::handle<Geom_BSplineSurface>& surface)
 {
   PointType lo, hi;
@@ -1610,17 +1625,22 @@ public:
                                                distance,
                                                patch));
       }
+      // Use the source occurrence's orientation. reverseOrientation_u() reverses
+      // each trim's direction but leaves the array order unchanged.
+      // Reverse each wire before export so its curves and metadata stay in traversal order.
+      const bool reverseFace = source_face.Orientation() != TopAbs_FORWARD;
+      if(reverseFace)
+      {
+        reverseWireTraversal(curves.view());
+      }
       addTrimmingCurves(patchIndex, patch, patchData, curves.view());
+      if(reverseFace)
+      {
+        patch.reverseOrientation_u();
+      }
       if(validate)
       {
         validateTrims(patchIndex, patch, patchData.trimmingCurves_wireIds.view());
-      }
-      // History maps may return a canonical orientation rather than this occurrence's.
-      if(source_face.Orientation() != TopAbs_FORWARD)
-      {
-        // Reverse the surface, UV coordinates, and trim directions together.
-        // This reflects the UV chart, so it preserves the validated containment and gaps.
-        patch.reverseOrientation_u();
       }
     }
   }
