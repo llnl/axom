@@ -267,6 +267,8 @@ struct EdgeCurve
 /// Existing pcurves may use different parameters; new projections must match the source edge.
 class PeriodicPcurveProjector
 {
+  using Pcurve = opencascade::handle<Geom2d_BSplineCurve>;
+
 public:
   PeriodicPcurveProjector(const EdgeCurve& source,
                           const opencascade::handle<Geom_BSplineSurface>& surface,
@@ -276,8 +278,27 @@ public:
     , m_tolerance(tolerance)
   { }
 
-  opencascade::handle<Geom2d_BSplineCurve> project(const gp_Pnt2d& oldStart,
-                                                   bool retryIntervals = false) const
+  // Keep the converted pcurve unless a replacement passes the source tolerance.
+  Pcurve refine(const Pcurve& curve) const
+  {
+    try
+    {
+      if(!needsRefinement(curve))
+      {
+        return curve;
+      }
+      const bool retryIntervals = m_source.curve->IsKind(STANDARD_TYPE(Geom_BSplineCurve)) &&
+        spansMultiplePeriods(m_surface, pcurveControlBounds(curve));
+      const auto candidate = project(curve->Value(curve->FirstParameter()), retryIntervals);
+      return candidate.IsNull() ? curve : candidate;
+    }
+    catch(const Standard_Failure&)
+    {
+      return curve;
+    }
+  }
+
+  Pcurve project(const gp_Pnt2d& oldStart, bool retryIntervals = false) const
   {
     // Bound the projection search by the source tolerance used to accept the pcurve.
     // Open Cascade defaults to a much larger distance and can spend time fitting invalid guesses.
@@ -291,108 +312,76 @@ public:
     {
       return {};
     }
-    auto candidate = trimPcurve(projected, m_source.first, m_source.last);
-    alignPeriodicPcurve(candidate, oldStart, m_surface);
-    if(matchesSource(candidate))
-    {
-      return candidate;
-    }
-    if(retryIntervals && m_source.curve->IsKind(STANDARD_TYPE(Geom_BSplineCurve)))
-    {
-      candidate = projectIntervals(oldStart);
-      if(!candidate.IsNull() && matchesSource(candidate))
-      {
-        return candidate;
-      }
-    }
-    return {};
-  }
 
-  // Keep the converted pcurve unless a replacement passes the source tolerance.
-  opencascade::handle<Geom2d_BSplineCurve> refine(
-    const opencascade::handle<Geom2d_BSplineCurve>& curve) const
-  {
-    try
+    const auto whole = trimPcurve(projected, m_source.first, m_source.last);
+    alignPeriodicPcurve(whole, oldStart, m_surface);
+    const auto candidate = validatedProjection(whole);
+    if(candidate.IsNull() && retryIntervals)
     {
-      if(!needsRefinement(curve))
-      {
-        return curve;
-      }
-      // A control-point box suffices to identify possible multi-period trims.
-      // The interval fit still has to pass the source tolerance check.
-      const bool retryIntervals = spansMultiplePeriods(m_surface, pcurveControlBounds(curve));
-      const auto candidate = project(curve->Value(curve->FirstParameter()), retryIntervals);
-      if(!candidate.IsNull())
-      {
-        return candidate;
-      }
+      return validatedProjection(projectIntervals(oldStart));
     }
-    catch(const Standard_Failure&)
-    {
-      // Keep the converted pcurve if projection fails.
-    }
-    return curve;
+    return candidate;
   }
 
 private:
-  gp_Pnt pointOnSurface(const opencascade::handle<Geom2d_BSplineCurve>& curve, double t) const
+  gp_Pnt pointOnSurface(const Pcurve& curve, double t) const
   {
     const auto uv = curve->Value(t);
     return m_surface->Value(uv.X(), uv.Y());
   }
 
-  bool needsRefinement(const opencascade::handle<Geom2d_BSplineCurve>& curve) const
+  bool needsRefinement(const Pcurve& curve) const
   {
-    double error = 0.;
-    const auto start = m_source.curve->Value(m_source.first),
-               end = m_source.curve->Value(m_source.last);
+    // Endpoints must match in order even when the parameterizations differ.
+    const auto start = m_source.curve->Value(m_source.first);
+    const auto end = m_source.curve->Value(m_source.last);
+    if(!pointOnSurface(curve, curve->FirstParameter()).IsEqual(start, m_tolerance) ||
+       !pointOnSurface(curve, curve->LastParameter()).IsEqual(end, m_tolerance))
+    {
+      return true;
+    }
+
     for(double t : pcurveSamples(curve))
     {
       const auto xyz = pointOnSurface(curve, t);
-      // A nearby point on the source edge bounds the nearest-point distance.
-      if(t >= m_source.first && t <= m_source.last &&
-         xyz.Distance(m_source.curve->Value(t)) <= m_tolerance)
+      // Any nearby point on the edge avoids a nearest-point search.
+      const bool matchesAtParameter = t >= m_source.first && t <= m_source.last &&
+        xyz.IsEqual(m_source.curve->Value(t), m_tolerance);
+      if(matchesAtParameter || xyz.IsEqual(start, m_tolerance) || xyz.IsEqual(end, m_tolerance))
       {
         continue;
       }
-      // Without an interior foot point, the nearest point on the edge is an endpoint.
-      // This happens for samples beyond the ends of short edges, so keep measuring.
-      double distance = std::min(xyz.Distance(start), xyz.Distance(end));
+      // Both endpoints are too far away, so only an interior projection can match.
       GeomAPI_ProjectPointOnCurve projection(xyz, m_source.curve, m_source.first, m_source.last);
-      if(projection.NbPoints() > 0)
+      if(projection.NbPoints() == 0 || projection.LowerDistance() > m_tolerance)
       {
-        distance = std::min(distance, projection.LowerDistance());
-      }
-      error = std::max(error, distance);
-      // Further samples cannot change the decision to try refining this pcurve.
-      if(error > m_tolerance)
-      {
-        break;
+        return true;
       }
     }
-    error = std::max({error,
-                      pointOnSurface(curve, curve->FirstParameter()).Distance(start),
-                      pointOnSurface(curve, curve->LastParameter()).Distance(end)});
-    return !(error <= m_tolerance);
+    return false;
   }
 
   // Projection preserves the source parameterization, so compare at matching parameters.
-  bool matchesSource(const opencascade::handle<Geom2d_BSplineCurve>& candidate) const
+  Pcurve validatedProjection(const Pcurve& candidate) const
   {
+    if(candidate.IsNull())
+    {
+      return {};
+    }
     for(double t : pcurveSamples(candidate))
     {
-      if(!(pointOnSurface(candidate, t).Distance(m_source.curve->Value(t)) <= m_tolerance))
+      if(!pointOnSurface(candidate, t).IsEqual(m_source.curve->Value(t), m_tolerance))
       {
-        return false;
+        return {};
       }
     }
-    return true;
+    return candidate;
   }
 
   // Open Cascade joins C1 intervals with at most a one-period shift.
   // Multi-period trims need the full integer shift at each join to preserve their winding.
   // The first interval starts in the period of \a oldStart.
-  opencascade::handle<Geom2d_BSplineCurve> projectIntervals(const gp_Pnt2d& oldStart) const
+  Pcurve projectIntervals(const gp_Pnt2d& oldStart) const
   {
     const GeomAdaptor_Curve adaptor(m_source.curve, m_source.first, m_source.last);
     const int numIntervals = adaptor.NbIntervals(GeomAbs_C1);
@@ -405,7 +394,7 @@ private:
     adaptor.Intervals(intervals, GeomAbs_C1);
     const opencascade::handle<GeomAdaptor_Surface> surfaceAdaptor =
       new GeomAdaptor_Surface(m_surface);
-    axom::Array<opencascade::handle<Geom2d_BSplineCurve>> pieces;
+    axom::Array<Pcurve> pieces;
     int degree = 0;
     for(int i = intervals.Lower(); i < intervals.Upper(); ++i)
     {
