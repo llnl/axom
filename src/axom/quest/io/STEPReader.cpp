@@ -764,7 +764,6 @@ struct PatchData
   bool wasOriginallyPeriodic_u {false};
   bool wasOriginallyPeriodic_v {false};
   axom::Array<bool> trimmingCurves_originallyPeriodic;
-  axom::Array<int> trimmingCurves_wireIds;
 };
 
 /// One oriented edge occurrence, restricted and repaired on the converted surface.
@@ -1431,6 +1430,7 @@ private:
   void addTrimmingCurves(int patchIndex,
                          NPatch& patch,
                          PatchData& patchData,
+                         axom::Array<int>& wireIds,
                          axom::ArrayView<const PreparedPcurve> curves)
   {
     SLIC_INFO_ROOT_IF(m_verbose,
@@ -1448,7 +1448,7 @@ private:
       }
       patch.addTrimmingCurve(curve);
       patchData.trimmingCurves_originallyPeriodic.push_back(prepared.originallyPeriodic);
-      patchData.trimmingCurves_wireIds.push_back(prepared.wireIndex);
+      wireIds.push_back(prepared.wireIndex);
       SLIC_INFO_ROOT_IF(m_verbose,
                         axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
                                           patchIndex,
@@ -1509,37 +1509,75 @@ private:
   }
 
 public:
-  StepFileProcessor(const std::string& filename, bool verbose = false) : m_verbose(verbose)
-  {
-    m_shape = loadStepFile(filename);
-  }
-
-  bool isLoaded() const { return !m_shape.IsNull(); }
+  explicit StepFileProcessor(bool verbose) : m_verbose(verbose) { }
 
   const TopoDS_Shape& getShape() const { return m_shape; }
 
-  int numPatchesInFile() const
+  axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
+
+  std::string getFileUnits() const { return m_fileUnits; }
+
+  bool read(const std::string& filename,
+            NPatchArray& patches,
+            axom::Array<STEPReader::IndexArray>& wireIds,
+            bool validate)
   {
-    int count = 0;
-    for(TopExp_Explorer ex(m_shape, TopAbs_FACE); ex.More(); ex.Next())
+    const auto source = loadStepFile(filename);
+    if(source.IsNull())
     {
-      ++count;
+      return false;
     }
-    return count;
+
+    // Only the converted shape is needed after extraction, for bounds and triangulation.
+    std::unique_ptr<NurbsConversion> conversion;
+    try
+    {
+      conversion = std::make_unique<NurbsConversion>(source);
+      m_shape = conversion->shape();
+    }
+    catch(const Standard_Failure& failure)
+    {
+      std::cerr << "Error: Conversion to NURBS failed: " << failure.GetMessageString() << std::endl;
+      return false;
+    }
+    if(m_shape.IsNull())
+    {
+      std::cerr << "Error: Conversion to NURBS failed." << std::endl;
+      return false;
+    }
+
+    if(validate)
+    {
+      validateBRep();
+    }
+    extractPatches(source, *conversion, patches, wireIds, validate);
+    return true;
   }
 
+private:
   /// Converts each source face and its trims to a NURBSPatch.
   /// When \a validate is true, also checks the exported trims in UV space.
-  void extractPatches(NPatchArray& patches, bool validate)
+  void extractPatches(const TopoDS_Shape& source,
+                      const NurbsConversion& conversion,
+                      NPatchArray& patches,
+                      axom::Array<STEPReader::IndexArray>& wireIds,
+                      bool validate)
   {
-    patches.resize(m_source_faces.size());
-    m_patchData.resize(m_source_faces.size());
+    axom::Array<TopoDS_Face> sourceFaces;
+    for(TopExp_Explorer ex(source, TopAbs_FACE); ex.More(); ex.Next())
+    {
+      sourceFaces.push_back(TopoDS::Face(ex.Current()));
+    }
 
-    for(int patchIndex = 0; patchIndex < m_source_faces.size(); ++patchIndex)
+    // Keep one slot per source face, even when conversion skips a patch.
+    patches.resize(sourceFaces.size());
+    wireIds.resize(sourceFaces.size());
+    m_patchData.resize(sourceFaces.size());
+    for(int patchIndex = 0; patchIndex < sourceFaces.size(); ++patchIndex)
     {
       SLIC_DEBUG_ROOT_IF(m_verbose, "*** Processing patch " << patchIndex);
-      const auto& source_face = m_source_faces[patchIndex];
-      const auto face = TopoDS::Face(m_conversion->convertedShape(source_face));
+      const auto& source_face = sourceFaces[patchIndex];
+      const auto face = TopoDS::Face(conversion.convertedShape(source_face));
 
       const opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
       const auto splineSurface = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
@@ -1559,7 +1597,7 @@ public:
       try
       {
         const bool repair = needsPcurveRepair(splineSurface, source_face);
-        curves = collectPcurves(patchIndex, source_face, face, splineSurface, *m_conversion, repair);
+        curves = collectPcurves(patchIndex, source_face, face, splineSurface, conversion, repair);
         if(repair)
         {
           unwrapLoops(curves.view(), splineSurface);
@@ -1618,14 +1656,14 @@ public:
       {
         reverseWireTraversal(curves.view());
       }
-      addTrimmingCurves(patchIndex, patch, patchData, curves.view());
+      addTrimmingCurves(patchIndex, patch, patchData, wireIds[patchIndex], curves.view());
       if(reverseFace)
       {
         patch.reverseOrientation_u();
       }
       if(validate)
       {
-        validateTrims(patchIndex, patch, patchData.trimmingCurves_wireIds.view());
+        validateTrims(patchIndex, patch, wireIds[patchIndex].view());
       }
     }
   }
@@ -1741,11 +1779,6 @@ public:
     }
   }
 
-  axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
-
-  std::string getFileUnits() const { return m_fileUnits; }
-
-private:
   /// Loads the step file \a filename from disk
   /// Uses the units from \a filename
   TopoDS_Shape loadStepFile(const std::string& filename)
@@ -1783,33 +1816,10 @@ private:
       return TopoDS_Shape();
     }
 
-    // Keep the source faces for traversal. Convert a copy to preserve their geometry.
-    for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next())
-    {
-      m_source_faces.push_back(TopoDS::Face(faceExp.Current()));
-    }
-    TopoDS_Shape nurbsShape;
-    try
-    {
-      m_conversion = std::make_unique<NurbsConversion>(shape);
-      nurbsShape = m_conversion->shape();
-    }
-    catch(const Standard_Failure& failure)
-    {
-      std::cerr << "Error: Conversion to NURBS failed: " << failure.GetMessageString() << std::endl;
-      return TopoDS_Shape();
-    }
-
-    if(nurbsShape.IsNull())
-    {
-      std::cerr << "Error: Conversion to NURBS failed." << std::endl;
-      return TopoDS_Shape();
-    }
-
     SLIC_INFO_ROOT_IF(m_verbose,
                       axom::fmt::format("Successfully read the STEP file with {} roots", numRoots));
 
-    return nurbsShape;
+    return shape;
   }
 
 private:
@@ -1819,8 +1829,6 @@ private:
   std::string m_fileUnits {"mm"};
 
   axom::Array<PatchData> m_patchData;
-  axom::Array<TopoDS_Face> m_source_faces;
-  std::unique_ptr<NurbsConversion> m_conversion;
 };
 
 /// Triangulate the BRep or its untrimmed supports into a Mint mesh with source patch IDs.
@@ -1934,7 +1942,7 @@ private:
 
 std::string STEPReader::getFileUnits() const
 {
-  return m_stepProcessor && m_stepProcessor->isLoaded() ? m_stepProcessor->getFileUnits() : "";
+  return m_stepProcessor ? m_stepProcessor->getFileUnits() : "";
 }
 
 axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchArrayIndex) const
@@ -1951,7 +1959,7 @@ std::string STEPReader::getBRepStats() const
 {
   // early return if the step file has not been loaded
   // (or, e.g. for the derived PSTEPReader class, if it's not loaded on this rank)
-  if(!m_stepProcessor || !m_stepProcessor->isLoaded())
+  if(!m_stepProcessor)
   {
     return "";
   }
@@ -2199,7 +2207,7 @@ std::string STEPReader::getBRepStats() const
 
 axom::primal::BoundingBox<double, 3> STEPReader::getBRepBoundingBox(bool useTriangulation) const
 {
-  if(!m_stepProcessor || !m_stepProcessor->isLoaded())
+  if(!m_stepProcessor)
   {
     SLIC_WARNING_ROOT("Cannot compute bounding box until calling STEPReader::read()");
     return axom::primal::BoundingBox<double, 3> {};
@@ -2249,37 +2257,24 @@ bool STEPReader::patchWasOriginallyPeriodic_v(int patchArrayIndex) const
 int STEPReader::read(bool validate_model)
 {
   clear();
-  m_stepProcessor = std::make_unique<internal::StepFileProcessor>(m_fileName, m_verbosity);
-  if(!m_stepProcessor->isLoaded())
+  auto processor = std::make_unique<internal::StepFileProcessor>(m_verbosity);
+  if(!processor->read(m_fileName, m_patches, m_trimmingCurveWireIds, validate_model))
   {
     return 1;
   }
+  m_stepProcessor = std::move(processor);
 
-  if(validate_model)
-  {
-    m_stepProcessor->validateBRep();
-  }
-
-  m_stepProcessor->extractPatches(m_patches, validate_model);
-
-  // Record stable ids that match the input STEP enumeration,
-  // even if consumers later filter/skip patches or trimming curves.
   m_patchIds.resize(m_patches.size());
-  m_trimmingCurveWireIds.resize(m_patches.size());
   m_patchOriginallyPeriodic_u.resize(m_patches.size());
-  m_patchOriginallyPeriodic_u.fill(0);
   m_patchOriginallyPeriodic_v.resize(m_patches.size());
-  m_patchOriginallyPeriodic_v.fill(0);
 
   const auto patchData = m_stepProcessor->getPatchData();
   for(int patchArrayIndex = 0; patchArrayIndex < m_patches.size(); ++patchArrayIndex)
   {
-    // Current implementation preserves patch array index == input face index.
-    // Keep this explicit mapping in case future logic filters patches.
+    // Patch indices match the input face enumeration, including skipped faces.
     m_patchIds[patchArrayIndex] = patchArrayIndex;
 
     const auto& data = patchData[patchArrayIndex];
-    m_trimmingCurveWireIds[patchArrayIndex] = data.trimmingCurves_wireIds;
     m_patchOriginallyPeriodic_u[patchArrayIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
     m_patchOriginallyPeriodic_v[patchArrayIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
   }
@@ -2293,7 +2288,7 @@ int STEPReader::getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_
                                 bool is_relative,
                                 bool trimmed)
 {
-  if(!m_stepProcessor || !m_stepProcessor->isLoaded())
+  if(!m_stepProcessor)
   {
     SLIC_WARNING_ROOT("Cannot triangulate model until calling STEPReader::read()");
     return 1;

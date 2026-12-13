@@ -132,10 +132,6 @@ protected:
   /// Releases the loaded model and exported patches, retaining reader settings.
   void clear();
 
-  // Open Cascade does not appear to offer a direct way to get the number of patches
-  int numPatchesInFile() const;
-
-protected:
   std::string m_fileName;
   bool m_verbosity {false};
   std::unique_ptr<internal::StepFileProcessor> m_stepProcessor;
