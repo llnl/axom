@@ -580,7 +580,10 @@ TopoDS_Face makeSpiralCylinderFace(int spans, double radius = .02, double start 
 // S(u,v) = (0.004u,v,0) on [0,1]^2. A UV gap of 2e-5 is only 8e-8 in 3D.
 // The physical gap stays within Open Cascade's vertex tolerance
 // while the UV gap exceeds the diagnostic threshold.
-TopoDS_Face makeTrimDiagnosticFace(double topControlV, double gap, bool addHole = false)
+TopoDS_Face makeTrimDiagnosticFace(double topControlV,
+                                   double gap,
+                                   bool addHole = false,
+                                   double topLeftV = .8)
 {
   TColgp_Array2OfPnt poles(1, 2, 1, 2);
   for(int i = 1; i <= 2; ++i)
@@ -600,11 +603,11 @@ TopoDS_Face makeTrimDiagnosticFace(double topControlV, double gap, bool addHole 
   BRep_Builder builder;
   TopoDS_Face face;
   builder.MakeFace(face, surface, 1e-7);
-  auto makeWire = [&](double lo, double hi, double midV, double gapUV) {
+  auto makeWire = [&](double lo, double hi, double midV, double leftV, double gapUV) {
     const std::array<gp_Pnt2d, 4> corners {gp_Pnt2d(lo, lo),
                                            gp_Pnt2d(hi, lo),
                                            gp_Pnt2d(hi, hi),
-                                           gp_Pnt2d(lo, hi)};
+                                           gp_Pnt2d(lo, leftV)};
     std::array<TopoDS_Vertex, 4> vertices;
     for(int i = 0; i < 4; ++i)
     {
@@ -649,10 +652,10 @@ TopoDS_Face makeTrimDiagnosticFace(double topControlV, double gap, bool addHole 
     wire.Closed(true);
     return wire;
   };
-  builder.Add(face, makeWire(.2, .8, topControlV, addHole ? 0. : gap));
+  builder.Add(face, makeWire(.2, .8, topControlV, topLeftV, addHole ? 0. : gap));
   if(addHole)
   {
-    builder.Add(face, makeWire(.35, .65, .65, gap).Reversed());
+    builder.Add(face, makeWire(.35, .65, .65, .65, gap).Reversed());
   }
   return face;
 }
@@ -1902,11 +1905,12 @@ TEST(quest_step_reader, exported_uv_domain_diagnostics)
 
 TEST(quest_step_reader, small_uv_overshoot_extends_patch)
 {
-  // The top trim peaks at v = 1.0005, just past a surface that ends at v = 1.
-  // The reader extends the patch that far. exported_uv_domain_diagnostics covers
-  // a trim that reaches v = 1.2, which it reports and leaves alone.
-  constexpr double topV = 1.0005;
-  const auto face = makeTrimDiagnosticFace(2. * topV - .8, 0.);
+  // The quadratic trim peaks between t = 0.500 and 0.501. Sampling at either
+  // misses about 2e-7 in v. Find the maximum analytically from its derivative.
+  constexpr double controlV = 1.2006, leftV = .8008;
+  constexpr double peakT = (controlV - .8) / (2. * controlV - .8 - leftV);
+  constexpr double topV = .8 + peakT * (controlV - .8);
+  const auto face = makeTrimDiagnosticFace(controlV, 0., false, leftV);
   fs::TempFile file("axom_step_uv_overshoot_", "step");
   ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
   for(bool validate : {false, true})

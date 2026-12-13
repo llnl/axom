@@ -123,7 +123,7 @@ BBox2D pcurveBounds(const opencascade::handle<Geom2d_BSplineCurve>& curve)
   return BBox2D(lo, hi);
 }
 
-// A control-point box is cheaper when only deciding whether to try interval projection.
+/// Cheap conservative bounds for deciding which curves need closer inspection.
 BBox2D pcurveControlBounds(const opencascade::handle<Geom2d_BSplineCurve>& curve)
 {
   BBox2D bounds;
@@ -1303,28 +1303,24 @@ opencascade::handle<Geom_BSplineSurface> extendToTrims(
   axom::ArrayView<const PreparedPcurve> curves)
 {
   const auto bounds = surfaceBounds(surface);
-  // Control points bound their curve, so this cheap test settles most patches.
-  BBox2D controlBounds;
-  for(const auto& c : curves)
-  {
-    controlBounds.addBox(pcurveControlBounds(c.curve));
-  }
   auto tolerantBounds = bounds;
   tolerantBounds.expand(UVTolerance);
-  if(!controlBounds.isValid() || tolerantBounds.contains(controlBounds))
-  {
-    return surface;
-  }
-  // Sample the trims as validateTrims does, so the two agree on what lies outside.
+
+  // A curve stays inside its control polygon's box. For possible overshoots,
+  // bound the curve itself so we include extrema between validation samples.
   BBox2D trimBounds;
   for(const auto& c : curves)
   {
-    for(double t : pcurveSamples(c.curve))
+    if(!tolerantBounds.contains(pcurveControlBounds(c.curve)))
     {
-      const auto uv = c.curve->Value(t);
-      trimBounds.addPoint(PointType {uv.X(), uv.Y()});
+      trimBounds.addBox(pcurveBounds(c.curve));
     }
   }
+  if(!trimBounds.isValid())
+  {
+    return surface;
+  }
+
   auto lo = bounds.getMin(), hi = bounds.getMax();
   bool extend = false;
   for(int dim = 0; dim < CurveDim; ++dim)
