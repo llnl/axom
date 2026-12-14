@@ -10,6 +10,7 @@
 #include "axom/mint.hpp"
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
+#include "quest_step_reader_geometry.hpp"
 
 #include "gtest/gtest.h"
 
@@ -21,43 +22,22 @@
 #include "opencascade/TopoDS.hxx"
 #include "opencascade/TopoDS_Wire.hxx"
 #include "opencascade/BRep_Builder.hxx"
-#include "opencascade/BRepBuilderAPI_MakeEdge.hxx"
 #include "opencascade/BRepBuilderAPI_MakeFace.hxx"
-#include "opencascade/BRepBuilderAPI_MakeWire.hxx"
-#include "opencascade/BRepBuilderAPI_MakeVertex.hxx"
 #include "opencascade/BRepCheck_Analyzer.hxx"
 #include "opencascade/BRepLib.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
 #include "opencascade/Geom_BSplineCurve.hxx"
-#include "opencascade/Geom_CylindricalSurface.hxx"
-#include "opencascade/Geom_Circle.hxx"
-#include "opencascade/Geom_ConicalSurface.hxx"
-#include "opencascade/Geom_ToroidalSurface.hxx"
 #include "opencascade/Geom_Ellipse.hxx"
 #include "opencascade/Geom_Line.hxx"
-#include "opencascade/Geom_Plane.hxx"
 #include "opencascade/Geom_RectangularTrimmedSurface.hxx"
 #include "opencascade/Geom2d_BSplineCurve.hxx"
-#include "opencascade/Geom2d_Line.hxx"
-#include "opencascade/GeomConvert.hxx"
-#include "opencascade/GeomProjLib.hxx"
 #include "opencascade/STEPControl_Writer.hxx"
-#include "opencascade/TColgp_Array1OfPnt2d.hxx"
-#include "opencascade/TColgp_Array1OfPnt.hxx"
-#include "opencascade/TColgp_Array2OfPnt.hxx"
-#include "opencascade/TColStd_Array1OfInteger.hxx"
-#include "opencascade/TColStd_Array1OfReal.hxx"
 #include "opencascade/TopoDS_Compound.hxx"
 #include "opencascade/TopoDS_Face.hxx"
-#include "opencascade/TopoDS_Vertex.hxx"
-#include "opencascade/gp_Dir2d.hxx"
 #include "opencascade/gp_Ax1.hxx"
-#include "opencascade/gp_Ax2.hxx"
-#include "opencascade/gp_Ax3.hxx"
 #include "opencascade/gp_Trsf.hxx"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <numbers>
 #include <string>
@@ -66,6 +46,7 @@ namespace fs = axom::utilities::filesystem;
 namespace mint = axom::mint;
 namespace primal = axom::primal;
 namespace quest = axom::quest;
+namespace step = axom::quest::testing::step;
 
 // Enable code to apply test to larger files
 //  and check orientation of trimming curves
@@ -73,20 +54,9 @@ namespace quest = axom::quest;
 #define AXOM_TEST_PATCH_ORIENTATION
 
 //------------------------------------------------------------------------------
-std::string pjoin(const std::string& str) { return str; }
-
-std::string pjoin(const char* str) { return std::string(str); }
-
-template <typename... Args>
-std::string pjoin(const std::string& str, Args... args)
+std::string stepFilePath(const std::string& filename)
 {
-  return fs::joinPath(str, pjoin(args...));
-}
-
-template <typename... Args>
-std::string pjoin(const char* str, Args... args)
-{
-  return fs::joinPath(std::string(str), pjoin(args...));
+  return fs::joinPath(AXOM_DATA_DIR, fs::joinPath("quest/step", filename));
 }
 
 //------------------------------------------------------------------------------
@@ -210,7 +180,7 @@ struct MiniTriangleGWN3D
 //------------------------------------------------------------------------------
 void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
 {
-  const std::string fileName = pjoin(AXOM_DATA_DIR, "quest", "step", stepFile);
+  const std::string fileName = stepFilePath(stepFile);
   SLIC_INFO(axom::fmt::format("Testing STEP file '{}'", fileName));
 
   quest::STEPReader stepReader;
@@ -341,17 +311,25 @@ TEST(quest_step_reader, test_bolt_clip) { runStepFileTest("bolt_clip.step"); }
 
 namespace
 {
-void writeStepFile(const TopoDS_Shape& shape, const std::string& path)
+void writeStepFile(const TopoDS_Shape& shape, const std::string& path, double tolerance = 0.)
 {
   STEPControl_Writer writer;
+  if(tolerance > 0.)
+  {
+    writer.SetTolerance(tolerance);
+  }
   ASSERT_EQ(writer.Transfer(shape, STEPControl_AsIs), IFSelect_RetDone);
   ASSERT_EQ(writer.Write(path.c_str()), IFSelect_RetDone) << path;
 }
 
 // Import the source geometry without going through Axom's conversion and export.
-void readStepReference(const std::string& path, STEPControl_Reader& reader)
+void readStepReference(const std::string& path, STEPControl_Reader& reader, double lengthUnit = 0.)
 {
   ASSERT_EQ(reader.ReadFile(path.c_str()), IFSelect_RetDone) << path;
+  if(lengthUnit > 0.)
+  {
+    reader.SetSystemLengthUnit(lengthUnit);
+  }
   ASSERT_GT(reader.TransferRoots(), 0) << path;
 }
 
@@ -369,6 +347,54 @@ void readReferenceFace(const std::string& path, TopoDS_Face& face, int index = 0
   face = TopoDS::Face(faces.Current());
 }
 
+std::string readWithDiagnostics(quest::STEPReader& reader, const std::string& path, bool validate)
+{
+  reader.setFileName(path);
+  ::testing::internal::CaptureStdout();
+  int status = -1;
+  EXPECT_NO_THROW(status = reader.read(validate));
+  axom::slic::flushStreams();
+  const auto messages = ::testing::internal::GetCapturedStdout();
+  EXPECT_EQ(status, 0) << messages;
+  return messages;
+}
+
+void expectNoUVDiagnostics(const std::string& messages)
+{
+  EXPECT_EQ(messages.find("leave the exported UV domain"), std::string::npos) << messages;
+  EXPECT_EQ(messages.find("UV endpoint gap"), std::string::npos) << messages;
+}
+
+// Read the same serialized face through Open Cascade and Axom. STEP import can
+// insert seams and split edges, so the reference must come from the file.
+void roundTripFace(TopoDS_Face face,
+                   bool reversed,
+                   quest::STEPReader& reader,
+                   TopoDS_Face& sourceFace,
+                   double fileTolerance = 0.)
+{
+  if(reversed)
+  {
+    face.Reverse();
+  }
+  fs::TempFile file("axom_step_face_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath(), fileTolerance));
+  ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
+  const auto messages = readWithDiagnostics(reader, file.getPath(), true);
+  ASSERT_EQ(reader.numPatches(), 1) << messages;
+  expectNoUVDiagnostics(messages);
+}
+
+void expectWrappedCylinder(const TopoDS_Face& sourceFace)
+{
+  ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
+  const auto wrapper =
+    Handle(Geom_RectangularTrimmedSurface)::DownCast(BRep_Tool::Surface(sourceFace));
+  ASSERT_FALSE(wrapper.IsNull());
+  ASSERT_TRUE(wrapper->BasisSurface()->IsUPeriodic());
+  ASSERT_FALSE(wrapper->IsUPeriodic());
+}
+
 // Check that patch \a patchIndex has \a numTrims trimming curves, all in wire 0.
 void expectSingleWire(const quest::STEPReader& reader, int patchIndex, int numTrims)
 {
@@ -378,34 +404,6 @@ void expectSingleWire(const quest::STEPReader& reader, int patchIndex, int numTr
   {
     EXPECT_EQ(wire_id, 0);
   }
-}
-
-// Every edge uses [0,parameterSpan], but its stored pcurve has unused tails on both sides.
-// B-spline pcurves keep their unused tails through the STEP round trip.
-TopoDS_Face makeRestrictedPcurveFace(double parameterSpan = 1.)
-{
-  Handle(Geom_BSplineSurface) surface = GeomConvert::SurfaceToBSplineSurface(
-    new Geom_RectangularTrimmedSurface(new Geom_Plane(gp_Ax3()), -2., 3., -2., 3.));
-  const double corners[5][2] = {{0., 0.}, {1., 0.}, {1., 1.}, {0., 1.}, {0., 0.}};
-  BRepBuilderAPI_MakeWire wire;
-  for(int i = 0; i < 4; ++i)
-  {
-    const auto& a = corners[i];
-    const auto& b = corners[i + 1];
-    TColgp_Array1OfPnt2d poles(1, 2);
-    poles(1) = gp_Pnt2d(2 * a[0] - b[0], 2 * a[1] - b[1]);
-    poles(2) = gp_Pnt2d(2 * b[0] - a[0], 2 * b[1] - a[1]);
-    TColStd_Array1OfReal knots(1, 2);
-    knots(1) = -parameterSpan;
-    knots(2) = 2. * parameterSpan;
-    TColStd_Array1OfInteger multiplicities(1, 2);
-    multiplicities(1) = multiplicities(2) = 2;
-    Handle(Geom2d_BSplineCurve) curve = new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
-    wire.Add(BRepBuilderAPI_MakeEdge(curve, surface, 0., parameterSpan).Edge());
-  }
-  TopoDS_Face face = BRepBuilderAPI_MakeFace(surface, wire.Wire(), true).Face();
-  BRepLib::BuildCurves3d(face);
-  return face;
 }
 
 void expectPositiveTrimWinding(const primal::NURBSPatch<double, 3>& patch,
@@ -460,16 +458,14 @@ void expectSingleWireTrimGeometry(const quest::STEPReader& reader,
     std::reverse(originals.begin(), originals.end());
   }
   const auto& patch = reader.getPatchArray()[patchIndex];
-  ASSERT_EQ(originals.size(), patch.getNumTrimmingCurves());
+  ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, patchIndex, static_cast<int>(originals.size())));
 
   primal::BoundingBox<double, 2> domain({patch.getMinKnot_u(), patch.getMinKnot_v()},
                                         {patch.getMaxKnot_u(), patch.getMaxKnot_v()});
   domain.expand(1e-7);
-  ASSERT_EQ(reader.getTrimmingCurveWireIds(patchIndex).size(), patch.getNumTrimmingCurves());
   for(int i = 0; i < patch.getNumTrimmingCurves(); ++i)
   {
     SCOPED_TRACE(i);
-    EXPECT_EQ(reader.getTrimmingCurveWireIds(patchIndex)[i], 0);
     const auto& curve = patch.getTrimmingCurve(i);
     const auto& edge = originals[i];
     const bool matchingParameters =
@@ -525,156 +521,6 @@ void expectSingleWireTrimGeometry(const quest::STEPReader& reader,
     const auto start = next.evaluate(next.getMinKnot());
     EXPECT_LT(primal::squared_distance(end, start), 1e-14);
   }
-}
-
-// Rational quadratic arcs keep each spiral exactly on the cylinder. The height
-// rises at each pole, giving the projected pcurve several C1 intervals to join.
-TopoDS_Face makeSpiralCylinderFace(int spans, double radius = .02, double start = 0.)
-{
-  constexpr double angle = std::numbers::pi / 2;
-  Handle(Geom_CylindricalSurface) surface = new Geom_CylindricalSurface(gp_Ax3(), radius);
-  BRep_Builder builder;
-  TopoDS_Face face;
-  builder.MakeFace(face, surface, 1e-7);
-  auto spiral = [&](double offset) {
-    TColgp_Array1OfPnt poles(1, 2 * spans + 1);
-    TColStd_Array1OfReal weights(1, poles.Length()), knots(1, spans + 1);
-    TColStd_Array1OfInteger mults(1, knots.Length());
-    for(int i = 0; i < poles.Length(); ++i)
-    {
-      const double weight = i % 2 ? std::cos(angle / 2) : 1.;
-      const double a = start + offset + i * angle / 2;
-      poles(i + 1) = gp_Pnt(radius * std::cos(a) / weight, radius * std::sin(a) / weight, i * .001);
-      weights(i + 1) = weight;
-    }
-    for(int i = 0; i < knots.Length(); ++i)
-    {
-      knots(i + 1) = .046875 + .890625 * i / spans;
-      mults(i + 1) = i == 0 || i == spans ? 3 : 2;
-    }
-    return Handle(Geom_BSplineCurve)(new Geom_BSplineCurve(poles, weights, knots, mults, 2));
-  };
-  const auto lower = spiral(0.), upper = spiral(.37);
-  BRepBuilderAPI_MakeWire wire;
-  auto addEdge = [&](const Handle(Geom_Curve) & curve, double first, double last, bool reverse) {
-    double tolerance = 1e-10;
-    const auto pcurve = GeomProjLib::Curve2d(curve, first, last, surface, tolerance);
-    EXPECT_FALSE(pcurve.IsNull());
-    auto edge = BRepBuilderAPI_MakeEdge(curve, first, last).Edge();
-    builder.UpdateEdge(edge, pcurve, face, 1e-7);
-    builder.Range(edge, face, first, last);
-    if(reverse)
-    {
-      edge.Reverse();
-    }
-    wire.Add(edge);
-  };
-  addEdge(lower, lower->FirstParameter(), lower->LastParameter(), false);
-  addEdge(surface->VIso(spans * .002), start + spans * angle, start + spans * angle + .37, false);
-  addEdge(upper, upper->FirstParameter(), upper->LastParameter(), true);
-  addEdge(surface->VIso(0.), start, start + .37, true);
-  builder.Add(face, wire.Wire());
-  return face;
-}
-
-// S(u,v) = (0.004u,v,0) on [0,1]^2. A UV gap of 2e-5 is only 8e-8 in 3D.
-// The physical gap stays within Open Cascade's vertex tolerance
-// while the UV gap exceeds the diagnostic threshold.
-TopoDS_Face makeTrimDiagnosticFace(double topControlV,
-                                   double gap,
-                                   bool addHole = false,
-                                   double topLeftV = .8)
-{
-  TColgp_Array2OfPnt poles(1, 2, 1, 2);
-  for(int i = 1; i <= 2; ++i)
-  {
-    for(int j = 1; j <= 2; ++j)
-    {
-      poles(i, j) = gp_Pnt(0.004 * (i - 1), j - 1, 0.);
-    }
-  }
-  TColStd_Array1OfReal knots(1, 2);
-  knots(1) = 0.;
-  knots(2) = 1.;
-  TColStd_Array1OfInteger mults(1, 2);
-  mults(1) = mults(2) = 2;
-  Handle(Geom_BSplineSurface) surface =
-    new Geom_BSplineSurface(poles, knots, knots, mults, mults, 1, 1);
-  BRep_Builder builder;
-  TopoDS_Face face;
-  builder.MakeFace(face, surface, 1e-7);
-  auto makeWire = [&](double lo, double hi, double midV, double leftV, double gapUV) {
-    const std::array<gp_Pnt2d, 4> corners {gp_Pnt2d(lo, lo),
-                                           gp_Pnt2d(hi, lo),
-                                           gp_Pnt2d(hi, hi),
-                                           gp_Pnt2d(lo, leftV)};
-    std::array<TopoDS_Vertex, 4> vertices;
-    for(int i = 0; i < 4; ++i)
-    {
-      vertices[i] =
-        BRepBuilderAPI_MakeVertex(surface->Value(corners[i].X(), corners[i].Y())).Vertex();
-      builder.UpdateVertex(vertices[i], 1e-7);
-    }
-    TopoDS_Wire wire;
-    builder.MakeWire(wire);
-    for(int i = 0; i < 4; ++i)
-    {
-      const int degree = i == 2 ? 2 : 1;
-      TColgp_Array1OfPnt2d uv(1, degree + 1);
-      uv(1) = corners[i];
-      uv(degree + 1) = corners[(i + 1) % 4];
-      if(i == 1)
-      {
-        uv(1).SetX(uv(1).X() + gapUV);
-      }
-      if(degree == 2)
-      {
-        uv(2) = gp_Pnt2d((lo + hi) * .5, midV);
-      }
-      // This affine surface maps the pcurve poles to an exact 3D curve with
-      // the same parameterization, so SameRange and SameParameter hold below.
-      TColgp_Array1OfPnt xyz(1, degree + 1);
-      for(int j = 1; j <= degree + 1; ++j)
-      {
-        xyz(j) = surface->Value(uv(j).X(), uv(j).Y());
-      }
-      mults(1) = mults(2) = degree + 1;
-      Handle(Geom2d_BSplineCurve) pcurve = new Geom2d_BSplineCurve(uv, knots, mults, degree);
-      Handle(Geom_BSplineCurve) spaceCurve = new Geom_BSplineCurve(xyz, knots, mults, degree);
-      auto edge =
-        BRepBuilderAPI_MakeEdge(spaceCurve, vertices[i], vertices[(i + 1) % 4], 0., 1.).Edge();
-      builder.UpdateEdge(edge, pcurve, face, 1e-7);
-      builder.Range(edge, face, 0., 1.);
-      builder.SameRange(edge, true);
-      builder.SameParameter(edge, true);
-      builder.Add(wire, edge);
-    }
-    wire.Closed(true);
-    return wire;
-  };
-  builder.Add(face, makeWire(.2, .8, topControlV, topLeftV, addHole ? 0. : gap));
-  if(addHole)
-  {
-    builder.Add(face, makeWire(.35, .65, .65, .65, gap).Reversed());
-  }
-  return face;
-}
-
-std::string readWithDiagnostics(quest::STEPReader& reader, bool validate)
-{
-  ::testing::internal::CaptureStdout();
-  int status = -1;
-  EXPECT_NO_THROW(status = reader.read(validate));
-  axom::slic::flushStreams();
-  const auto messages = ::testing::internal::GetCapturedStdout();
-  EXPECT_EQ(status, 0) << messages;
-  return messages;
-}
-
-void expectNoUVDiagnostics(const std::string& messages)
-{
-  EXPECT_EQ(messages.find("leave the exported UV domain"), std::string::npos) << messages;
-  EXPECT_EQ(messages.find("UV endpoint gap"), std::string::npos) << messages;
 }
 
 void expectTrimGaps(const quest::STEPReader::NURBSPatch& patch,
@@ -767,7 +613,7 @@ TEST(quest_step_reader, repeated_reads)
     for(const auto& test_case : test_cases)
     {
       SCOPED_TRACE(test_case.filename);
-      reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename));
+      reader.setFileName(stepFilePath(test_case.filename));
       ASSERT_EQ(reader.read(validate), 0);
       ASSERT_EQ(reader.numPatches(), test_case.patches);
       ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
@@ -795,7 +641,7 @@ TEST(quest_step_reader, restricted_pcurves_and_located_reversed_face)
   for(bool reversed : {false, true})
   {
     SCOPED_TRACE(reversed);
-    auto face = makeRestrictedPcurveFace();
+    auto face = step::makeRestrictedPcurveFace();
     gp_Trsf transform;
     transform.SetRotation(gp_Ax1(gp_Pnt(0., 0., 0.), gp_Dir(1., 0., 0.)), 0.37);
     transform.SetTranslationPart(gp_Vec(3., -2., 5.));
@@ -889,17 +735,10 @@ TEST(quest_step_reader, short_pcurve_parameter_range)
     for(bool reversed : {false, true})
     {
       SCOPED_TRACE(reversed);
-      auto face = makeRestrictedPcurveFace(span);
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_short_pcurve_", "step");
-      ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
+      const auto face = step::makeRestrictedPcurveFace(span);
       quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      ASSERT_EQ(reader.read(true), 0);
-      ASSERT_EQ(reader.numPatches(), 1);
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
       const auto& patch = reader.getPatchArray()[0];
       ASSERT_EQ(patch.getNumTrimmingCurves(), 4);
       for(const auto& curve : patch.getTrimmingCurves())
@@ -909,8 +748,6 @@ TEST(quest_step_reader, short_pcurve_parameter_range)
         EXPECT_NEAR(curve.getMaxKnot(), span, span * 1e-10);
       }
       expectPositiveTrimWinding(patch, 0.5, 0.5, 1.5, 0.5);
-      TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
       expectSingleWireTrimGeometry(reader, 0, sourceFace);
     }
   }
@@ -918,7 +755,7 @@ TEST(quest_step_reader, short_pcurve_parameter_range)
 
 TEST(quest_step_reader, pcurve_endpoint_roundoff)
 {
-  auto face = makeRestrictedPcurveFace();
+  auto face = step::makeRestrictedPcurveFace();
   // Edge ranges can extend slightly beyond a stored pcurve's knot domain.
   // Keep Open Cascade's tolerance for this roundoff, as needed by ABC model 00000108.
   for(TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next())
@@ -930,24 +767,18 @@ TEST(quest_step_reader, pcurve_endpoint_roundoff)
     spline->Segment(first, last);
     spline->SetKnot(spline->NbKnots(), last - 1e-12);
   }
-  fs::TempFile file("axom_step_pcurve_roundoff_", "step");
-  ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
   quest::STEPReader reader;
-  reader.setFileName(file.getPath());
-  ASSERT_EQ(reader.read(true), 0);
-  ASSERT_EQ(reader.numPatches(), 1);
+  TopoDS_Face sourceFace;
+  ASSERT_NO_FATAL_FAILURE(roundTripFace(face, false, reader, sourceFace));
   ASSERT_EQ(reader.getPatchArray()[0].getNumTrimmingCurves(), 4);
   expectPositiveTrimWinding(reader.getPatchArray()[0], 0.5, 0.5, 1.5, 0.5);
-  TopoDS_Face sourceFace;
-  ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
   expectSingleWireTrimGeometry(reader, 0, sourceFace);
 }
 
 TEST(quest_step_reader, periodic_faces_and_both_seam_occurrences)
 {
   constexpr double period = 2 * std::numbers::pi;
-  Handle(Geom_BSplineSurface) surface = GeomConvert::SurfaceToBSplineSurface(
-    new Geom_RectangularTrimmedSurface(new Geom_CylindricalSurface(gp_Ax3(), 2.), 0., period, 0., 4.));
+  const auto surface = step::makeSplineCylinder(4.);
   ASSERT_TRUE(surface->IsUPeriodic());
   TopoDS_Compound compound;
   BRep_Builder builder;
@@ -1016,59 +847,15 @@ TEST(quest_step_reader, wrapped_periodic_cylinder)
   {
     const auto& rimKnots = testCase.rimKnots;
     const int rimSegments = static_cast<int>(rimKnots.size()) - 1;
-    const double cut = rimKnots[0];
     SCOPED_TRACE(axom::fmt::format("radius={} rimSegments={}", testCase.radius, rimSegments));
     for(bool reversed : {false, true})
     {
       SCOPED_TRACE(reversed);
-      Handle(Geom_CylindricalSurface) surface =
-        new Geom_CylindricalSurface(gp_Ax3(), testCase.radius);
-      BRep_Builder builder;
-      TopoDS_Face face;
-      builder.MakeFace(face, surface, 1e-7);
-      // Two closed rims make STEP import insert a seam and a trimmed-surface wrapper.
-      // Shift their origins so the converted pcurves need repair across the seam.
-      for(double v : {0.1, 0.9})
-      {
-        // Split one rim to exercise both full circles and circular arcs.
-        const int segments = v > 0.5 ? rimSegments : 1;
-        BRepBuilderAPI_MakeWire makeWire;
-        for(int i = 0; i < segments; ++i)
-        {
-          const double first = v > 0.5 ? rimKnots[i] : cut;
-          const double last = v > 0.5 ? rimKnots[i + 1] : cut + period;
-          auto edge = BRepBuilderAPI_MakeEdge(surface->VIso(v), first, last).Edge();
-          builder.UpdateEdge(edge, new Geom2d_Line(gp_Pnt2d(0., v), gp_Dir2d(1., 0.)), face, 1e-7);
-          builder.Range(edge, face, first, last);
-          makeWire.Add(edge);
-        }
-        auto wire = makeWire.Wire();
-        if(v > 0.5)
-        {
-          wire.Reverse();
-        }
-        builder.Add(face, wire);
-      }
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_wrapped_", "step");
-      ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-      TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-      const auto wrapper =
-        Handle(Geom_RectangularTrimmedSurface)::DownCast(BRep_Tool::Surface(sourceFace));
-      ASSERT_FALSE(wrapper.IsNull());
-      ASSERT_TRUE(wrapper->BasisSurface()->IsUPeriodic());
-      ASSERT_FALSE(wrapper->IsUPeriodic());
-
+      const auto face = step::makeWrappedCylinder(testCase.radius, rimKnots.view());
       quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      const auto messages = readWithDiagnostics(reader, true);
-      expectNoUVDiagnostics(messages);
-      ASSERT_EQ(reader.numPatches(), 1);
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+      ASSERT_NO_FATAL_FAILURE(expectWrappedCylinder(sourceFace));
       EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
       EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
       ASSERT_EQ(reader.getPatchArray()[0].getNumTrimmingCurves(), rimSegments + 3);
@@ -1087,9 +874,6 @@ TEST(quest_step_reader, wrapped_periodic_lines_and_ellipses)
   // Zero ellipse segments makes a stepped rim with two straight edges.
   // The ellipse cases cover both tight source tolerances and accepted projections.
   const axom::Array<TestCase> cases = {{0, 1e-7}, {1, 1e-7}, {1, 1e-5}, {2, 1e-5}};
-  constexpr double period = 2 * std::numbers::pi;
-  constexpr double cut = 0.37;
-  constexpr double radius = 0.02;
   for(const auto& testCase : cases)
   {
     SCOPED_TRACE(axom::fmt::format("ellipseSegments={} tolerance={}",
@@ -1098,76 +882,14 @@ TEST(quest_step_reader, wrapped_periodic_lines_and_ellipses)
     for(bool reversed : {false, true})
     {
       SCOPED_TRACE(reversed);
-      Handle(Geom_CylindricalSurface) surface = new Geom_CylindricalSurface(gp_Ax3(), radius);
-      BRep_Builder builder;
-      TopoDS_Face face;
-      builder.MakeFace(face, surface, 1e-7);
-      // Supply pcurves on the analytic cylinder for the STEP writer.
-      // The reader must project these 3D edges onto its converted NURBS surface.
-      auto addEdge = [&](BRepBuilderAPI_MakeWire& wire,
-                         const opencascade::handle<Geom_Curve>& curve,
-                         double first,
-                         double last,
-                         bool reverse = false) {
-        double tolerance = 1e-9;
-        const auto pcurve = GeomProjLib::Curve2d(curve, first, last, surface, tolerance);
-        ASSERT_FALSE(pcurve.IsNull());
-        auto edge = BRepBuilderAPI_MakeEdge(curve, first, last).Edge();
-        builder.UpdateEdge(edge, pcurve, face, 1e-7);
-        builder.Range(edge, face, first, last);
-        if(reverse)
-        {
-          edge.Reverse();
-        }
-        wire.Add(edge);
-      };
-      BRepBuilderAPI_MakeWire bottom, top;
-      ASSERT_NO_FATAL_FAILURE(addEdge(bottom, surface->VIso(0.1), cut, cut + period));
       const int ellipseSegments = testCase.ellipseSegments;
-      if(ellipseSegments == 0)
-      {
-        // The two height changes retain ordinary Geom_Line edges after import;
-        // an automatically inserted seam uses a spline instead.
-        ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->VIso(1.), cut, 1.7));
-        ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->UIso(1.7), 0.7, 1., true));
-        ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->VIso(0.7), 1.7, 4.5));
-        ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->UIso(4.5), 0.7, 1.));
-        ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->VIso(1.), 4.5, cut + period));
-      }
-      else
-      {
-        // Intersect the cylinder with z = 0.3 + slope*x to get an elliptical rim.
-        constexpr double slope = 0.25;
-        const gp_Ax2 axes(gp_Pnt(0., 0., 0.3), gp_Dir(-slope, 0., 1.), gp_Dir(1., 0., slope));
-        Handle(Geom_Ellipse) ellipse =
-          new Geom_Ellipse(axes, radius * std::sqrt(1 + slope * slope), radius);
-        for(int i = 0; i < ellipseSegments; ++i)
-        {
-          ASSERT_NO_FATAL_FAILURE(addEdge(top,
-                                          ellipse,
-                                          cut + i * period / ellipseSegments,
-                                          cut + (i + 1) * period / ellipseSegments));
-        }
-      }
-      builder.Add(face, bottom.Wire());
-      builder.Add(face, top.Wire().Reversed());
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_analytic_rims_", "step");
-      STEPControl_Writer writer;
-      writer.SetTolerance(testCase.fileTolerance);
-      ASSERT_EQ(writer.Transfer(face, STEPControl_AsIs), IFSelect_RetDone);
-      ASSERT_EQ(writer.Write(file.getPath().c_str()), IFSelect_RetDone);
+      TopoDS_Face face;
+      ASSERT_NO_FATAL_FAILURE(step::makeCylinderWithAnalyticRims(ellipseSegments, face));
+      quest::STEPReader reader;
       TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-      const auto wrapper =
-        Handle(Geom_RectangularTrimmedSurface)::DownCast(BRep_Tool::Surface(sourceFace));
-      ASSERT_FALSE(wrapper.IsNull());
-      ASSERT_TRUE(wrapper->BasisSurface()->IsUPeriodic());
-      ASSERT_FALSE(wrapper->IsUPeriodic());
+      ASSERT_NO_FATAL_FAILURE(
+        roundTripFace(face, reversed, reader, sourceFace, testCase.fileTolerance));
+      ASSERT_NO_FATAL_FAILURE(expectWrappedCylinder(sourceFace));
       int lines = 0, ellipses = 0;
       for(TopExp_Explorer edges(sourceFace, TopAbs_EDGE); edges.More(); edges.Next())
       {
@@ -1180,11 +902,6 @@ TEST(quest_step_reader, wrapped_periodic_lines_and_ellipses)
       ASSERT_EQ(lines, ellipseSegments == 0 ? 2 : 0);
       ASSERT_EQ(ellipses, ellipseSegments);
 
-      quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      const auto messages = readWithDiagnostics(reader, true);
-      expectNoUVDiagnostics(messages);
-      ASSERT_EQ(reader.numPatches(), 1);
       EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
       EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
       ASSERT_EQ(reader.getPatchArray()[0].getNumTrimmingCurves(),
@@ -1206,12 +923,7 @@ TEST(quest_step_reader, periodic_bspline_seam_crossing)
       {
         SCOPED_TRACE(
           axom::fmt::format("periodic_u={} reversed={} seam={}", periodic_u, reversed, seam));
-        Handle(Geom_BSplineSurface) surface = GeomConvert::SurfaceToBSplineSurface(
-          new Geom_RectangularTrimmedSurface(new Geom_CylindricalSurface(gp_Ax3(), 2.),
-                                             0.,
-                                             period,
-                                             0.,
-                                             2.));
+        const auto surface = step::makeSplineCylinder(2.);
         if(!periodic_u)
         {
           surface->ExchangeUV();
@@ -1228,8 +940,7 @@ TEST(quest_step_reader, periodic_bspline_seam_crossing)
         fs::TempFile file("axom_step_seam_", "step");
         ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
         quest::STEPReader reader;
-        reader.setFileName(file.getPath());
-        const auto messages = readWithDiagnostics(reader, true);
+        const auto messages = readWithDiagnostics(reader, file.getPath(), true);
         expectNoUVDiagnostics(messages);
         ASSERT_EQ(reader.numPatches(), 1);
         ASSERT_EQ(reader.getPatchIds().size(), 1);
@@ -1300,87 +1011,14 @@ TEST(quest_step_reader, periodic_bspline_multiple_turns)
                                      rational,
                                      reversed,
                                      turns));
-      Handle(Geom_BSplineSurface) surface = GeomConvert::SurfaceToBSplineSurface(
-        new Geom_RectangularTrimmedSurface(new Geom_CylindricalSurface(gp_Ax3(), 2.),
-                                           0.,
-                                           period,
-                                           0.,
-                                           turns + 1.));
-      if(periodic_u && periodic_v)
-      {
-        surface = GeomConvert::SurfaceToBSplineSurface(new Geom_ToroidalSurface(gp_Ax3(), 3., 1.));
-      }
-      if(!rational)
-      {
-        for(int i = 1; i <= surface->NbUPoles(); ++i)
-        {
-          for(int j = 1; j <= surface->NbVPoles(); ++j)
-          {
-            surface->SetWeight(i, j, 1.);
-          }
-        }
-      }
-      // A narrow curving strip winds through several periods without overlapping itself.
-      // Wrapping its UV coordinates into one period would split the wire at each seam.
       const double start = reversed ? 2 * period - 0.3 : -period - 0.3;
-      const double rise = periodic_u && periodic_v ? turns * period * 1.25 : turns;
-      axom::Array<primal::Point<double, 2>> corners = {{start, 0.25},
-                                                       {start + turns * period, rise + 0.25},
-                                                       {start + turns * period, rise + 0.5},
-                                                       {start, 0.5}};
-      if(!periodic_u)
-      {
-        surface->ExchangeUV();
-        for(auto& corner : corners)
-        {
-          std::swap(corner[0], corner[1]);
-        }
-        std::reverse(corners.begin(), corners.end());
-      }
-      BRepBuilderAPI_MakeWire wire;
-      int numEdges = 0;
-      // Short source edges keep Open Cascade's 3D curve approximation accurate over many turns.
-      for(int i = 0; i < corners.size(); ++i)
-      {
-        const auto& a = corners[i];
-        const auto& b = corners[(i + 1) % corners.size()];
-        const int dim = periodic_u ? 0 : 1;
-        const int segments =
-          std::max(1, static_cast<int>(std::ceil(std::abs(b[dim] - a[dim]) / (period / 2))));
-        numEdges += segments;
-        for(int j = 0; j < segments; ++j)
-        {
-          const auto first = a + (b - a) * (static_cast<double>(j) / segments);
-          const auto last = a + (b - a) * (static_cast<double>(j + 1) / segments);
-          TColgp_Array1OfPnt2d poles(1, 2);
-          poles(1) = gp_Pnt2d(first[0], first[1]);
-          poles(2) = gp_Pnt2d(last[0], last[1]);
-          TColStd_Array1OfReal knots(1, 2);
-          knots(1) = 0.;
-          knots(2) = 1.;
-          TColStd_Array1OfInteger mults(1, 2);
-          mults.Init(2);
-          Handle(Geom2d_BSplineCurve) curve = new Geom2d_BSplineCurve(poles, knots, mults, 1);
-          wire.Add(BRepBuilderAPI_MakeEdge(curve, surface, 0., 1.).Edge());
-        }
-      }
-      auto face = BRepBuilderAPI_MakeFace(surface, wire.Wire(), true).Face();
+      auto [face, numEdges] =
+        step::makeMultiTurnStrip(periodic_u, periodic_v, rational, turns, start);
       ASSERT_TRUE(BRepLib::BuildCurves3d(face, 1e-10));
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_multiple_turns_", "step");
-      ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-      TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-
       quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      const auto messages = readWithDiagnostics(reader, true);
-      expectNoUVDiagnostics(messages);
-      ASSERT_EQ(reader.numPatches(), 1);
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
       EXPECT_EQ(reader.patchWasOriginallyPeriodic_u(0), periodic_u);
       EXPECT_EQ(reader.patchWasOriginallyPeriodic_v(0), periodic_v);
       const auto& patch = reader.getPatchArray()[0];
@@ -1401,21 +1039,11 @@ TEST(quest_step_reader, converted_periodic_cylinder_pcurves)
     SCOPED_TRACE(reversed);
     // Two turns starting at U=0 make OCCT return an already-periodic spline.
     // Its converted pcurves need the same checks as surfaces we make periodic.
-    auto face = makeSpiralCylinderFace(8);
-    if(reversed)
-    {
-      face.Reverse();
-    }
-    fs::TempFile file("axom_step_spiral_", "step");
-    ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-    TopoDS_Face sourceFace;
-    ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-    ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-
+    const auto face = step::makeSpiralCylinderFace(8);
     quest::STEPReader reader;
-    reader.setFileName(file.getPath());
-    ASSERT_EQ(reader.read(true), 0);
-    ASSERT_EQ(reader.numPatches(), 1);
+    TopoDS_Face sourceFace;
+    ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+    ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
     EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
     ASSERT_EQ(reader.getPatchArray()[0].getNumTrimmingCurves(), 4);
     expectSingleWireTrimGeometry(reader, 0, sourceFace, true);
@@ -1438,21 +1066,11 @@ TEST(quest_step_reader, periodic_cylinder_projection_across_multiple_turns)
       SCOPED_TRACE(axom::fmt::format("spans={} radius={} reversed={}", spans, radius, reversed));
       // Successive projected pieces must stay in the same unwrapped UV chart,
       // even when joining them requires a shift of more than one period.
-      auto face = makeSpiralCylinderFace(spans, radius, start);
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_spiral_turns_", "step");
-      ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-      TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-
+      const auto face = step::makeSpiralCylinderFace(spans, radius, start);
       quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      ASSERT_EQ(reader.read(true), 0);
-      ASSERT_EQ(reader.numPatches(), 1);
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
       EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
       const auto& patch = reader.getPatchArray()[0];
       EXPECT_GT(patch.getMaxKnot_u() - patch.getMinKnot_u(), 3 * 2 * std::numbers::pi);
@@ -1464,65 +1082,15 @@ TEST(quest_step_reader, periodic_cylinder_projection_across_multiple_turns)
 
 TEST(quest_step_reader, periodic_analytic_cone)
 {
-  constexpr double period = 2 * std::numbers::pi;
   for(bool reversed : {false, true})
   {
     SCOPED_TRACE(reversed);
-    Handle(Geom_ConicalSurface) surface = new Geom_ConicalSurface(gp_Ax3(), 0.35, 3.);
-    const double cut = -0.2 * period;
-    BRep_Builder builder;
     TopoDS_Face face;
-    builder.MakeFace(face, surface, 1e-7);
-    const auto bottom = BRepBuilderAPI_MakeVertex(surface->Value(cut, 0.5)).Vertex();
-    const auto top = BRepBuilderAPI_MakeVertex(surface->Value(cut, 2.5)).Vertex();
-    auto seam = BRepBuilderAPI_MakeEdge(surface->UIso(cut), bottom, top, 0.5, 2.5).Edge();
-    builder.UpdateEdge(seam,
-                       new Geom2d_Line(gp_Pnt2d(cut + period, 0.), gp_Dir2d(0., 1.)),
-                       new Geom2d_Line(gp_Pnt2d(cut, 0.), gp_Dir2d(0., 1.)),
-                       face,
-                       1e-7);
-    builder.Range(seam, face, 0.5, 2.5);
-
-    // Split each rim at its circle's origin and reuse both seam occurrences.
-    auto splitRim = [&](double v, const TopoDS_Vertex& vertex) {
-      const auto circle = surface->VIso(v);
-      const auto marker = BRepBuilderAPI_MakeVertex(surface->Value(0., v)).Vertex();
-      const double split = cut + period;
-      std::array<TopoDS_Edge, 2> edges {
-        BRepBuilderAPI_MakeEdge(circle, vertex, marker, split, period).Edge(),
-        BRepBuilderAPI_MakeEdge(circle, marker, vertex, 0., split).Edge()};
-      builder.UpdateEdge(edges[0], new Geom2d_Line(gp_Pnt2d(-period, v), gp_Dir2d(1., 0.)), face, 1e-7);
-      builder.Range(edges[0], face, split, period);
-      builder.UpdateEdge(edges[1], new Geom2d_Line(gp_Pnt2d(0., v), gp_Dir2d(1., 0.)), face, 1e-7);
-      builder.Range(edges[1], face, 0., split);
-      return edges;
-    };
-    const auto lower = splitRim(0.5, bottom);
-    const auto upper = splitRim(2.5, top);
-    BRepBuilderAPI_MakeWire wire;
-    wire.Add(lower[0]);
-    wire.Add(lower[1]);
-    wire.Add(seam);
-    wire.Add(TopoDS::Edge(upper[1].Reversed()));
-    wire.Add(TopoDS::Edge(upper[0].Reversed()));
-    wire.Add(TopoDS::Edge(seam.Reversed()));
-    ASSERT_TRUE(wire.IsDone());
-    builder.Add(face, wire.Wire());
+    ASSERT_NO_FATAL_FAILURE(step::makeConeWithSplitRims(face));
     ASSERT_TRUE(BRepCheck_Analyzer(face).IsValid());
-    if(reversed)
-    {
-      face.Reverse();
-    }
-    fs::TempFile file("axom_step_cone_", "step");
-    ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-    TopoDS_Face sourceFace;
-    ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-
     quest::STEPReader reader;
-    reader.setFileName(file.getPath());
-    const auto messages = readWithDiagnostics(reader, true);
-    expectNoUVDiagnostics(messages);
-    ASSERT_EQ(reader.numPatches(), 1);
+    TopoDS_Face sourceFace;
+    ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
     ASSERT_EQ(reader.getPatchIds().size(), 1);
     EXPECT_EQ(reader.getPatchIds()[0], 0);
     EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
@@ -1539,49 +1107,17 @@ TEST(quest_step_reader, conical_ring_with_offset_rims)
   // linear B-spline seam edge. Its converted pcurve can sit on the wrong side of the seam,
   // where samples have no nearest point on the edge; the check must still measure them.
   constexpr double period = 2 * std::numbers::pi;
-  constexpr double semiAngle = 0.96;
   for(double bottomStart : {0.25 * period, 0.5 * period})
   {
     for(bool reversed : {false, true})
     {
       SCOPED_TRACE(axom::fmt::format("bottomStart={} reversed={}", bottomStart, reversed));
-      Handle(Geom_ConicalSurface) surface = new Geom_ConicalSurface(gp_Ax3(), semiAngle, 1.75);
-      BRep_Builder builder;
       TopoDS_Face face;
-      builder.MakeFace(face, surface, 1e-7);
-      for(double v : {0., -0.25 / std::cos(semiAngle)})
-      {
-        const auto iso = Handle(Geom_Circle)::DownCast(surface->VIso(v));
-        gp_Ax2 axes = iso->Position();
-        axes.Rotate(axes.Axis(), v == 0. ? 0.25 * period : bottomStart);
-        Handle(Geom_Circle) circle = new Geom_Circle(axes, iso->Radius());
-        auto edge = BRepBuilderAPI_MakeEdge(circle, 0., period).Edge();
-        double tolerance = 1e-9;
-        const auto pcurve = GeomProjLib::Curve2d(circle, 0., period, surface, tolerance);
-        ASSERT_FALSE(pcurve.IsNull());
-        builder.UpdateEdge(edge, pcurve, face, 1e-7);
-        auto wire = BRepBuilderAPI_MakeWire(edge).Wire();
-        if(v == 0.)
-        {
-          wire.Reverse();
-        }
-        builder.Add(face, wire);
-      }
-      if(reversed)
-      {
-        face.Reverse();
-      }
-      fs::TempFile file("axom_step_cone_ring_", "step");
-      ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
-      TopoDS_Face sourceFace;
-      ASSERT_NO_FATAL_FAILURE(readReferenceFace(file.getPath(), sourceFace));
-      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
-
+      ASSERT_NO_FATAL_FAILURE(step::makeConicalRing(bottomStart, face));
       quest::STEPReader reader;
-      reader.setFileName(file.getPath());
-      const auto messages = readWithDiagnostics(reader, true);
-      expectNoUVDiagnostics(messages);
-      ASSERT_EQ(reader.numPatches(), 1);
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
       EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(0));
       EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
       expectSingleWireTrimGeometry(reader, 0, sourceFace);
@@ -1592,7 +1128,7 @@ TEST(quest_step_reader, conical_ring_with_offset_rims)
 TEST(quest_step_reader, solid56_periodic_face26)
 {
   // Gmsh benchmarks/step/Solid_56.step at af3c98576c3d09637b4b6c85f32d7025ea1aa6b8.
-  const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", "Solid_56.step");
+  const auto path = stepFilePath("Solid_56.step");
   if(!fs::pathExists(path))
   {
     GTEST_SKIP() << "Solid_56.step is not available in AXOM_DATA_DIR";
@@ -1621,7 +1157,7 @@ TEST(quest_step_reader, stored_periodic_cone_fixtures)
   for(const char* filename : {"periodic_seam_cone.step", "fixed_seam_offset_cone.step"})
   {
     SCOPED_TRACE(filename);
-    const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", filename);
+    const auto path = stepFilePath(filename);
     ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
     // Load the source model separately, before Axom's NURBS conversion,
     // and use its 3D edges and tolerances as references for the exported trims below.
@@ -1639,8 +1175,7 @@ TEST(quest_step_reader, stored_periodic_cone_fixtures)
     {
       SCOPED_TRACE(validate);
       quest::STEPReader reader;
-      reader.setFileName(path);
-      const auto messages = readWithDiagnostics(reader, validate);
+      const auto messages = readWithDiagnostics(reader, path, validate);
       expectNoUVDiagnostics(messages);
       ASSERT_EQ(reader.numPatches(), 1);
       ASSERT_EQ(reader.getPatchIds().size(), 1);
@@ -1682,18 +1217,15 @@ TEST(quest_step_reader, stored_full_period_trim_fixtures)
                                TestCase {"full_period_cylinder_trim.step", true, false}})
   {
     SCOPED_TRACE(test_case.filename);
-    const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename);
+    const auto path = stepFilePath(test_case.filename);
     ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
     // The models are in metres. Keep that unit for the reference, as STEPReader does.
     STEPControl_Reader reference;
-    ASSERT_EQ(reference.ReadFile(path.c_str()), IFSelect_RetDone) << path;
-    reference.SetSystemLengthUnit(1000.);
-    ASSERT_GT(reference.TransferRoots(), 0) << path;
+    ASSERT_NO_FATAL_FAILURE(readStepReference(path, reference, 1000.));
     TopExp_Explorer face_exp(reference.OneShape(), TopAbs_FACE);
 
     quest::STEPReader reader;
-    reader.setFileName(path);
-    const auto messages = readWithDiagnostics(reader, true);
+    const auto messages = readWithDiagnostics(reader, path, true);
     expectNoUVDiagnostics(messages);
     EXPECT_EQ(reader.getFileUnits(), "m");
     ASSERT_EQ(reader.numPatches(), 2);
@@ -1722,13 +1254,11 @@ TEST(quest_step_reader, stored_periodic_segment_fixture)
   // One face pruned from ABC model 8333. Its spline surface is periodic in v, with degree 3
   // and end knots of multiplicity 2. Geom_BSplineSurface::Segment reads past its pole array
   // when it opens this surface, so clamping with it gave control points that changed per run.
-  const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", "periodic_segment_spline.step");
+  const auto path = stepFilePath("periodic_segment_spline.step");
   ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
   // The model is in metres. Keep that unit for the reference, as STEPReader does.
   STEPControl_Reader reference;
-  ASSERT_EQ(reference.ReadFile(path.c_str()), IFSelect_RetDone) << path;
-  reference.SetSystemLengthUnit(1000.);
-  ASSERT_GT(reference.TransferRoots(), 0) << path;
+  ASSERT_NO_FATAL_FAILURE(readStepReference(path, reference, 1000.));
   TopExp_Explorer face_exp(reference.OneShape(), TopAbs_FACE);
   ASSERT_TRUE(face_exp.More());
   const auto source_face = TopoDS::Face(face_exp.Current());
@@ -1744,8 +1274,7 @@ TEST(quest_step_reader, stored_periodic_segment_fixture)
   ASSERT_EQ(basis->VMultiplicity(1), 2);
 
   quest::STEPReader reader;
-  reader.setFileName(path);
-  const auto messages = readWithDiagnostics(reader, true);
+  const auto messages = readWithDiagnostics(reader, path, true);
   EXPECT_EQ(messages.find("not within threshold after clamping"), std::string::npos) << messages;
   expectNoUVDiagnostics(messages);
   ASSERT_EQ(reader.numPatches(), 1);
@@ -1794,7 +1323,7 @@ TEST(quest_step_reader, stored_uv_diagnostic_fixtures)
   for(const auto& test_case : test_cases)
   {
     SCOPED_TRACE(test_case.filename);
-    const auto path = pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename);
+    const auto path = stepFilePath(test_case.filename);
     ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
     // Confirm that Open Cascade accepts the source BRep. Axom's exported UV containment
     // and closure checks must still distinguish the excursion, gap, and control.
@@ -1806,8 +1335,7 @@ TEST(quest_step_reader, stored_uv_diagnostic_fixtures)
     {
       SCOPED_TRACE(validate);
       quest::STEPReader reader;
-      reader.setFileName(path);
-      const auto messages = readWithDiagnostics(reader, validate);
+      const auto messages = readWithDiagnostics(reader, path, validate);
       EXPECT_EQ(messages.find("leave the exported UV domain") != std::string::npos,
                 validate && test_case.max_v > 1.0)
         << messages;
@@ -1867,7 +1395,7 @@ TEST(quest_step_reader, exported_uv_domain_diagnostics)
     for(double topControlV : {1.1, 1.6})
     {
       SCOPED_TRACE(axom::fmt::format("reversed={} topControlV={}", reversed, topControlV));
-      auto face = makeTrimDiagnosticFace(topControlV, 0.);
+      auto face = step::makeTrimDiagnosticFace(topControlV, 0.);
       if(reversed)
       {
         face.Reverse();
@@ -1878,8 +1406,7 @@ TEST(quest_step_reader, exported_uv_domain_diagnostics)
       {
         SCOPED_TRACE(validate);
         quest::STEPReader reader;
-        reader.setFileName(file.getPath());
-        const auto messages = readWithDiagnostics(reader, validate);
+        const auto messages = readWithDiagnostics(reader, file.getPath(), validate);
         EXPECT_EQ(messages.find("leave the exported UV domain") != std::string::npos,
                   validate && topControlV == 1.6)
           << messages;
@@ -1910,15 +1437,14 @@ TEST(quest_step_reader, small_uv_overshoot_extends_patch)
   constexpr double controlV = 1.2006, leftV = .8008;
   constexpr double peakT = (controlV - .8) / (2. * controlV - .8 - leftV);
   constexpr double topV = .8 + peakT * (controlV - .8);
-  const auto face = makeTrimDiagnosticFace(controlV, 0., false, leftV);
+  const auto face = step::makeTrimDiagnosticFace(controlV, 0., false, leftV);
   fs::TempFile file("axom_step_uv_overshoot_", "step");
   ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
   for(bool validate : {false, true})
   {
     SCOPED_TRACE(validate);
     quest::STEPReader reader;
-    reader.setFileName(file.getPath());
-    const auto messages = readWithDiagnostics(reader, validate);
+    const auto messages = readWithDiagnostics(reader, file.getPath(), validate);
     expectNoUVDiagnostics(messages);
     ASSERT_EQ(reader.numPatches(), 1);
     const auto& patch = reader.getPatchArray()[0];
@@ -1945,7 +1471,7 @@ TEST(quest_step_reader, small_uv_overshoot_extends_patch)
 TEST(quest_step_reader, failed_extension_preserves_rational_patch)
 {
   constexpr double topV = 1.0005;
-  const auto face = makeTrimDiagnosticFace(2. * topV - .8, 0.);
+  const auto face = step::makeTrimDiagnosticFace(2. * topV - .8, 0.);
   // Represent the same plane with denominator W(v) = 1 + 6000(1-v)^2.
   // Its cubic weights [6001, 2001, 1, 1] are positive on the original domain.
   // Extending to topV makes the third weight negative.
@@ -1964,8 +1490,7 @@ TEST(quest_step_reader, failed_extension_preserves_rational_patch)
   {
     SCOPED_TRACE(validate);
     quest::STEPReader reader;
-    reader.setFileName(file.getPath());
-    const auto messages = readWithDiagnostics(reader, validate);
+    const auto messages = readWithDiagnostics(reader, file.getPath(), validate);
     ASSERT_EQ(reader.numPatches(), 1);
     const auto& patch = reader.getPatchArray()[0];
     ASSERT_TRUE(patch.isValidNURBS()) << messages;
@@ -1995,7 +1520,7 @@ TEST(quest_step_reader, exported_uv_gap_diagnostics)
       for(double gap : {0., 2e-5})
       {
         SCOPED_TRACE(axom::fmt::format("reversed={} addHole={} gap={}", reversed, addHole, gap));
-        auto face = makeTrimDiagnosticFace(.8, gap, addHole);
+        auto face = step::makeTrimDiagnosticFace(.8, gap, addHole);
         ASSERT_TRUE(BRepCheck_Analyzer(face).IsValid());
         if(reversed)
         {
@@ -2010,8 +1535,7 @@ TEST(quest_step_reader, exported_uv_gap_diagnostics)
         {
           SCOPED_TRACE(validate);
           quest::STEPReader reader;
-          reader.setFileName(file.getPath());
-          const auto messages = readWithDiagnostics(reader, validate);
+          const auto messages = readWithDiagnostics(reader, file.getPath(), validate);
           EXPECT_EQ(messages.find("UV endpoint gap") != std::string::npos, validate && gap > 0.)
             << messages;
           EXPECT_EQ(messages.find("leave the exported UV domain"), std::string::npos) << messages;

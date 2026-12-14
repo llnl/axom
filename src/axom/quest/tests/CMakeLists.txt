@@ -31,8 +31,10 @@ blt_list_append(TO       quest_tests
                 ELEMENTS quest_meshtester.cpp)
 
 if(OPENCASCADE_FOUND AND AXOM_DATA_DIR)
-    list(APPEND quest_tests quest_step_quadrature.cpp)
-    list(APPEND quest_tests quest_step_reader.cpp)
+    blt_list_append(
+        TO       quest_tests
+        ELEMENTS quest_step_quadrature.cpp
+                 quest_step_reader.cpp)
 endif()
 
 set(quest_tests_depends
@@ -50,6 +52,10 @@ foreach(test ${quest_tests})
         DEPENDS_ON ${quest_tests_depends}
         FOLDER     axom/quest/tests
         )
+
+    if("${test_name}" STREQUAL "quest_step_reader")
+        target_sources(${test_name}_test PRIVATE quest_step_reader_geometry.hpp)
+    endif()
 
     # sets the number of threads for the quest_discretize test
     set(_num_threads)
