@@ -197,6 +197,10 @@ blt_list_append(TO quest_mpi_tests
                 IF AXOM_ENABLE_MPI
                 ELEMENTS quest_pro_e_reader_parallel.cpp)
 
+if(AXOM_ENABLE_MPI AND OPENCASCADE_FOUND AND AXOM_DATA_DIR)
+    list(APPEND quest_mpi_tests quest_step_reader_parallel.cpp)
+endif()
+
 # Optionally, add tests that require AXOM_DATA_DIR
 blt_list_append(TO       quest_mpi_tests
                 IF       AXOM_DATA_DIR

@@ -71,6 +71,11 @@ public:
                                     bool is_relative = false,
                                     bool trimmed = true) override;
 
+protected:
+  /// Broadcast rank 0's read status and, on success, its patches and metadata.
+  /// Other ranks discard their previous model regardless of the read status.
+  int broadcastReadResult(int rc);
+
 private:
   /// MPI broadcasts an integer from rank 0 and returns the value to all ranks
   /// (other ranks do not need to supply a value)

@@ -21,13 +21,17 @@ int PSTEPReader::read(bool validate_model)
 {
   SLIC_ASSERT(m_comm != MPI_COMM_NULL);
 
-  int rc = READER_FAILED;  // return code
+  const int rc = m_my_rank == 0 ? STEPReader::read(validate_model) : READER_FAILED;
+  return broadcastReadResult(rc);
+}
 
+//------------------------------------------------------------------------------
+int PSTEPReader::broadcastReadResult(int rc)
+{
   switch(m_my_rank)
   {
   // handle rank 0
   case 0:
-    rc = STEPReader::read(validate_model);
     if(m_num_ranks <= 1)
     {
       return rc;
