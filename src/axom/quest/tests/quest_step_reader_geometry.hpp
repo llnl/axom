@@ -74,6 +74,34 @@ inline Handle(Geom2d_BSplineCurve)
   return new Geom2d_BSplineCurve(poles, knots, mults, 1);
 }
 
+// Both rectangles straddle the cylinder seam. Start the clockwise hole opposite
+// the outer wire's start, more than half a period away in the periodic direction.
+inline TopoDS_Face makeCylinderWithSeamCrossingHole(bool periodic_u)
+{
+  const auto surface = makeSplineCylinder(2.);
+  if(!periodic_u)
+  {
+    surface->ExchangeUV();
+  }
+  auto face = periodic_u
+    ? BRepBuilderAPI_MakeFace(surface, period - 2.5, period + 2.5, 0.25, 1.75, 1e-7).Face()
+    : BRepBuilderAPI_MakeFace(surface, 0.25, 1.75, period - 2.5, period + 2.5, 1e-7).Face();
+
+  // Rotate the UV rectangle to keep the hole clockwise when V is periodic.
+  const auto uv = [periodic_u](double offset, double height) {
+    return periodic_u ? gp_Pnt2d(period + offset, height) : gp_Pnt2d(height, period - offset);
+  };
+  const gp_Pnt2d corners[] = {uv(1., .75), uv(-1., .75), uv(-1., 1.25), uv(1., 1.25)};
+  BRepBuilderAPI_MakeWire hole;
+  for(int i = 0; i < 4; ++i)
+  {
+    const auto curve = makeLinearPcurve(corners[i], corners[(i + 1) % 4], 0., 1.);
+    hole.Add(BRepBuilderAPI_MakeEdge(curve, surface, 0., 1.).Edge());
+  }
+  BRep_Builder().Add(face, hole.Wire());
+  return face;
+}
+
 // Every edge uses [0,parameterSpan], but its stored pcurve has unused tails on both sides.
 // B-spline pcurves keep their unused tails through the STEP round trip.
 inline TopoDS_Face makeRestrictedPcurveFace(double parameterSpan = 1.)

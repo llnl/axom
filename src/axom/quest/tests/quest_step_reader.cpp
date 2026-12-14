@@ -528,16 +528,16 @@ void expectSingleWireTrimGeometry(const quest::STEPReader& reader,
 void expectTrimGaps(const quest::STEPReader::NURBSPatch& patch,
                     axom::ArrayView<const int> wire_ids,
                     double expected_uv_gap,
-                    double expected_physical_gap)
+                    double expected_physical_gap,
+                    double eps = 1e-12)
 {
   using Vector3D = primal::Vector<double, 3>;
-  constexpr double eps = 1e-12;
   constexpr double source_tol = 1e-7;
 
   ASSERT_EQ(wire_ids.size(), patch.getNumTrimmingCurves());
   double max_squared_gap = 0.0;
   double max_physical_gap = 0.0;
-  // Each diagnostic wire has four edges. Check the exported order, including
+  // Each test wire has four edges. Check the exported order, including
   // the closing edge of each wire, independently of the reader's grouping.
   ASSERT_EQ(wire_ids.size() % 4, 0);
   for(int first = 0; first < wire_ids.size(); first += 4)
@@ -1025,6 +1025,48 @@ TEST(quest_step_reader, periodic_bspline_seam_crossing)
                                   center[1],
                                   periodic_u ? center[0] : trimBounds.getMax()[0] + 0.25,
                                   periodic_u ? trimBounds.getMax()[1] + 0.25 : center[1]);
+      }
+    }
+  }
+}
+
+TEST(quest_step_reader, periodic_bspline_hole_crossing_seam)
+{
+  constexpr double tolerance = 1e-10;
+  for(bool periodic_u : {true, false})
+  {
+    auto face = step::makeCylinderWithSeamCrossingHole(periodic_u);
+    ASSERT_TRUE(BRepLib::BuildCurves3d(face, tolerance));
+    for(bool reversed : {false, true})
+    {
+      SCOPED_TRACE(axom::fmt::format("periodic_u={} reversed={}", periodic_u, reversed));
+      quest::STEPReader reader;
+      TopoDS_Face sourceFace;
+      ASSERT_NO_FATAL_FAILURE(roundTripFace(face, reversed, reader, sourceFace));
+      ASSERT_TRUE(BRepCheck_Analyzer(sourceFace).IsValid());
+      EXPECT_EQ(reader.patchWasOriginallyPeriodic_u(0), periodic_u);
+      EXPECT_EQ(reader.patchWasOriginallyPeriodic_v(0), !periodic_u);
+
+      const auto& patch = reader.getPatchArray()[0];
+      ASSERT_EQ(patch.getNumTrimmingCurves(), 8);
+      expectTrimGaps(patch, reader.getTrimmingCurveWireIds(0), 0., 0., tolerance);
+
+      // Both wires can close even if the hole has shifted by a whole period.
+      // Check material and hole winding on both sides of the original seam.
+      const double seam = periodic_u ? (patch.getMinKnot_u() + patch.getMaxKnot_u()) * .5
+                                     : (patch.getMinKnot_v() + patch.getMaxKnot_v()) * .5;
+      for(double side : {-1., 1.})
+      {
+        const double material = seam + side * 1.5;
+        const double hole = seam + side * .5;
+        if(periodic_u)
+        {
+          expectPositiveTrimWinding(patch, material, 1., hole, 1.);
+        }
+        else
+        {
+          expectPositiveTrimWinding(patch, 1., material, 1., hole);
+        }
       }
     }
   }
