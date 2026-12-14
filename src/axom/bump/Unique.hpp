@@ -209,24 +209,53 @@ struct Unique<axom::SEQ_EXEC, KeyType>
                       axom::Array<axom::IndexType>& sindices,
                       int allocator_id = axom::execution_space<axom::SEQ_EXEC>::allocatorID())
   {
-    // Make unique values and store the indices.
-    std::unordered_map<KeyType, axom::IndexType> unique_map;
+    execute(keys_orig_view, skeys, sindices, nullptr, allocator_id);
+  }
+
+  /*!
+   * \brief Make unique keys and also return the position of each input key in \a skeys.
+   *
+   * \param[out] uniqueIndexOfKey If not null, resized to the number of input keys so that
+   *              \c skeys[(*uniqueIndexOfKey)[i]] == keys_orig_view[i].
+   *              This replaces a binary search of \a skeys per key.
+   */
+  static void execute(const axom::ArrayView<KeyType>& keys_orig_view,
+                      axom::Array<KeyType>& skeys,
+                      axom::Array<axom::IndexType>& sindices,
+                      axom::Array<axom::IndexType>* uniqueIndexOfKey,
+                      int allocator_id)
+  {
+    const int allocatorID = allocator_id;
     const axom::IndexType n = keys_orig_view.size();
-    unique_map.reserve(static_cast<std::size_t>(n));
+
+    // Give each distinct key a slot in order of first occurrence.
+    // Optionally record each input key's slot, to be renumbered below by sorted position.
+    std::unordered_map<KeyType, axom::IndexType> slot_of_key;
+    slot_of_key.reserve(static_cast<std::size_t>(n));
+    std::vector<axom::IndexType> first_index;
+    if(uniqueIndexOfKey != nullptr)
+    {
+      *uniqueIndexOfKey =
+        axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized(), n, n, allocatorID);
+    }
     for(axom::IndexType index = 0; index < n; ++index)
     {
-      const auto k = keys_orig_view[index];
-      if(unique_map.find(k) == unique_map.end())
+      const auto [it, inserted] =
+        slot_of_key.try_emplace(keys_orig_view[index],
+                                static_cast<axom::IndexType>(first_index.size()));
+      if(inserted)
       {
-        unique_map[k] = index;
+        first_index.push_back(index);
+      }
+      if(uniqueIndexOfKey != nullptr)
+      {
+        (*uniqueIndexOfKey)[index] = it->second;
       }
     }
 
-    // Store the unordered_map into a vector.
-    std::vector<std::pair<KeyType, axom::IndexType>> unique_vector(unique_map.begin(),
-                                                                   unique_map.end());
-
-    // Sort the vector by the keys.
+    // Sort the (key, slot) pairs by key.
+    std::vector<std::pair<KeyType, axom::IndexType>> unique_vector(slot_of_key.begin(),
+                                                                   slot_of_key.end());
     std::sort(unique_vector.begin(),
               unique_vector.end(),
               [](const std::pair<KeyType, axom::IndexType>& a,
@@ -234,15 +263,25 @@ struct Unique<axom::SEQ_EXEC, KeyType>
 
     // Allocate the output arrays and populate them
     const axom::IndexType newsize = unique_vector.size();
-    const int allocatorID = allocator_id;
     skeys = axom::Array<KeyType>(axom::ArrayOptions::Uninitialized(), newsize, newsize, allocatorID);
     sindices =
       axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized(), newsize, newsize, allocatorID);
 
     for(axom::IndexType index = 0; index < newsize; ++index)
     {
+      const auto slot = unique_vector[index].second;
       skeys[index] = unique_vector[index].first;
-      sindices[index] = unique_vector[index].second;
+      sindices[index] = first_index[slot];
+      // Reuse first_index to map a slot to its sorted position.
+      first_index[slot] = index;
+    }
+
+    if(uniqueIndexOfKey != nullptr)
+    {
+      for(axom::IndexType index = 0; index < n; ++index)
+      {
+        (*uniqueIndexOfKey)[index] = first_index[(*uniqueIndexOfKey)[index]];
+      }
     }
   }
 };
