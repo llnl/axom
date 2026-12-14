@@ -10,6 +10,7 @@
 #include "axom/mint.hpp"
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
+#include "axom/quest/io/internal/STEPReaderConversion.hpp"
 #include "quest_step_reader_geometry.hpp"
 
 #include "gtest/gtest.h"
@@ -36,6 +37,7 @@
 #include "opencascade/TopoDS_Face.hxx"
 #include "opencascade/gp_Ax1.hxx"
 #include "opencascade/gp_Trsf.hxx"
+#include "opencascade/gp_Vec2d.hxx"
 
 #include <algorithm>
 #include <cmath>
@@ -914,6 +916,41 @@ TEST(quest_step_reader, wrapped_periodic_lines_and_ellipses)
       ASSERT_EQ(reader.getPatchArray()[0].getNumTrimmingCurves(),
                 ellipseSegments == 0 ? 8 : ellipseSegments + 3);
       expectSingleWireTrimGeometry(reader, 0, sourceFace);
+    }
+  }
+}
+
+TEST(quest_step_reader, unwrap_periodic_spline_without_refinement)
+{
+  for(bool periodic_u : {true, false})
+  {
+    SCOPED_TRACE(periodic_u);
+    const auto surface = step::makeSplineCylinder(2.);
+    if(!periodic_u)
+    {
+      surface->ExchangeUV();
+    }
+    const auto source = BRepBuilderAPI_MakeFace(surface, 0.25, 1.25, 0.25, 1.25, 1e-7).Face();
+    quest::internal::NurbsConversion conversion(source);
+    const auto face = TopoDS::Face(conversion.convertedShape(source));
+    const auto spline = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+    ASSERT_FALSE(spline.IsNull());
+
+    // Shift one converted pcurve after import, since STEP transfer can heal the gap.
+    // Its 3D image is unchanged, but its UV endpoints no longer meet its neighbors.
+    TopExp_Explorer edges(face, TopAbs_EDGE);
+    ASSERT_TRUE(edges.More());
+    double first, last;
+    const auto curve = BRep_Tool::CurveOnSurface(TopoDS::Edge(edges.Current()), face, first, last);
+    ASSERT_FALSE(curve.IsNull());
+    curve->Translate(periodic_u ? gp_Vec2d(2 * spline->UPeriod(), 0.)
+                                : gp_Vec2d(0., -2 * spline->VPeriod()));
+
+    const auto trims = conversion.collectPcurves(0, source, face, spline);
+    ASSERT_EQ(trims.size(), 4);
+    for(int i = 0; i < trims.size(); ++i)
+    {
+      EXPECT_LT(trims[i].end().Distance(trims[(i + 1) % trims.size()].start()), 1e-7);
     }
   }
 }

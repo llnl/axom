@@ -388,14 +388,12 @@ bool spansFullPeriods(const opencascade::handle<Geom_RectangularTrimmedSurface>&
     (!vPeriodic || spansPeriod(v0, v1, seamV, basis->VPeriod()));
 }
 
-/// True when \a source_face lies on a full-period trim of a spline surface.
+/// True when \a source is a full-period trim of a spline surface.
 /// convertFullPeriodSurface copies the spline basis without changing its parameterization,
 /// so the source pcurves remain valid.
-bool isFullPeriodSplineTrim(const TopoDS_Face& source_face)
+bool isFullPeriodSplineTrim(const opencascade::handle<Geom_Surface>& source)
 {
-  TopLoc_Location location;
-  const auto trimmed = opencascade::handle<Geom_RectangularTrimmedSurface>::DownCast(
-    BRep_Tool::Surface(source_face, location));
+  const auto trimmed = opencascade::handle<Geom_RectangularTrimmedSurface>::DownCast(source);
   return spansFullPeriods(trimmed) &&
     trimmed->BasisSurface()->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
 }
@@ -639,27 +637,20 @@ private:
   TopTools_MapOfShape m_periodicFaces;
 };
 
-/// Whether pcurves on \a surface need checking against their source edges.
-/// Open Cascade reparameterizes analytic periodic surfaces and rebuilds their pcurves.
-/// Source spline surfaces keep their parameterization and pcurves.
-bool needsPcurveRepair(const opencascade::handle<Geom_BSplineSurface>& surface,
-                       const TopoDS_Face& source_face)
-{
-  TopLoc_Location sourceLocation;
-  return (surface->IsUPeriodic() || surface->IsVPeriodic()) &&
-    !BRep_Tool::Surface(source_face, sourceLocation)->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
-}
-
-/// Shifts each pcurve by whole periods to meet the previous edge in its wire.
-/// Repaired pcurves can lie in different periods.
-void unwrapLoops(axom::ArrayView<const PreparedPcurve> curves,
+/// Keep each wire's first pcurve in place and align successive edges by whole periods.
+void unwrapWires(axom::ArrayView<const PreparedPcurve> curves,
                  const opencascade::handle<Geom_BSplineSurface>& surface)
 {
   for(int i = 1; i < curves.size(); ++i)
   {
-    if(curves[i].wireIndex == curves[i - 1].wireIndex)
+    if(curves[i].wireIndex != curves[i - 1].wireIndex)
     {
-      curves[i].curve->Translate(periodShift(curves[i].start(), curves[i - 1].end(), surface));
+      continue;
+    }
+    const auto shift = periodShift(curves[i].start(), curves[i - 1].end(), surface);
+    if(shift.SquareMagnitude() > 0.)
+    {
+      curves[i].curve->Translate(shift);
     }
   }
 }
@@ -688,10 +679,16 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(
   TopoDS_Face face,
   const opencascade::handle<Geom_BSplineSurface>& surface) const
 {
-  const bool repair = needsPcurveRepair(surface, source_face);
   source_face.Orientation(TopAbs_FORWARD);
   face.Orientation(TopAbs_FORWARD);
-  const bool useSourcePcurves = isFullPeriodSplineTrim(source_face);
+
+  TopLoc_Location location;
+  const auto& source = BRep_Tool::Surface(source_face, location);
+  const bool useSourcePcurves = isFullPeriodSplineTrim(source);
+  const bool periodic = surface->IsUPeriodic() || surface->IsVPeriodic();
+  // Native spline surfaces keep their parameterization through conversion.
+  const bool refine = periodic && !source->IsKind(STANDARD_TYPE(Geom_BSplineSurface));
+
   axom::Array<PreparedPcurve> curves;
   int wireIndex = 0;
   for(TopExp_Explorer wireExp(source_face, TopAbs_WIRE); wireExp.More(); wireExp.Next(), ++wireIndex)
@@ -715,7 +712,7 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(
       const bool reversed = edge.Orientation() == TopAbs_REVERSED;
       double first, last;
       // Reuse source pcurves on full-period spline trims. Open Cascade's fitted pcurves
-      // can leave the UV domain. The repair below still checks against the source edge.
+      // can leave the UV domain. Refinement still checks against the source edge.
       const auto pcurve = useSourcePcurves
         ? BRep_Tool::CurveOnSurface(source_edge, source_face, first, last)
         : BRep_Tool::CurveOnSurface(edge, face, first, last);
@@ -731,7 +728,7 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(
 
       // Trim to the edge's interval without shifting periodic parameters.
       auto spline = trimPcurve(pcurve, first, last);
-      if(repair)
+      if(refine)
       {
         spline = refinePeriodicPcurve(spline, surface, source_edge, source_face);
       }
@@ -746,9 +743,11 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(
                         edgeIndex,
                         expected_edges));
   }
-  if(repair)
+
+  // Even pcurves that match their 3D edges can occupy different periods in UV.
+  if(periodic)
   {
-    unwrapLoops(curves.view(), surface);
+    unwrapWires(curves.view(), surface);
   }
   return curves;
 }
