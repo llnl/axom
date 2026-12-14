@@ -53,8 +53,9 @@ public:
   /*!
    * \brief Read the STEP file provided by \a setFileName()
    *
-   * \param[in] validate Logs validation checks, sampled UV containment,
-   *  and trimming curve gaps, when true.
+   * \param[in] validate When true, check the converted BRep, compare periodic
+   *  surfaces before and after clamping, and check the exported trims for
+   *  sampled UV containment and endpoint gaps.
    *
    * \note UV checks use an absolute tolerance of 1e-7 on the exported patches.
    *
