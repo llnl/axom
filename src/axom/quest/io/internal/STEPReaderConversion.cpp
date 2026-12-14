@@ -11,6 +11,7 @@
 #include "axom/slic.hpp"
 
 #include "opencascade/BRep_Tool.hxx"
+#include "opencascade/BRepAdaptor_Curve.hxx"
 #include "opencascade/BRepTools_NurbsConvertModification.hxx"
 #include "opencascade/BRepTools.hxx"
 #include "opencascade/BRepTools_WireExplorer.hxx"
@@ -195,7 +196,7 @@ public:
   { }
 
   // Keep the current pcurve unless a replacement meets the source tolerance.
-  Pcurve refine(const Pcurve& curve) const
+  Pcurve refine(const Pcurve& curve, const TopoDS_Edge& edge, const TopoDS_Face& face) const
   {
     try
     {
@@ -203,10 +204,27 @@ public:
       {
         return curve;
       }
-      const bool retryIntervals = m_source.curve->IsKind(STANDARD_TYPE(Geom_BSplineCurve)) &&
-        spansMultiplePeriods(m_surface, pcurveControlBounds(curve));
-      const auto candidate = project(curve->Value(curve->FirstParameter()), retryIntervals);
-      return candidate.IsNull() ? curve : candidate;
+      const auto start = curve->Value(curve->FirstParameter());
+      const bool isSpline = m_source.curve->IsKind(STANDARD_TYPE(Geom_BSplineCurve));
+      const bool retryIntervals =
+        isSpline && spansMultiplePeriods(m_surface, pcurveControlBounds(curve));
+      const auto candidate = project(start, retryIntervals);
+      if(!candidate.IsNull())
+      {
+        return candidate;
+      }
+
+      // A fitted 3D spline can miss its own face by more than the edge tolerance.
+      // In that case, project the source pcurve evaluated on its original face.
+      if(isSpline && BRep_Tool::SameParameter(edge))
+      {
+        const auto onFace = projectCurve(new BRepAdaptor_Curve(edge, face), start);
+        if(!onFace.IsNull() && matchesEndpoints(onFace))
+        {
+          return onFace;
+        }
+      }
+      return curve;
     }
     catch(const Standard_Failure&)
     {
@@ -216,47 +234,61 @@ public:
 
   Pcurve project(const gp_Pnt2d& oldStart, bool retryIntervals = false) const
   {
+    const opencascade::handle<GeomAdaptor_Curve> source =
+      new GeomAdaptor_Curve(m_source.curve, m_source.first, m_source.last);
+    const auto candidate = projectCurve(source, oldStart);
+    if(candidate.IsNull() && retryIntervals)
+    {
+      return validatedProjection(projectIntervals(oldStart), *source);
+    }
+    return candidate;
+  }
+
+private:
+  Pcurve projectCurve(const opencascade::handle<Adaptor3d_Curve>& source, const gp_Pnt2d& oldStart) const
+  {
     // Bound the projection search by the source tolerance used to accept the pcurve.
     // Open Cascade defaults to a much larger distance and can spend time fitting invalid guesses.
     ProjLib_ProjectedCurve projection;
     projection.Load(new GeomAdaptor_Surface(m_surface));
     projection.Load(std::max(1e-10, m_tolerance * .05));
     projection.SetMaxDist(m_tolerance);
-    projection.Perform(new GeomAdaptor_Curve(m_source.curve, m_source.first, m_source.last));
+    projection.Perform(source);
     const auto projected = projection.BSpline();
     if(projected.IsNull())
     {
       return {};
     }
 
-    const auto whole = trimPcurve(projected, m_source.first, m_source.last);
+    const auto whole = trimPcurve(projected, source->FirstParameter(), source->LastParameter());
     alignPeriodicPcurve(whole, oldStart, m_surface);
-    const auto candidate = validatedProjection(whole);
-    if(candidate.IsNull() && retryIntervals)
-    {
-      return validatedProjection(projectIntervals(oldStart));
-    }
-    return candidate;
+    return validatedProjection(whole, *source);
   }
 
-private:
   gp_Pnt pointOnSurface(const Pcurve& curve, double t) const
   {
     const auto uv = curve->Value(t);
     return m_surface->Value(uv.X(), uv.Y());
   }
 
-  bool needsRefinement(const Pcurve& curve) const
+  bool matchesEndpoints(const Pcurve& curve) const
   {
     // Endpoints must match in order even when the parameterizations differ.
     const auto start = m_source.curve->Value(m_source.first);
     const auto end = m_source.curve->Value(m_source.last);
-    if(!pointOnSurface(curve, curve->FirstParameter()).IsEqual(start, m_tolerance) ||
-       !pointOnSurface(curve, curve->LastParameter()).IsEqual(end, m_tolerance))
+    return pointOnSurface(curve, curve->FirstParameter()).IsEqual(start, m_tolerance) &&
+      pointOnSurface(curve, curve->LastParameter()).IsEqual(end, m_tolerance);
+  }
+
+  bool needsRefinement(const Pcurve& curve) const
+  {
+    if(!matchesEndpoints(curve))
     {
       return true;
     }
 
+    const auto start = m_source.curve->Value(m_source.first);
+    const auto end = m_source.curve->Value(m_source.last);
     for(double t : pcurveSamples(curve))
     {
       const auto xyz = pointOnSurface(curve, t);
@@ -278,7 +310,7 @@ private:
   }
 
   // Projection preserves the source parameterization, so compare at matching parameters.
-  Pcurve validatedProjection(const Pcurve& candidate) const
+  Pcurve validatedProjection(const Pcurve& candidate, const Adaptor3d_Curve& source) const
   {
     if(candidate.IsNull())
     {
@@ -286,7 +318,7 @@ private:
     }
     for(double t : pcurveSamples(candidate))
     {
-      if(!pointOnSurface(candidate, t).IsEqual(m_source.curve->Value(t), m_tolerance))
+      if(!pointOnSurface(candidate, t).IsEqual(source.Value(t), m_tolerance))
       {
         return {};
       }
@@ -357,7 +389,8 @@ opencascade::handle<Geom2d_BSplineCurve> refinePeriodicPcurve(
   {
     return curve;
   }
-  return PeriodicPcurveProjector(original, surface, pcurveTolerance(sourceEdge, sourceFace)).refine(curve);
+  const PeriodicPcurveProjector projector(original, surface, pcurveTolerance(sourceEdge, sourceFace));
+  return projector.refine(curve, sourceEdge, sourceFace);
 }
 
 /// True when conversion closed a periodic direction of \a source but dropped its periodic basis.

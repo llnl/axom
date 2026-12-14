@@ -336,10 +336,10 @@ void readStepReference(const std::string& path, STEPControl_Reader& reader, doub
 }
 
 // Import face \a index of the source geometry, for comparison with Axom's exported trims.
-void readReferenceFace(const std::string& path, TopoDS_Face& face, int index = 0)
+void readReferenceFace(const std::string& path, TopoDS_Face& face, int index = 0, double lengthUnit = 0.)
 {
   STEPControl_Reader reader;
-  ASSERT_NO_FATAL_FAILURE(readStepReference(path, reader));
+  ASSERT_NO_FATAL_FAILURE(readStepReference(path, reader, lengthUnit));
   TopExp_Explorer faces(reader.OneShape(), TopAbs_FACE);
   for(int i = 0; i < index && faces.More(); ++i)
   {
@@ -1208,6 +1208,41 @@ TEST(quest_step_reader, conical_ring_with_offset_rims)
       EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
       expectSingleWireTrimGeometry(reader, 0, sourceFace);
     }
+  }
+}
+
+TEST(quest_step_reader, plate_periodic_wire)
+{
+  // The 3D spline on this rim misses the cylinder by slightly more than its edge tolerance. 
+  // Keeping its converted pcurve left a gap of 0.027 in u.
+  constexpr int index = 1133;
+  TopoDS_Face source;
+  ASSERT_NO_FATAL_FAILURE(readReferenceFace(stepFilePath("plate.step"), source, index, 1000.));
+  quest::internal::NurbsConversion conversion(source);
+  const auto face = TopoDS::Face(conversion.convertedShape(source));
+  const auto surface = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+  ASSERT_FALSE(surface.IsNull());
+  ASSERT_TRUE(surface->IsUPeriodic());
+  const auto trims = conversion.collectPcurves(index, source, face, surface);
+  ASSERT_EQ(trims.size(), 9);
+
+  // Compare in source traversal order, before STEPReader reverses the face.
+  source.Orientation(TopAbs_FORWARD);
+  TopExp_Explorer wires(source, TopAbs_WIRE);
+  ASSERT_TRUE(wires.More());
+  BRepTools_WireExplorer edges(TopoDS::Wire(wires.Current()), source);
+  for(int i = 0; i < trims.size(); ++i, edges.Next())
+  {
+    SCOPED_TRACE(i);
+    ASSERT_TRUE(edges.More());
+    const auto end = trims[i].end();
+    EXPECT_LT(end.Distance(trims[(i + 1) % trims.size()].start()), 1e-7);
+    double first, last;
+    const auto curve = BRep_Tool::Curve(edges.Current(), first, last);
+    ASSERT_FALSE(curve.IsNull());
+    const auto expected =
+      curve->Value(edges.Current().Orientation() == TopAbs_REVERSED ? first : last);
+    EXPECT_LT(surface->Value(end.X(), end.Y()).Distance(expected), 1e-7);
   }
 }
 
