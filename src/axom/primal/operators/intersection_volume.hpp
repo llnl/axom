@@ -65,6 +65,10 @@ AXOM_HOST_DEVICE T intersection_volume(const Sphere<T, 3>& sphere, const Tetrahe
                                                              vertices[3]};
   const auto normalizedTet = detail::sphere_tet::makeTetCache(normalizedGeometry);
   const double normalizedVolume = detail::sphere_tet::unitSphereTetOverlap(normalizedTet);
+  if(normalizedVolume == 0.0)
+  {
+    return T {};
+  }
   return static_cast<T>(normalizedVolume * radius * radius * radius);
 }
 
