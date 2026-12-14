@@ -618,7 +618,14 @@ TEST(quest_step_reader, repeated_reads)
       ASSERT_EQ(reader.numPatches(), test_case.patches);
       ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
       EXPECT_FALSE(reader.getFileUnits().empty());
-      EXPECT_FALSE(reader.getBRepStats().empty());
+      const auto stats = reader.getBRepStats();
+      const auto totals =
+        axom::fmt::format("Mesh has {} patches with a total of {} trimming curves",
+                          test_case.patches,
+                          test_case.patches * test_case.trims_per_patch);
+      EXPECT_NE(stats.find(totals), std::string::npos) << stats;
+      EXPECT_EQ(stats.find("originally periodic in u") != std::string::npos, test_case.periodic_u)
+        << stats;
       EXPECT_TRUE(reader.getBRepBoundingBox().isValid());
       for(int i = 0; i < reader.numPatches(); ++i)
       {
