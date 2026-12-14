@@ -624,6 +624,14 @@ template <typename ExecSpace,
           bool AllowEdgePointConversion = true>
 class TableBasedExtractor
 {
+  //! True when ExecSpace is OpenMP, which uses the serial Unique specialization.
+  static constexpr bool IsOpenMP =
+#if defined(AXOM_RUNTIME_POLICY_USE_OPENMP)
+    std::is_same_v<ExecSpace, axom::OMP_EXEC>;
+#else
+    false;
+#endif
+
   /*!
    * \brief Use the edge-only path for SEQ cuts without edge point conversion.
    *
@@ -917,34 +925,33 @@ public:
     // Make the blend groups unique
     axom::Array<KeyType> uNames;
     axom::Array<axom::IndexType> uIndices;
+    axom::Array<axom::IndexType> uniqueIndexOfGroup;
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
     axom::Array<KeyType> newUniqueNames;
     axom::Array<axom::IndexType> newUniqueIndices;
 #endif
     {
       AXOM_ANNOTATE_SCOPE("unique");
-#if defined(AXOM_RUNTIME_POLICY_USE_OPENMP)
-      if constexpr(std::is_same_v<ExecSpace, axom::OMP_EXEC>)
+      if constexpr(UsesOnlyEdgePoints)
       {
-        // The serial version Unique specialization is faster
+        // The unique names are not filtered below, so record each blend group's
+        // unique index now. makeTopology then skips a binary search per point.
         axom::bump::Unique<axom::SEQ_EXEC, KeyType>::execute(builder.blendNames(),
                                                              uNames,
                                                              uIndices,
+                                                             &uniqueIndexOfGroup,
                                                              allocatorID);
+        builder.setUniqueIndexOfGroup(uniqueIndexOfGroup.view());
       }
       else
       {
-        axom::bump::Unique<ExecSpace, KeyType>::execute(builder.blendNames(),
-                                                        uNames,
-                                                        uIndices,
-                                                        allocatorID);
+        // OpenMP also uses the serial Unique specialization, which is faster.
+        using UniqueExecSpace = std::conditional_t<IsOpenMP, axom::SEQ_EXEC, ExecSpace>;
+        axom::bump::Unique<UniqueExecSpace, KeyType>::execute(builder.blendNames(),
+                                                              uNames,
+                                                              uIndices,
+                                                              allocatorID);
       }
-#else
-      axom::bump::Unique<ExecSpace, KeyType>::execute(builder.blendNames(),
-                                                      uNames,
-                                                      uIndices,
-                                                      allocatorID);
-#endif
       builder.setUniqueNames(uNames.view(), uIndices.view());
 
 #if defined(AXOM_REDUCE_BLEND_GROUPS)

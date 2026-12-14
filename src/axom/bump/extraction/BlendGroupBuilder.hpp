@@ -76,6 +76,7 @@ public:
 
     axom::ArrayView<KeyType>   m_blendUniqueNamesView {};   // Unique names of blend groups.
     axom::ArrayView<IndexType> m_blendUniqueIndicesView {}; // Indices of the unique names in blend group definitions.
+    axom::ArrayView<IndexType> m_uniqueIndexOfGroupView {}; // Optional: unique name index of each blend group.
     // clang-format on
   };
 
@@ -178,6 +179,17 @@ public:
   {
     m_state.m_blendUniqueNamesView = uniqueNames;
     m_state.m_blendUniqueIndicesView = uniqueIndices;
+  }
+
+  /*!
+   * \brief Set the unique name index of every blend group, so lookups skip the binary search.
+   *
+   * \param uniqueIndexOfGroup View with one entry per blend group, indexing the unique names.
+   * \note The view must match the current unique names. Do not use it with filterUnique().
+   */
+  void setUniqueIndexOfGroup(const axom::ArrayView<IndexType>& uniqueIndexOfGroup)
+  {
+    m_state.m_uniqueIndexOfGroupView = uniqueIndexOfGroup;
   }
 
   /*!
@@ -329,6 +341,10 @@ public:
     AXOM_HOST_DEVICE
     inline IndexType uniqueBlendGroupIndex() const
     {
+      if(!m_state->m_uniqueIndexOfGroupView.empty())
+      {
+        return m_state->m_uniqueIndexOfGroupView[m_blendGroupId];
+      }
       return axom::utilities::binary_search(m_state->m_blendUniqueNamesView, name());
     }
 
