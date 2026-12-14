@@ -133,9 +133,9 @@ struct MiniTriangleGWN3D
 ::testing::AssertionResult checkSinglePatchOrientation(const primal::NURBSPatch<double, 3>& patch,
                                                        int idx)
 {
-  // Sample the net trim winding, including clockwise hole boundaries. Open trims
-  // can have fractional winding, so test the sign of the rounded value and report
-  // departures from integers separately as closure diagnostics.
+  // Clockwise holes subtract from the net winding.
+  // Round before checking the sign because open wires can give fractional values.
+  // Report the rounding error separately to flag possible gaps.
 
   constexpr int npts = 10;
   double u_pts[npts], v_pts[npts];
@@ -880,7 +880,7 @@ TEST(quest_step_reader, wrapped_periodic_lines_and_ellipses)
     int ellipseSegments;
     double fileTolerance;
   };
-  // Zero ellipse segments makes a stepped rim with two straight edges.
+  // With no ellipse segments, two straight edges form a step in the rim.
   // The ellipse cases cover both tight source tolerances and accepted projections.
   const axom::Array<TestCase> cases = {{0, 1e-7}, {1, 1e-7}, {1, 1e-5}, {2, 1e-5}};
   for(const auto& testCase : cases)
@@ -1188,10 +1188,10 @@ TEST(quest_step_reader, periodic_analytic_cone)
 
 TEST(quest_step_reader, conical_ring_with_offset_rims)
 {
-  // A conical ring bounded by two full circles that start away from the cone's seam,
-  // as in ABC model 00010323. STEP import splits the circles at the seam and adds a short
-  // linear B-spline seam edge. Its converted pcurve can sit on the wrong side of the seam,
-  // where samples have no nearest point on the edge; the check must still measure them.
+  // As in ABC model 00010323, both circles start away from the cone's seam.
+  // STEP import splits them at the seam and adds a short linear B-spline edge.
+  // If its pcurve lands on the wrong side of the seam, projection can miss
+  // the edge. The distance check must still compare samples to the endpoints.
   constexpr double period = 2 * std::numbers::pi;
   for(double bottomStart : {0.25 * period, 0.5 * period})
   {
@@ -1337,9 +1337,9 @@ TEST(quest_step_reader, stored_full_period_trim_fixtures)
 
 TEST(quest_step_reader, stored_periodic_segment_fixture)
 {
-  // One face pruned from ABC model 8333. Its spline surface is periodic in v, with degree 3
-  // and end knots of multiplicity 2. Geom_BSplineSurface::Segment reads past its pole array
-  // when it opens this surface, so clamping with it gave control points that changed per run.
+  // This face from ABC model 8333 is periodic in v, with degree 3 and end knots
+  // of multiplicity 2. When Geom_BSplineSurface::Segment opens this surface,
+  // it can read past the pole array and produce different control points on each run.
   const auto path = stepFilePath("periodic_segment_spline.step");
   ASSERT_TRUE(fs::pathExists(path)) << "Missing STEP regression fixture: " << path;
   // The model is in metres. Keep that unit for the reference, as STEPReader does.

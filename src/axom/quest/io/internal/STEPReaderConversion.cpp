@@ -178,8 +178,9 @@ struct EdgeCurve
   double first {}, last {};
 };
 
-/// Project and validate pcurves against one source edge and one periodic surface.
-/// Existing pcurves may use different parameters; new projections must match the source edge.
+/// Check how closely a pcurve follows its source edge on a periodic surface.
+/// Existing pcurves can use different parameters. New projections must match
+/// the source edge at the same parameter values.
 class PeriodicPcurveProjector
 {
   using Pcurve = opencascade::handle<Geom2d_BSplineCurve>;
@@ -193,7 +194,7 @@ public:
     , m_tolerance(tolerance)
   { }
 
-  // Keep the converted pcurve unless a replacement passes the source tolerance.
+  // Keep the current pcurve unless a replacement meets the source tolerance.
   Pcurve refine(const Pcurve& curve) const
   {
     try
@@ -442,24 +443,13 @@ opencascade::handle<Geom_BSplineSurface> convertFullPeriodSurface(
   return GeomConvert::SurfaceToBSplineSurface(strip);
 }
 
-// NewCurve2d supplies pcurves for the converted shape used by getTriangleMesh.
-// These must match the converted 3D edge's parameterization.
-// For circles, ellipses and lines on wrapped periodic faces, it first tries direct projection.
-// For spline curves on spline surfaces, it reuses the source pcurve.
-// Otherwise it uses Open Cascade's conversion.
+// Open Cascade can turn a periodic surface into a closed, nonperiodic spline.
+// Preserve the periodic basis so pcurve projection can cross the seam.
 //
-// collectPcurves supplies trims for Axom's patches, which need only the pcurve's geometric image.
-// For full-period spline trims, it uses the source pcurve. Otherwise it uses the converted pcurve.
-// On analytic periodic surfaces and trimmed periodic splines, it checks that pcurve
-// against the source edge tolerance.
-// If that fails, it tries projecting the source edge onto the converted surface.
-// For trims spanning multiple periods, it may retry the projection per C1 interval.
-// If no projection passes the tolerance check, it keeps the selected pcurve.
-// These projections use the source edge's parameterization, so they cannot replace
-// the pcurves in the converted shape.
-
-// Open Cascade can convert an analytic periodic surface to a closed, nonperiodic spline.
-// Preserve its periodic basis so pcurve projection can cross the seam.
+// NewCurve2d supplies pcurves for triangulation. Each pcurve must match the
+// converted 3D edge at every parameter value. Axom trims only need to trace
+// the same path, so collectPcurves can project the source edge even when
+// conversion changed its parameterization. Keep those repairs out of the BRep.
 class PeriodicNurbsModification : public BRepTools_NurbsConvertModification
 {
 public:
@@ -574,7 +564,6 @@ private:
   {
     if(wrapped)
     {
-      // Keep the converted surface's parameterization when restoring periodicity.
       const auto periodic = opencascade::handle<Geom_BSplineSurface>::DownCast(spline->Copy());
       if(lostPeriodicity(source, periodic, true))
       {

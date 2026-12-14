@@ -20,14 +20,14 @@
 namespace axom::quest
 {
 
-/*
+/*!
  * \class PSTEPReader
  *
- * \brief Parallel version of STEPReader.
+ * \brief Reads a STEP file on rank 0 and broadcasts the patches to all ranks.
  *
- * Rank 0 reads and processes the STEP file using STEPReader and then
- * broadcasts mesh-level data (triangle mesh or NURBS patches) to the
- * other ranks in the communicator.
+ * Both read() and getTriangleMesh() are collective on the reader's communicator.
+ * Only rank 0 needs to call setFileName(). It keeps the BRep and file units.
+ * Call getFileUnits(), getBRepStats() and getBRepBoundingBox() on rank 0.
  */
 class PSTEPReader : public STEPReader
 {
@@ -37,34 +37,23 @@ public:
   ~PSTEPReader() override = default;
 
   /*!
-   * \brief Reads the STEP file on rank 0, and broadcasts success or failure.
+   * \brief Calls STEPReader::read() on rank 0 and broadcasts the result.
    *
-   * On success, all ranks receive the patches, trimming curves and metadata
-   * in source face order. Faces skipped by STEPReader::read() retain an empty
-   * patch at the same index on every rank.
+   * On success, all ranks get the same patches, trims, face and wire indices,
+   * and periodicity flags. Skipped faces leave empty patches at the same
+   * indices on every rank. A failed read clears the patches on all ranks.
    *
-   * \param validate_model When true, runs OpenCascade BRep validation on rank 0
-   * \return 0 on success on all ranks, non-zero otherwise
+   * \param[in] validate_model If true, rank 0 runs the checks in STEPReader::read().
+   * \return Rank 0's read status on every rank, with 0 indicating success.
    */
   [[nodiscard]] int read(bool validate_model) override;
 
   /*!
-  * \brief Generates a triangulated representation of the STEP file as a Mint unstructured triangle mesh.
-  *
-  * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
-  *            with triangular elements approximating the STEP geometry.
-  * \param[in] linear_deflection Maximum allowed deviation between the
-  *            original geometry and the triangulated approximation.
-  * \param[in] angular_deflection Maximum allowed angular deviation (in radians)
-  *            between normals of adjacent triangles.
-  * \param[in] is_relative When false (default), linear deflection is in mesh units. When true,
-              linear deflection is relative to the local edge length of the triangles.
-  * \param[in] trimmed If true (default), the triangulation respects trimming curves.
-  *            otherwise, we triangulate the untrimmed patches. The latter is mostly to aid 
-  *            in understanding the model's patches and is not generally useful.
-  *
-  * The mesh is constructed on rank 0 and is then broadcast to the other ranks.
-  */
+   * \brief Triangulates the BRep on rank 0 and broadcasts the mesh and
+   * \c patch_index cell field to all ranks.
+   *
+   * \copydetails STEPReader::getTriangleMesh
+   */
   [[nodiscard]] int getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>* mesh,
                                     double linear_deflection = 0.1,
                                     double angular_deflection = 0.5,

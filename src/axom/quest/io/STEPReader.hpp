@@ -29,8 +29,10 @@ class StepFileProcessor;
 /*!
  * \class STEPReader
  *
- * \brief A class to help with reading a STEP file containing a parametric 
- *  BRep (Boundary Representation) consisting of trimmed NURBS patches.
+ * \brief Reads STEP faces as trimmed NURBS patches.
+ *
+ * On periodic surfaces, the reader unwraps each wire across seams before clamping the surface.
+ * The resulting patch is nonperiodic, but its UV domain can span several periods.
  */
 class STEPReader
 {
@@ -45,85 +47,87 @@ public:
   virtual ~STEPReader();
 
 public:
-  /// Sets the name of the step file to load. Must be called before \a read()
+  /// Sets the STEP file to load on the next call to read().
   void setFileName(const std::string& fileName) { m_fileName = fileName; }
 
   void setVerbosity(bool verbosity) { m_verbosity = verbosity; }
 
   /*!
-   * \brief Read the STEP file provided by \a setFileName()
+   * \brief Reads the file specified by setFileName(), replacing the current model.
    *
-   * \param[in] validate When true, check the converted BRep, compare periodic
-   *  surfaces before and after clamping, and check the exported trims for
-   *  sampled UV containment and endpoint gaps.
+   * A successful read can still leave empty entries in getPatchArray(),
+   * open wires or trims outside the patch domain.
    *
-   * \note UV checks use an absolute tolerance of 1e-7 on the exported patches.
+   * Even with validation off, the reader tries to extend the patch to cover
+   * small trim overshoots. On each side, the overshoot must exceed 1e-7 in UV
+   * and be at most 0.1% of the range in that direction. If extension fails,
+   * the reader keeps the clamped patch and its trims.
    *
-   * Validation reports problems without changing the geometry or read status.
-   * A successful read can still contain out-of-domain trims or open wires.
-   * With or without validation, the reader tries to extend a patch to enclose
-   * trims that overshoot its domain by at most 1e-3 of its range.
-   * If extension fails, the reader keeps the clamped patch and its trimming curves.
-   * Faces skipped during conversion retain their source indices as empty patches.
-   * Check \c patch.getControlPoints().empty() before evaluating a patch.
-   * Each read replaces the previous model; a failed read leaves no patches.
-   * \return 0 for a successful read; non-zero otherwise
+   * \param[in] validate If true, check the converted BRep and compare periodic
+   *   surfaces before and after clamping. Also check for gaps between successive
+   *   trim endpoints in each wire and sample the trims for points outside the
+   *   patch domain. Both UV checks use an absolute tolerance of 1e-7.
+   *   Validation reports problems without changing the geometry or return value.
+   * \return 0 on success. A nonzero return leaves the reader with no patches.
    */
   [[nodiscard]] virtual int read(bool validate);
 
-  /// Returns the file units, or an empty string if no model is loaded on this rank.
+  /// Returns the file's length unit, or an empty string if this rank has no BRep.
   std::string getFileUnits() const;
 
+  /*!
+   * \brief Returns one patch per source face, in face order.
+   *
+   * Skipped faces leave empty patches so later faces keep their indices.
+   * Use \c patch.getControlPoints().empty() to identify and skip these patches
+   * before evaluation.
+   */
   PatchArray& getPatchArray() { return m_patches; }
+
+  /// Returns the patches in source face order, including empty entries for skipped faces.
   const PatchArray& getPatchArray() const { return m_patches; }
 
   /// Returns the number of patch slots, including skipped faces.
   int numPatches() const { return m_patches.size(); }
 
-  /*!
-   * \brief Returns a 0-based patch id per entry in \a getPatchArray()
-   *
-   * This id corresponds to the face index in the input STEP file enumeration.
-   * If consumers skip patches, these ids will be non-contiguous.
-   */
+  /// Returns the zero-based source face index for each entry in getPatchArray().
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
-   * \brief Returns the 0-based wire index for each extracted trimming curve
+   * \brief Returns the wire index for each trimming curve on the patch.
    *
-   * The i-th entry corresponds to `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`
-   * and stores the 0-based wire index from the input face enumeration.
-   * Each wire's curves are contiguous and follow the wire's traversal order,
-   * including on reversed faces.
+   * Wire indices start at zero on each source face. Entry \a i identifies the
+   * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
+   * Each wire's curves are contiguous and follow traversal order, even on
+   * reversed faces. The view is empty for skipped faces and invalid indices.
    */
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in u for this patch
+  /// Returns true if the converted Open Cascade spline was periodic in u before clamping.
+  /// Returns false for skipped faces.
   bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in v for this patch
+  /// Returns true if the converted Open Cascade spline was periodic in v before clamping.
+  /// Returns false for skipped faces.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Returns some information about the loaded BRep
+  /// Returns patch and trim statistics, or an empty string if this rank has no BRep.
   std::string getBRepStats() const;
 
-  /// Returns an AABB for the loaded BRep as evaluated by Open Cascade
+  /// Returns the axis-aligned bounds of the converted BRep,
+  /// or an invalid bounding box if this rank has no BRep.
   axom::primal::BoundingBox<double, 3> getBRepBoundingBox(bool useTriangulation = false) const;
 
   /*!
-   * \brief Generates a triangulated representation of the STEP file as a Mint unstructured triangle mesh.
+   * \brief Triangulates the converted BRep and records each triangle's face index
+   *  in the \c patch_index cell field.
    *
-   * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
-   *            with triangular elements approximating the STEP geometry.
-   * \param[in] linear_deflection Maximum allowed deviation between the
-   *            original geometry and the triangulated approximation.
-   * \param[in] angular_deflection Maximum allowed angular deviation (in radians)
-   *            between normals of adjacent triangles.
-   * \param[in] is_relative When false (default), linear deflection is in mesh units. When true,
-                linear deflection is relative to the local edge length of the triangles.
-   * \param[in] trimmed If true (default), the triangulation respects trimming curves.
-   *            otherwise, we triangulate the untrimmed patches. The latter is mostly to aid 
-   *            in understanding the model's patches and is not generally useful.
+   * \param[inout] mesh Empty Mint triangle mesh to fill.
+   * \param[in] linear_deflection Maximum deviation from the geometry.
+   * \param[in] angular_deflection Maximum angular deviation in radians.
+   * \param[in] is_relative If true, scale the linear deflection by the local edge length.
+   *   Otherwise, use model units.
+   * \param[in] trimmed If false, triangulate each underlying surface over its full domain.
    */
   [[nodiscard]] virtual int getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>* mesh,
                                             double linear_deflection = 0.1,

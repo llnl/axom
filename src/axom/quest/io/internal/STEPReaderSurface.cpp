@@ -64,9 +64,8 @@ BBox2D surfaceBounds(const opencascade::handle<Geom_BSplineSurface>& surface)
   return BBox2D(lo, hi);
 }
 
-/// Chooses u/v bounds that enclose the trims, keeping the native period if it fits.
-/// Otherwise, centers a period on the trims or expands the bounds to span them.
-/// Nonperiodic directions keep their native bounds.
+/// Adjust only periodic directions where the trims exceed the native bounds.
+/// Center one period on the trims or use their full span if wider.
 BBox2D chooseWindow(const opencascade::handle<Geom_BSplineSurface>& surface,
                     axom::ArrayView<const PreparedPcurve> curves,
                     int patchIndex)
@@ -290,8 +289,7 @@ opencascade::handle<Geom_BSplineSurface> clampToBounds(
   return clamped;
 }
 
-/// True when the knots of \a surface end with full multiplicity in both directions.
-/// Axom's NURBSPatch requires this; Open Cascade does not.
+/// Axom's NURBSPatch requires full knot multiplicity at both ends of u and v.
 bool hasClampedKnots(const opencascade::handle<Geom_BSplineSurface>& surface)
 {
   return surface->UMultiplicity(1) == surface->UDegree() + 1 &&
@@ -300,9 +298,9 @@ bool hasClampedKnots(const opencascade::handle<Geom_BSplineSurface>& surface)
     surface->VMultiplicity(surface->NbVKnots()) == surface->VDegree() + 1;
 }
 
-/// Clamps a periodic \a surface to \a bounds and retries with
-/// its native domain on failure. Clamps a nonperiodic surface to its own domain
-/// when its end knots lack full multiplicity, and otherwise returns it unchanged.
+/// Clamp periodic surfaces to \a bounds and retry with the native domain on failure.
+/// Nonperiodic surfaces keep their domain. Clamp them only if their end knots
+/// lack full multiplicity.
 opencascade::handle<Geom_BSplineSurface> clampToWindow(
   const opencascade::handle<Geom_BSplineSurface>& surface,
   const BBox2D& bounds,
@@ -337,9 +335,8 @@ opencascade::handle<Geom_BSplineSurface> clampToWindow(
 // Largest overshoot of the trims, as a fraction of the patch's range, that extendToTrims repairs.
 constexpr double MaxExtensionFraction = 1e-3;
 
-/// Returns a copy of the clamped, nonperiodic \a surface whose domain is \a domain,
-/// which contains the surface's own. The copy agrees with \a surface on its domain.
-/// Beyond an end, it continues the polynomial of the end span.
+/// Extend a copy of the clamped surface to the larger \a domain. Continue
+/// the polynomial of each end span to preserve the geometry on the original domain.
 opencascade::handle<Geom_BSplineSurface> extendDomain(
   const opencascade::handle<Geom_BSplineSurface>& surface,
   const BBox2D& domain)

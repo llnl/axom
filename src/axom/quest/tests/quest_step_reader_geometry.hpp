@@ -74,8 +74,8 @@ inline Handle(Geom2d_BSplineCurve)
   return new Geom2d_BSplineCurve(poles, knots, mults, 1);
 }
 
-// Both rectangles straddle the cylinder seam. Start the clockwise hole opposite
-// the outer wire's start, more than half a period away in the periodic direction.
+// Both rectangles straddle the cylinder seam. The clockwise hole starts
+// more than half a period from the start of the outer wire.
 inline TopoDS_Face makeCylinderWithSeamCrossingHole(bool periodic_u)
 {
   const auto surface = makeSplineCylinder(2.);
@@ -189,8 +189,8 @@ inline void makeCylinderWithAnalyticRims(int ellipseSegments, TopoDS_Face& face)
   ASSERT_NO_FATAL_FAILURE(addEdge(bottom, surface->VIso(0.1), cut, cut + period));
   if(ellipseSegments == 0)
   {
-    // The two height changes retain ordinary Geom_Line edges after import;
-    // an automatically inserted seam uses a spline instead.
+    // STEP import preserves the two vertical edges as Geom_Line curves.
+    // It uses a spline for the seam it inserts.
     ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->VIso(1.), cut, 1.7));
     ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->UIso(1.7), 0.7, 1., true));
     ASSERT_NO_FATAL_FAILURE(addEdge(top, surface->VIso(0.7), 1.7, 4.5));
