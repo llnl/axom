@@ -64,6 +64,8 @@ public:
    * With or without validation, the reader tries to extend a patch to enclose
    * trims that overshoot its domain by at most 1e-3 of its range.
    * If extension fails, the reader keeps the clamped patch and its trimming curves.
+   * Faces skipped during conversion retain their source indices as empty patches.
+   * Check \c patch.getControlPoints().empty() before evaluating a patch.
    * Each read replaces the previous model; a failed read leaves no patches.
    * \return 0 for a successful read; non-zero otherwise
    */
@@ -75,7 +77,7 @@ public:
   PatchArray& getPatchArray() { return m_patches; }
   const PatchArray& getPatchArray() const { return m_patches; }
 
-  /// Get the number of patches in the read file
+  /// Returns the number of patch slots, including skipped faces.
   int numPatches() const { return m_patches.size(); }
 
   /*!

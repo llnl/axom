@@ -133,6 +133,11 @@ int PSTEPReader::read(bool validate_model)
 
             m_patches.emplace_back(NURBSPatch {ctrlPts, weights, uKnotsArr, vKnotsArr});
           }
+          else if(ctrlPts.empty())
+          {
+            // Preserve a skipped face's slot without constructing invalid empty knot vectors.
+            m_patches.emplace_back();
+          }
           else
           {
             m_patches.emplace_back(NURBSPatch {ctrlPts, uKnotsArr, vKnotsArr});

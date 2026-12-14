@@ -39,14 +39,9 @@ public:
   /*!
    * \brief Reads the STEP file on rank 0, and broadcasts success or failure.
    *
-   * Rank 0:
-   *  - constructs internal::StepFileProcessor,
-   *  - validates the model (optionally),
-   *  - extracts NURBS patches and trimming curves into m_patches.
-   *
-   * All ranks:
-   *  - receive integer status flag from rank 0.
-   *  - receives all patches and their trimming curves from rank 0
+   * On success, all ranks receive the patches, trimming curves and metadata
+   * in source face order. Faces skipped by STEPReader::read() retain an empty
+   * patch at the same index on every rank.
    *
    * \param validate_model When true, runs OpenCascade BRep validation on rank 0
    * \return 0 on success on all ranks, non-zero otherwise
