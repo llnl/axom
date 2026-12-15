@@ -279,6 +279,35 @@ TEST(bump_clipfield_seq, make_name)
   }
 }
 TEST(bump_clipfield_seq, unique_seq) { test_unique<seq_exec>::test(); }
+TEST(bump_clipfield_seq, unique_index_of_key_seq)
+{
+  axom::Array<int> keys {{7, 3, 7, 1, 3, 9, 1, 7}};
+  axom::Array<int> uniqueKeys;
+  axom::Array<axom::IndexType> uniqueIndices, uniqueIndexOfKey;
+  axom::bump::Unique<seq_exec, int>::execute(keys.view(),
+                                             uniqueKeys,
+                                             uniqueIndices,
+                                             &uniqueIndexOfKey,
+                                             axom::execution_space<seq_exec>::allocatorID());
+
+  // The unique keys are sorted, and each one records where it first appears in keys.
+  const std::vector<int> expectedKeys {1, 3, 7, 9};
+  const std::vector<axom::IndexType> expectedIndices {3, 1, 0, 5};
+  ASSERT_EQ(uniqueKeys.size(), 4);
+  ASSERT_EQ(uniqueIndices.size(), 4);
+  for(axom::IndexType i = 0; i < uniqueKeys.size(); i++)
+  {
+    EXPECT_EQ(uniqueKeys[i], expectedKeys[i]);
+    EXPECT_EQ(uniqueIndices[i], expectedIndices[i]);
+  }
+
+  // Each key maps to its position in the unique keys.
+  ASSERT_EQ(uniqueIndexOfKey.size(), keys.size());
+  for(axom::IndexType i = 0; i < keys.size(); i++)
+  {
+    EXPECT_EQ(uniqueKeys[uniqueIndexOfKey[i]], keys[i]);
+  }
+}
 TEST(bump_clipfield_seq, onetet_seq)
 {
   conduit::Node hostMesh;

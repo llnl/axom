@@ -620,7 +620,8 @@ void test_unstructured_planar_mask_seq()
 {
   conduit::Node mesh;
   PlanarField field {{0.3, 0.5, 0.5}, {1.0, 0.0, 0.0}};
-  constexpr int cells_per_axis = 8;
+  // Use more than 64 zones so the cells swapped below come after the selector's sample.
+  constexpr int cells_per_axis = (DIM == 3) ? 8 : 16;
   mctest::buildStructured<DIM>(mesh, cells_per_axis, field, "fcn");
   mctest::addCellField<DIM>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
   axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
@@ -645,9 +646,11 @@ void test_unstructured_planar_mask_seq()
   auto& elements = mesh.fetch_existing("topologies/mesh/elements");
   auto* connectivity = elements.fetch_existing("connectivity").as_index_t_ptr();
   constexpr int corners_per_cell = (DIM == 3) ? 8 : 4;
-  // Cell (2, 2[, 0]) and its +x neighbor are mask-eligible and lie past the 64-zone sample in 3D.
+  // Swap a cell that crosses the x = 0.3 plane with its +x neighbor. Both are mask-eligible
+  // and lie past the 64-zone sample: row 2 of plane 1 in 3D, row 5 in 2D.
+  constexpr int crossing_column = (3 * cells_per_axis) / 10;
   constexpr int swapped_cell =
-    (DIM == 3) ? 2 + cells_per_axis * (2 + cells_per_axis) : 2 + cells_per_axis * 3;
+    crossing_column + cells_per_axis * ((DIM == 3) ? 2 + cells_per_axis : 5);
   auto* swapped = connectivity + corners_per_cell * swapped_cell;
   std::swap_ranges(swapped, swapped + corners_per_cell, swapped + corners_per_cell);
 
