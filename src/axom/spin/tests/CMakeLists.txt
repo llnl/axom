@@ -71,3 +71,18 @@ if (AXOM_ENABLE_MINT)
       )
 
 endif()
+
+#------------------------------------------------------------------------------
+# Check that the checked-in Hilbert tables match their generator script.
+# spin_hilbert_tables verifies every entry against the scalar reference;
+# this test catches a script change that was not followed by regeneration.
+#------------------------------------------------------------------------------
+if (EXISTS "${Python_EXECUTABLE}")
+
+    axom_add_test(
+      NAME    spin_hilbert_tables_generated
+      COMMAND ${Python_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/axom/spin/internal/generate_hilbert_tables.py --check
+      )
+
+endif()
