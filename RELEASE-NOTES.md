@@ -31,7 +31,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Inlet: A Lua callback declared to return a `Vector` may return a Lua table of one to three numbers,
   such as `{1.0, 2.0, 3.0}`, as well as `Vector.new(...)`.
 - Spin: Adds `Hilbertizer` to convert bounded integer grid points to and from
-  Hilbert indices in 2D, 3D, and 4D.
+  Hilbert indices in 2D, 3D, and 4D. Encoding and decoding use precomputed
+  state-machine tables on the host and in CUDA and HIP device code.
 - Inlet: Adds `orFunction()`, which lets a double, string, or array-of-doubles entry accept either
   a value or a function at the same input path, e.g. `addDouble("scale").orFunction({FunctionTag::Double})`.
   `Proxy::evaluate<T>(args...)` calls the supplied function or returns the value.

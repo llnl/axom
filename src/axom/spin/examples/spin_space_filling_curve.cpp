@@ -321,8 +321,9 @@ void buildBVH(const Input& params, const Field<Point<DIM>>& positions, axom::spi
     boxes[i] = Box(positions[i]);
   }
   bvh.setScaleFactor(1.);
-  if(bvh.initialize(boxes.data().view(), boxes.size(), {.ordering = params.order}) !=
-     axom::spin::BVH_BUILD_OK)
+  typename axom::spin::BVH<DIM>::BuildParameters build_params;
+  build_params.ordering = params.order;
+  if(bvh.initialize(boxes.data().view(), boxes.size(), build_params) != axom::spin::BVH_BUILD_OK)
   {
     throw std::runtime_error("Failed to build the point BVH");
   }
