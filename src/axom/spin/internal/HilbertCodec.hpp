@@ -85,6 +85,10 @@ template <int DIM, int LEVELS, bool INVERSE, typename U>
 AXOM_HOST_DEVICE inline U convert(U source, int bits)
 {
   static_assert(std::is_unsigned<U>::value, "Key conversion requires unsigned arithmetic");
+  // The leading-group cases below cover these group sizes only. A larger group needs a new
+  // case for each extra remainder of bits % LEVELS, not just a larger lookup() limit.
+  static_assert(DIM != 2 || LEVELS <= 3, "2D leading groups cover LEVELS up to 3");
+  static_assert(DIM == 2 || LEVELS <= 2, "3D/4D leading groups cover LEVELS up to 2");
   constexpr int group_bits = DIM * LEVELS;
   constexpr unsigned int mask = (1u << group_bits) - 1;
   unsigned int state = 0;
