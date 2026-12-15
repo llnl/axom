@@ -202,9 +202,9 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); ++i)
     {
       conduit::Node& n_field = n_fields[i];
-      if(n_field.has_path("association") && axom::quest::util::fieldAssociation(n_field) == "element" &&
-         n_field.has_path("topology") && axom::quest::util::fieldTopology(n_field) == topologyName &&
-         n_field.has_child("values"))
+      if(n_field.has_path("association") &&
+         axom::quest::util::fieldAssociation(n_field) == "element" && n_field.has_path("topology") &&
+         axom::quest::util::fieldTopology(n_field) == topologyName && n_field.has_child("values"))
       {
         conduit::Node slicedField;
         slicer.execute(slice, n_field, slicedField);
