@@ -1192,6 +1192,20 @@ TEST(quest_marching_cubes_bump, unstructured_hex_round_warped)
 {
   forEachEnabledPolicy(test_unstructured_hex_round_warped);
 }
+TEST(quest_marching_cubes_bump, single_masked_quad)
+{
+  // The mask, sizes and offsets each contain one value and must be accessible to kernels.
+  conduit::Node mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(mesh, 1, plane, "fcn");
+  mctest::addCellField<2>(mesh, [](int, int, int) { return 7; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+  forEachEnabledPolicy([&](RuntimePolicy policy) {
+    runAndVerify<2>(mesh, plane, 0.0, policy, "fcn", false, 1.e-6, "mask", 7);
+  });
+}
 TEST(quest_marching_cubes_bump, single_crossing_cell_2d)
 {
   forEachEnabledPolicy([](RuntimePolicy policy) { test_single_crossing_cell<2>(policy); });

@@ -626,6 +626,27 @@ TEST(bump_utilities, copy_cuda) { test_copy_braid<cuda_exec>::test(); }
 TEST(bump_utilities, copy_hip) { test_copy_braid<hip_exec>::test(); }
 #endif
 
+TEST(bump_utilities, copy_single_cell_arrays)
+{
+  conduit::Node mesh, copied;
+  axom::blueprint::testing::data::make_one_hex(mesh);
+  mesh["state/domain_id"] = 3;
+  mesh["fields/mask/topology"] = "topo";
+  mesh["fields/mask/association"] = "element";
+  mesh["fields/mask/values"].set(std::vector<int> {7});
+
+  // The registered Axom allocator is distinct from Conduit's default even on the host.
+  utils::copy<seq_exec>(copied, mesh);
+  const auto destAllocator =
+    axom::sidre::ConduitMemory::axomAllocIdToConduit(axom::execution_space<seq_exec>::allocatorID());
+  EXPECT_EQ(copied["fields/mask/values"].allocator(), destAllocator);
+  EXPECT_EQ(copied["topologies/topo/elements/sizes"].allocator(), destAllocator);
+  EXPECT_EQ(copied["topologies/topo/elements/offsets"].allocator(), destAllocator);
+  EXPECT_EQ(copied["state/domain_id"].allocator(), destAllocator);
+  conduit::Node info;
+  EXPECT_FALSE(mesh.diff(copied, info)) << info.to_yaml();
+}
+
 TEST(bump_utilities, fill_from_node_lengths)
 {
   axom::slic::ScopedAbortToThrow abort_guard;
