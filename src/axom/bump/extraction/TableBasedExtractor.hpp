@@ -1080,13 +1080,13 @@ private:
    * \param nodeData The node data that contains the node-use flags.
    * \param nodeId The original node to mark.
    *
-   * \note Multiple threads may mark the same node but they all write the same value.
+   * \note Adjacent zones may mark the same node concurrently.
    */
   AXOM_HOST_DEVICE
   static void markNodeUsed(const NodeData& nodeData, IndexType nodeId)
   {
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
-    nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
+    axom::atomicStore<ExecSpace>(&nodeData.m_oldNodeToNewNodeView[nodeId], IndexType {1});
 #else
     AXOM_UNUSED_VAR(nodeData);
     AXOM_UNUSED_VAR(nodeId);
@@ -1265,10 +1265,7 @@ private:
         {
           if(axom::utilities::bitIsSet(ptused, pid))
           {
-            const auto nodeId = zone.getId(pid);
-
-            // NOTE: Multiple threads may write to this node but they all write the same value.
-            nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
+            markNodeUsed(nodeData, zone.getId(pid));
           }
         }
 #else
