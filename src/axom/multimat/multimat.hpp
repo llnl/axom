@@ -19,9 +19,7 @@
 #include <stdexcept>
 #include <memory>
 
-namespace axom
-{
-namespace multimat
+namespace axom::multimat
 {
 enum class FieldMapping
 {
@@ -65,7 +63,7 @@ class MMField2DTemplated;
  */
 class MultiMat
 {
-protected:
+public:
   // Slam Set type definitions
   using SetPosType = slam::DefaultPositionType;
   using SetElemType = slam::DefaultPositionType;
@@ -1272,7 +1270,6 @@ std::ostream& operator<<(std::ostream& os, DataLayout layout);
 std::ostream& operator<<(std::ostream& os, SparsityLayout sparsity);
 std::ostream& operator<<(std::ostream& os, DataTypeSupported type);
 
-}  //end namespace multimat
-}  //end namespace axom
+}  //end namespace axom::multimat
 
 #include "axom/multimat/mmfield.hpp"
