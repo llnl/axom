@@ -277,7 +277,7 @@ inline int hostReadInt(const conduit::Node& n) { return hostRead<int>(n); }
  *
  * \return The node value converted to `float`.
  */
-inline double hostReadFloat(const conduit::Node& n) { return hostRead<float>(n); }
+inline float hostReadFloat(const conduit::Node& n) { return hostRead<float>(n); }
 
 /*!
  * \brief Read a Conduit leaf node as a `double` on the host.

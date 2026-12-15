@@ -83,8 +83,6 @@ inline axom::IndexType hostReadIndexType(const conduit::Node& n)
  */
 inline const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey)
 {
-  SLIC_ERROR_IF(refKey.empty(), "Reference key must not be empty.");
-
   #if defined(AXOM_USE_BUMP)
   return axom::bump::utilities::findReferenceNode(node, refKey);
   #else

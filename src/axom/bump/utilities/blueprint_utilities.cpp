@@ -22,10 +22,9 @@ namespace axom::bump::utilities
 
 const conduit::Node* findReferenceNode(const conduit::Node& node, const std::string& refKey)
 {
-  SLIC_ERROR_IF(refKey.empty(), "Reference key must not be empty.");
-
   const conduit::Node* result = nullptr;
 
+  // Turn refKey into the "refSection" (i.e the coordsets, topologies, ... section in the mesh).
   const std::string refSection =
     (refKey.back() != 'y') ? refKey + "s" : refKey.substr(0, refKey.length() - 1) + "ies";
 
