@@ -221,6 +221,135 @@ TEST(bump_utilities, compact_to_hip) { test_conduit_compact_to<hip_exec>::test()
 
 //------------------------------------------------------------------------------
 template <typename ExecSpace>
+struct test_conduit_copy_compacted_coordset
+{
+  static void expectHostCoordset(const conduit::Node& coordset)
+  {
+    EXPECT_EQ(coordset["type"].as_string(), std::string("explicit"));
+    EXPECT_EQ(coordset["extra"].as_string(), std::string("xyz"));
+
+    const auto x = coordset["values/x"].as_double_accessor();
+    const auto y = coordset["values/y"].as_double_accessor();
+    const auto z = coordset["values/z"].as_double_accessor();
+
+    ASSERT_EQ(x.number_of_elements(), 10);
+    ASSERT_EQ(y.number_of_elements(), 10);
+    ASSERT_EQ(z.number_of_elements(), 10);
+
+    for(axom::IndexType i = 0; i < 10; i++)
+    {
+      EXPECT_DOUBLE_EQ(x[i], static_cast<double>(i));
+      EXPECT_DOUBLE_EQ(y[i], 10. + static_cast<double>(i));
+      EXPECT_DOUBLE_EQ(z[i], 20. + static_cast<double>(i));
+    }
+  }
+
+  static void expectCopiedCoordset(const conduit::Node& coordset)
+  {
+    EXPECT_EQ(utils::hostReadString(coordset["type"]), std::string("explicit"));
+    EXPECT_EQ(utils::hostReadString(coordset["extra"]), std::string("xyz"));
+
+    const auto x = utils::hostReadArray<double>(coordset["values/x"]);
+    const auto y = utils::hostReadArray<double>(coordset["values/y"]);
+    const auto z = utils::hostReadArray<double>(coordset["values/z"]);
+
+    ASSERT_EQ(x.size(), 10);
+    ASSERT_EQ(y.size(), 10);
+    ASSERT_EQ(z.size(), 10);
+
+    for(axom::IndexType i = 0; i < 10; i++)
+    {
+      EXPECT_DOUBLE_EQ(x[i], static_cast<double>(i));
+      EXPECT_DOUBLE_EQ(y[i], 10. + static_cast<double>(i));
+      EXPECT_DOUBLE_EQ(z[i], 20. + static_cast<double>(i));
+    }
+  }
+
+  static void test()
+  {
+    axom::StackArray<double, 30> xyz {{0., 10., 20.,
+                                       1., 11., 21.,
+                                       2., 12., 22.,
+                                       3., 13., 23.,
+                                       4., 14., 24.,
+                                       5., 15., 25.,
+                                       6., 16., 26.,
+                                       7., 17., 27.,
+                                       8., 18., 28.,
+                                       9., 19., 29.}};
+
+    conduit::Node coordset;
+    coordset["extra"] = "xyz";
+    coordset["type"] = "explicit";
+    coordset["values/x"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
+                                                         10,
+                                                         0,
+                                                         3 * sizeof(double),
+                                                         sizeof(double),
+                                                         conduit::Endianness::DEFAULT_ID),
+                                       xyz.data());
+    coordset["values/y"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
+                                                         10,
+                                                         sizeof(double),
+                                                         3 * sizeof(double),
+                                                         sizeof(double),
+                                                         conduit::Endianness::DEFAULT_ID),
+                                       xyz.data());
+    coordset["values/z"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
+                                                         10,
+                                                         2 * sizeof(double),
+                                                         3 * sizeof(double),
+                                                         sizeof(double),
+                                                         conduit::Endianness::DEFAULT_ID),
+                                       xyz.data());
+
+    expectHostCoordset(coordset);
+
+    conduit::Node copied_from_strided;
+    utils::copy<ExecSpace>(copied_from_strided, coordset);
+    expectCopiedCoordset(copied_from_strided);
+
+    conduit::Node compacted_coordset;
+    coordset.compact_to(compacted_coordset);
+
+    EXPECT_TRUE(compacted_coordset.is_compact());
+    EXPECT_EQ(compacted_coordset["values/x"].data_ptr(), compacted_coordset["values/y"].data_ptr());
+    EXPECT_EQ(compacted_coordset["values/x"].data_ptr(), compacted_coordset["values/z"].data_ptr());
+    EXPECT_NE(compacted_coordset["values/x"].element_ptr(0), compacted_coordset["values/y"].element_ptr(0));
+    EXPECT_NE(compacted_coordset["values/y"].element_ptr(0), compacted_coordset["values/z"].element_ptr(0));
+    expectHostCoordset(compacted_coordset);
+
+    conduit::Node copied_from_compact;
+    utils::copy<ExecSpace>(copied_from_compact, compacted_coordset);
+    expectCopiedCoordset(copied_from_compact);
+  }
+};
+
+TEST(bump_utilities, copy_compacted_coordset_seq)
+{
+  test_conduit_copy_compacted_coordset<seq_exec>::test();
+}
+#if defined(AXOM_RUNTIME_POLICY_USE_OPENMP)
+TEST(bump_utilities, copy_compacted_coordset_omp)
+{
+  test_conduit_copy_compacted_coordset<omp_exec>::test();
+}
+#endif
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+TEST(bump_utilities, copy_compacted_coordset_cuda)
+{
+  test_conduit_copy_compacted_coordset<cuda_exec>::test();
+}
+#endif
+#if defined(AXOM_RUNTIME_POLICY_USE_HIP)
+TEST(bump_utilities, copy_compacted_coordset_hip)
+{
+  test_conduit_copy_compacted_coordset<hip_exec>::test();
+}
+#endif
+
+//------------------------------------------------------------------------------
+template <typename ExecSpace>
 struct test_conduit_host_read
 {
   static void test(bool checkDeviceAllocated = false)

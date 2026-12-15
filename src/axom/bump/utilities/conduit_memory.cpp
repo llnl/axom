@@ -42,15 +42,20 @@ void copyImpl(conduit::Node& dest, const conduit::Node& src, int destConduitAllo
   {
     dest.set_allocator(destConduitAllocatorID);
     dest.set(conduit::DataType(src.dtype().id(), src.dtype().number_of_elements()));
+
+    const void* src_ptr = src.dtype().number_of_elements() > 0 ? src.element_ptr(0) : src.data_ptr();
+
     // Copy the data to the destination node. Axom uses Umpire to manage that.
     if(src.is_compact())
-      axom::copy(dest.data_ptr(), src.data_ptr(), src.dtype().bytes_compact());
+      axom::copy(dest.data_ptr(), src_ptr, src.dtype().bytes_compact());
     else
     {
       // NOTE: This assumes that src is on the host.
       conduit::Node tmp;
       src.compact_to(tmp);
-      axom::copy(dest.data_ptr(), tmp.data_ptr(), tmp.dtype().bytes_compact());
+      const void* tmp_ptr =
+        tmp.dtype().number_of_elements() > 0 ? tmp.element_ptr(0) : tmp.data_ptr();
+      axom::copy(dest.data_ptr(), tmp_ptr, tmp.dtype().bytes_compact());
     }
   }
 }
