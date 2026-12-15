@@ -17,6 +17,7 @@
 
 #include "axom/quest/GregoryMesh.hpp"
 
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/views/dispatch_unstructured_topology.hpp"
 #include "axom/core/ArrayView.hpp"
 #include "axom/core/FlatMap.hpp"
@@ -42,6 +43,8 @@ namespace axom::quest
 {
 namespace
 {
+namespace utils = axom::bump::utilities;
+
 ///@{
 //! @name Methods in an anonymous namespace to facilitate GregoryMesh initialization
 //         from a conduit blueprint mesh.
@@ -62,7 +65,7 @@ using PointType = GregoryMesh::PointType;
 axom::Array<axom::Array<int>> readFacets(const conduit::Node& topology)
 {
   namespace views = axom::bump::views;
-  const std::string shape = topology.fetch_existing("elements/shape").as_string();
+  const std::string shape = utils::unstructuredTopologyShape(topology);
   if(shape != "tri" && shape != "quad" && shape != "mixed")
   {
     SLIC_WARNING("Topology '" << topology.name() << "' has an unsupported shape. Skipping.");
@@ -294,13 +297,13 @@ GregoryMesh::GregoryMesh(const conduit::Node& mesh)
   for(const conduit::Node& topology : topologies.children())
   {
     // Skip any not-unstructured topologies.
-    if(topology.fetch_existing("type").as_string() != "unstructured")
+    if(utils::topologyType(topology) != "unstructured")
     {
       continue;
     }
 
     // Skip any unstructured topologies with non tri, quad, or mixed elements
-    const std::string shape = topology.fetch_existing("elements/shape").as_string();
+    const std::string shape = utils::unstructuredTopologyShape(topology);
     if(shape == "tri" || shape == "quad" || shape == "mixed")
     {
       first_surface_topology = &topology;
@@ -314,9 +317,9 @@ GregoryMesh::GregoryMesh(const conduit::Node& mesh)
     return;
   }
 
-  const std::string coordset_name = first_surface_topology->fetch_existing("coordset").as_string();
+  const std::string coordset_name = utils::topologyCoordset(*first_surface_topology);
   const conduit::Node& coordset = domain.fetch_existing("coordsets/" + coordset_name);
-  if(coordset.fetch_existing("type").as_string() != "explicit")
+  if(utils::coordsetType(coordset) != "explicit")
   {
     SLIC_ERROR("Coordinate set must be explicit");
     return;
@@ -332,13 +335,13 @@ GregoryMesh::GregoryMesh(const conduit::Node& mesh)
   m_surfaces.reserve(topologies.number_of_children());
   for(const conduit::Node& topology : topologies.children())
   {
-    if(topology.fetch_existing("type").as_string() != "unstructured")
+    if(utils::topologyType(topology) != "unstructured")
     {
       continue;
     }
 
     // Skip any topology which doesn't use the first valid one seen
-    if(topology.fetch_existing("coordset").as_string() != coordset_name)
+    if(utils::topologyCoordset(topology) != coordset_name)
     {
       SLIC_WARNING("Topology '" << topology.name() << "' uses a different coordset. Skipping.");
       continue;
