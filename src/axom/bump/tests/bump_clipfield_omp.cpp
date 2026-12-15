@@ -76,6 +76,10 @@ TEST(bump_clipfield_omp, hex_omp)
 }
 TEST(bump_clipfield_omp, mixed_omp) { braid3d_mixed_clip_test<omp_exec>("mixed"); }
 TEST(bump_clipfield_omp, pointmerging_omp) { point_merge_test<omp_exec>::test(); }
+TEST(bump_clipfield_omp, one_sided_through_nodes_omp)
+{
+  test_one_sided_clip_through_nodes<omp_exec>::test();
+}
 TEST(bump_clipfield_omp, selectedzones_omp) { test_selectedzones<omp_exec>::test(); }
 
 int main(int argc, char* argv[])

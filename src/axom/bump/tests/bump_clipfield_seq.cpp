@@ -434,6 +434,10 @@ TEST(bump_clipfield_seq, hex_seq)
 }
 TEST(bump_clipfield_seq, mixed_seq) { braid3d_mixed_clip_test<seq_exec>("mixed"); }
 TEST(bump_clipfield_seq, pointmerging_seq) { point_merge_test<seq_exec>::test(); }
+TEST(bump_clipfield_seq, one_sided_through_nodes_seq)
+{
+  test_one_sided_clip_through_nodes<seq_exec>::test();
+}
 TEST(bump_clipfield_seq, selectedzones_seq) { test_selectedzones<seq_exec>::test(); }
 
 int main(int argc, char* argv[])
