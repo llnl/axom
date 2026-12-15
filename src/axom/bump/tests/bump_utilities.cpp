@@ -267,41 +267,34 @@ struct test_conduit_copy_compacted_coordset
 
   static void test()
   {
-    axom::StackArray<double, 30> xyz {{0., 10., 20.,
-                                       1., 11., 21.,
-                                       2., 12., 22.,
-                                       3., 13., 23.,
-                                       4., 14., 24.,
-                                       5., 15., 25.,
-                                       6., 16., 26.,
-                                       7., 17., 27.,
-                                       8., 18., 28.,
-                                       9., 19., 29.}};
+    axom::StackArray<double, 30> xyz {{0.,  10., 20., 1.,  11., 21., 2.,  12., 22., 3.,
+                                       13., 23., 4.,  14., 24., 5.,  15., 25., 6.,  16.,
+                                       26., 7.,  17., 27., 8.,  18., 28., 9.,  19., 29.}};
 
     conduit::Node coordset;
     coordset["extra"] = "xyz";
     coordset["type"] = "explicit";
     coordset["values/x"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
-                                                         10,
-                                                         0,
-                                                         3 * sizeof(double),
-                                                         sizeof(double),
-                                                         conduit::Endianness::DEFAULT_ID),
-                                       xyz.data());
+                                                        10,
+                                                        0,
+                                                        3 * sizeof(double),
+                                                        sizeof(double),
+                                                        conduit::Endianness::DEFAULT_ID),
+                                      xyz.data());
     coordset["values/y"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
-                                                         10,
-                                                         sizeof(double),
-                                                         3 * sizeof(double),
-                                                         sizeof(double),
-                                                         conduit::Endianness::DEFAULT_ID),
-                                       xyz.data());
+                                                        10,
+                                                        sizeof(double),
+                                                        3 * sizeof(double),
+                                                        sizeof(double),
+                                                        conduit::Endianness::DEFAULT_ID),
+                                      xyz.data());
     coordset["values/z"].set_external(conduit::DataType(conduit::DataType::FLOAT64_ID,
-                                                         10,
-                                                         2 * sizeof(double),
-                                                         3 * sizeof(double),
-                                                         sizeof(double),
-                                                         conduit::Endianness::DEFAULT_ID),
-                                       xyz.data());
+                                                        10,
+                                                        2 * sizeof(double),
+                                                        3 * sizeof(double),
+                                                        sizeof(double),
+                                                        conduit::Endianness::DEFAULT_ID),
+                                      xyz.data());
 
     expectHostCoordset(coordset);
 
@@ -315,8 +308,10 @@ struct test_conduit_copy_compacted_coordset
     EXPECT_TRUE(compacted_coordset.is_compact());
     EXPECT_EQ(compacted_coordset["values/x"].data_ptr(), compacted_coordset["values/y"].data_ptr());
     EXPECT_EQ(compacted_coordset["values/x"].data_ptr(), compacted_coordset["values/z"].data_ptr());
-    EXPECT_NE(compacted_coordset["values/x"].element_ptr(0), compacted_coordset["values/y"].element_ptr(0));
-    EXPECT_NE(compacted_coordset["values/y"].element_ptr(0), compacted_coordset["values/z"].element_ptr(0));
+    EXPECT_NE(compacted_coordset["values/x"].element_ptr(0),
+              compacted_coordset["values/y"].element_ptr(0));
+    EXPECT_NE(compacted_coordset["values/y"].element_ptr(0),
+              compacted_coordset["values/z"].element_ptr(0));
     expectHostCoordset(compacted_coordset);
 
     conduit::Node copied_from_compact;
