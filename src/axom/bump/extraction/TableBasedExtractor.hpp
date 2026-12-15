@@ -8,7 +8,6 @@
 
 #include "axom/core.hpp"
 #include "axom/bump/extraction/BlendGroupBuilder.hpp"
-#include "axom/bump/extraction/CutTableManager.hpp"
 #include "axom/bump/extraction/ExtractionConstants.hpp"
 #include "axom/bump/extraction/ExtractorOptions.hpp"
 #include "axom/bump/extraction/TableManager.hpp"
@@ -601,8 +600,8 @@ struct FragmentOperations<2, ExecSpace, ConnectivityType>
 //------------------------------------------------------------------------------
 /*!
  * \brief This class iterates over zones in a Blueprint mesh and, using an
- *        intersector, determines a case in a table to is used to make zone
- *        fragments. The zone fragments produce a new topology in a Conduit node.
+ *        intersector, determines a case in a table to is used to make zone fragments.
+ *        The zone fragments produce a new topology in a Conduit node.
  *
  * \tparam ExecSpace    The execution space where the compute-heavy kernels run.
  * \tparam TableManagerType The type of table manager that contains clipping/cutting tables.
@@ -633,14 +632,14 @@ class TableBasedExtractor
 #endif
 
   /*!
-   * \brief Use the edge-only path for SEQ cuts without edge point conversion.
+   * \brief Use the edge-only path for SEQ when the output is made only of edge points.
    *
-   * Cut tables reference only edge points. With conversion off, each blend group
-   * keeps both endpoints, so SEQ can skip the original-node map and single-node
-   * filtering. The test \c cut_tables_use_only_edge_points checks every cut case.
+   * This needs tables whose fragments use only edge points,
+   * and conversion off so each edge blend group keeps both endpoints.
+   * SEQ can then skip the original-node map and single-node filtering.
    */
   static constexpr bool UsesOnlyEdgePoints = std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
-    std::is_same_v<TableManagerType, CutTableManager> && !AllowEdgePointConversion;
+    TableManagerType::uses_only_edge_points() && !AllowEdgePointConversion;
 
 public:
   using BlendData = axom::bump::BlendData;

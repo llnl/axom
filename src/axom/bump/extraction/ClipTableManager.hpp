@@ -25,6 +25,9 @@ public:
   /// Return true since the tables can generate ST_PNT points.
   AXOM_HOST_DEVICE static constexpr bool generates_points() { return true; }
 
+  /// Return false since fragments in the tables also use corner points and ST_PNT points.
+  AXOM_HOST_DEVICE static constexpr bool uses_only_edge_points() { return false; }
+
 protected:
   /*!
    * \brief Load the clipping table for a shape.

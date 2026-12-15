@@ -290,6 +290,7 @@ translate:
 TEST(bump_cutfield, cut_tables_use_only_edge_points)
 {
   using namespace axom::bump::extraction;
+  // Check what CutTableManager::uses_only_edge_points() promises.
   CutTableManager tables;
   tables.load(-1);
   for(const auto shape : tables.shapes(-1))
