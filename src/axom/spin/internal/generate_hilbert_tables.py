@@ -32,6 +32,19 @@ since a zero plane changes the orientation.
 
 The transition rules follow Skilling's algorithm appendix:
 https://doi.org/10.1063/1.1751381
+
+Representing a self-similar curve as a finite state machine (a state diagram)
+that converts between coordinates and curve position is due to Bially,
+and was specialized to Hilbert curves in n dimensions by Lawder and King:
+
+  T. Bially, "Space-filling curves: Their generation and their application to
+  bandwidth reduction", IEEE Trans. Information Theory 15(6):658-664, 1969.
+  https://doi.org/10.1109/TIT.1969.1054385
+
+  J. K. Lawder and P. J. H. King, "Using state diagrams for Hilbert curve
+  mappings", Int. J. Computer Mathematics 78(3):327-342, 2001.
+  https://doi.org/10.1080/00207160108805115
+
 """
 import argparse
 import itertools
