@@ -76,6 +76,10 @@ TEST(bump_clipfield_cuda, hex_cuda)
 }
 TEST(bump_clipfield_cuda, mixed_cuda) { braid3d_mixed_clip_test<cuda_exec>("mixed"); }
 TEST(bump_clipfield_cuda, pointmerging_cuda) { point_merge_test<cuda_exec>::test(); }
+TEST(bump_clipfield_cuda, one_sided_through_nodes_cuda)
+{
+  test_one_sided_clip_through_nodes<cuda_exec>::test();
+}
 TEST(bump_clipfield_cuda, selectedzones_cuda) { test_selectedzones<cuda_exec>::test(); }
 
 int main(int argc, char* argv[])

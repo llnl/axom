@@ -869,21 +869,6 @@ public:
     computeFragmentOffsets(fragmentData);
     computeFragmentSizes(fragmentData, selectedZones);
 
-    // Compute original node count that we're preserving, make node maps.
-#if defined(AXOM_REDUCE_BLEND_GROUPS)
-    axom::Array<IndexType> compactNodes;
-    if constexpr(!UsesOnlyEdgePoints)
-    {
-      const IndexType compactSize = scanOriginalNodes(nodeData);
-      compactNodes = axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(),
-                                            compactSize,
-                                            compactSize,
-                                            allocatorID);
-      nodeData.m_originalIdsView = compactNodes.view();
-      createNodeMaps(nodeData);
-    }
-#endif
-
     // Further initialize the blend group builder.
     IndexType blendGroupsSize = 0, blendGroupLenSize = 0;
     builder.computeBlendGroupSizes(blendGroupsSize, blendGroupLenSize);
@@ -920,7 +905,23 @@ public:
                           blendIds.view(),
                           blendCoeff.view());
     AXOM_ANNOTATE_END("allocation2");
-    makeBlendGroups(tableViews, builder, zoneData, opts, selectedZones);
+    makeBlendGroups(tableViews, builder, zoneData, nodeData, opts, selectedZones);
+
+    // Compute original node count that we're preserving, make node maps.
+    // makeBlendGroups marks more nodes as used, so do this after it.
+#if defined(AXOM_REDUCE_BLEND_GROUPS)
+    axom::Array<IndexType> compactNodes;
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      const IndexType compactSize = scanOriginalNodes(nodeData);
+      compactNodes = axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(),
+                                            compactSize,
+                                            compactSize,
+                                            allocatorID);
+      nodeData.m_originalIdsView = compactNodes.view();
+      createNodeMaps(nodeData);
+    }
+#endif
 
     // Make the blend groups unique
     axom::Array<KeyType> uNames;
@@ -1076,6 +1077,25 @@ private:
     axom::ArrayView<IndexType> m_oldNodeToNewNodeView {};
     axom::ArrayView<IndexType> m_originalIdsView {};
   };
+
+  /*!
+   * \brief Mark an original node as used by the output mesh. Call this before scanOriginalNodes().
+   *
+   * \param nodeData The node data that contains the node-use flags.
+   * \param nodeId The original node to mark.
+   *
+   * \note Multiple threads may mark the same node but they all write the same value.
+   */
+  AXOM_HOST_DEVICE
+  static void markNodeUsed(const NodeData& nodeData, IndexType nodeId)
+  {
+#if defined(AXOM_REDUCE_BLEND_GROUPS)
+    nodeData.m_oldNodeToNewNodeView[nodeId] = IndexType {1};
+#else
+    AXOM_UNUSED_VAR(nodeData);
+    AXOM_UNUSED_VAR(nodeId);
+#endif
+  }
 
   /*!
    * \brief Make a bitset that indicates the parts of the selection that are selected.
@@ -1420,6 +1440,8 @@ private:
    * \param[in] tableViews An object that holds views of the table data.
    * \param[in] builder This object holds views to blend group data and helps with building/access.
    * \param[in] zoneData This object holds views to per-zone data.
+   * \param[in] nodeData This object holds views to per-node data. An edge blend group that
+   *                     is reduced to one endpoint marks that node as used.
    * \param[inout] opts Clipping options.
    *
    * \note Objects that we need to capture into kernels are passed by value (they only contain views anyway). Data can be modified through the views.
@@ -1427,6 +1449,7 @@ private:
   void makeBlendGroups(TableViews tableViews,
                        BlendGroupBuilderType builder,
                        ZoneData zoneData,
+                       NodeData nodeData,
                        const ExtractorOptions& opts,
                        const SelectedZones& selectedZones) const
   {
@@ -1440,6 +1463,7 @@ private:
       // Avoid first-capture in constexpr-if context error
       (void)selection;
       (void)deviceIntersector;
+      (void)nodeData;
       const auto zoneIndex = selectedZonesView[szIndex];
       const auto zone = deviceTopologyView.zone(zoneIndex);
 
@@ -1540,15 +1564,19 @@ private:
 
             // Close to the endpoints, just count the edge blend group
             // as an endpoint to ensure better blend group matching later.
+            // makeTopology looks that endpoint up in the node map, so mark it used:
+            // the selected fragments might not use it as a corner point.
             constexpr decltype(t) LOWER = 1.e-4;
             constexpr decltype(t) UPPER = 1. - LOWER;
             if(t < LOWER)
             {
               groups.add(id0, 1.f);
+              markNodeUsed(nodeData, id0);
             }
             else if(t > UPPER)
             {
               groups.add(id1, 1.f);
+              markNodeUsed(nodeData, id1);
             }
             else
             {
