@@ -15,6 +15,7 @@
   #include "axom/core/NumericLimits.hpp"
   #include "axom/fmt.hpp"
   #include "axom/slic.hpp"
+  #include "axom/quest/util/blueprint_utilities.hpp"
   #include "conduit_blueprint.hpp"
   #include "conduit_blueprint_mcarray.hpp"
   #ifdef AXOM_USE_MPI
@@ -239,7 +240,7 @@ public:
     m_topology = &m_dom->fetch_existing(topoPath);
 
     const std::string coordsetPath =
-      "coordsets/" + m_dom->fetch_existing(topoPath + "/coordset").as_string();
+      "coordsets/" + axom::quest::util::topologyCoordset(m_dom->fetch_existing(topoPath));
     m_coordset = &m_dom->fetch_existing(coordsetPath);
 
     m_cdom = m_dom;
@@ -275,7 +276,7 @@ public:
     m_ctopology = &m_cdom->fetch_existing(topoPath);
 
     const std::string coordsetPath =
-      "coordsets/" + m_cdom->fetch_existing(topoPath + "/coordset").as_string();
+      "coordsets/" + axom::quest::util::topologyCoordset(m_cdom->fetch_existing(topoPath));
     m_ccoordset = &m_cdom->fetch_existing(coordsetPath);
 
     if(!isValid())
@@ -310,19 +311,19 @@ public:
         info.print();
       }
     }
-    bool valB = m_ctopology->fetch_existing("type").as_string() == "structured";
+    bool valB = axom::quest::util::topologyType(*m_ctopology) == "structured";
     if(printFailureCause && !valB)
     {
       SLIC_INFO("MeshViewUtil domain is not structured");
     }
 
-    bool valC = m_ccoordset->fetch_existing("type").as_string() == "explicit";
+    bool valC = axom::quest::util::coordsetType(*m_ccoordset) == "explicit";
     if(printFailureCause && !valC)
     {
       SLIC_INFO("MeshViewUtil domain coords is not explicit");
     }
 
-    bool valD = conduit::blueprint::mesh::coordset::dims(*m_ccoordset) == DIM;
+    bool valD = axom::quest::util::topologyDimension(*m_ctopology) == DIM;
     if(printFailureCause && !valD)
     {
       SLIC_INFO("MeshViewUtil domain has wrong dimension");
@@ -487,7 +488,7 @@ public:
         "conduit::Node.  Use getConstFieldView.");
     }
     conduit::Node& fieldNode = m_dom->fetch_existing("fields/" + fieldName);
-    const std::string association = fieldNode.fetch_existing("association").as_string();
+    const std::string association = axom::quest::util::fieldAssociation(fieldNode);
     conduit::Node& valuesNode = fieldNode.fetch_existing("values");
     const axom::IndexType valuesCount = valuesNode.dtype().number_of_elements();
 
@@ -546,7 +547,7 @@ public:
                                                             bool withGhosts = false)
   {
     const conduit::Node& fieldNode = m_cdom->fetch_existing("fields/" + fieldName);
-    const std::string association = fieldNode.fetch_existing("association").as_string();
+    const std::string association = axom::quest::util::fieldAssociation(fieldNode);
     const conduit::Node& valuesNode = fieldNode.fetch_existing("values");
     const axom::IndexType valuesCount = valuesNode.dtype().number_of_elements();
 
@@ -797,7 +798,7 @@ private:
   {
     const conduit::Node& topologyDims = m_ctopology->fetch_existing("elements/dims");
 
-    const std::string coordsetName = m_ctopology->fetch_existing("coordset").as_string();
+    const std::string coordsetName = axom::quest::util::topologyCoordset(*m_ctopology);
     const conduit::Node& coordsValues =
       m_cdom->fetch_existing(axom::fmt::format("coordsets/{}/values", coordsetName));
 
@@ -807,7 +808,7 @@ private:
 
     for(int i = 0; i < DIM; ++i)
     {
-      m_cellShape[i] = topologyDims[i].to_value();
+      m_cellShape[i] = axom::quest::util::hostReadIndexType(topologyDims[i]);
       m_nodeShape[i] = m_cellShape[i] + 1;
     }
 

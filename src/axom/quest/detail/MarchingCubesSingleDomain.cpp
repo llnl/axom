@@ -13,6 +13,7 @@
 #include "conduit_blueprint.hpp"
 
 #include "axom/quest/detail/MarchingCubesSingleDomain.hpp"
+#include "axom/quest/util/blueprint_utilities.hpp"
 #include "axom/fmt.hpp"
 
 #include <type_traits>
@@ -83,7 +84,7 @@ void MarchingCubesSingleDomain::setDomain(const conduit::Node& dom,
 
   m_dom = &dom;
 
-  m_ndim = conduit::blueprint::mesh::topology::dims(n_topo);
+  m_ndim = axom::quest::util::topologyDimension(n_topo);
   SLIC_ERROR_IF(m_ndim < 2 || m_ndim > 3,
                 axom::fmt::format("MarchingCubes supports 2D and 3D meshes, "
                                   "but topology '{}' is {}D.",

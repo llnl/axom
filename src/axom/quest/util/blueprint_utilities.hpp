@@ -45,6 +45,26 @@ inline int hostReadInt(const conduit::Node& n)
   return n.to_int();
   #endif
 }
+/*!
+ * \brief Read a Conduit leaf node as an IndexType on the host, converting as needed.
+ *
+ * \param n The Conduit leaf node to read.
+ *
+ * \return The node value converted to `axom::IndexType`.
+ */
+inline axom::IndexType hostReadIndexType(const conduit::Node& n)
+{
+  axom::IndexType value = 0;
+  #if defined(AXOM_USE_BUMP)
+  if(n.dtype().is_int32())
+    value = static_cast<axom::IndexType>(axom::bump::utilities::hostReadInt(n));
+  else if(n.dtype().is_int64())
+    value = static_cast<axom::IndexType>(axom::bump::utilities::hostRead<conduit::int64>(n));
+  #else
+  value = n.to_value();
+  #endif
+  return value;
+}
 
 /*!
  * \brief Find a referenced Blueprint sibling node using a device-safe read of the
@@ -140,6 +160,22 @@ inline std::string topologyCoordset(const conduit::Node& n_topo)
   return axom::bump::utilities::topologyCoordset(n_topo);
   #else
   return n_topo.fetch_existing("coordset").as_string();
+  #endif
+}
+
+/*!
+ * \brief Return the topology dimension.
+ *
+ * \param n_topo The topology node.
+ * 
+ * \return The topology dimension.
+ */
+inline int topologyDimension(const conduit::Node& n_topo)
+{
+  #if defined(AXOM_USE_BUMP)
+  return axom::bump::utilities::topologyDimension(n_topo);
+  #else
+  return conduit::blueprint::mesh::utils::topology::dims(n_topo);
   #endif
 }
 
