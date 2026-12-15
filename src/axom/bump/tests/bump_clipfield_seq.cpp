@@ -191,7 +191,9 @@ TEST(bump_clipfield_seq, blend_group_builder)
                                   0.5,
                                   0.5}};
   axom::Array<KeyType> blendUniqueNames {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}};
-  axom::Array<KeyType> blendUniqueIndices {{1, 2, 9, 3, 4, 11, 0, 5, 6, 7}};
+  axom::Array<IndexType> blendUniqueIndices {{1, 2, 9, 3, 4, 11, 0, 5, 6, 7}};
+  // The index in blendUniqueNames of each blend group's name.
+  axom::Array<IndexType> uniqueIndexOfGroup {{6, 0, 1, 3, 4, 7, 8, 9, 1, 2, 4, 5, 9}};
 
   using NamingPolicyView = typename axom::bump::HashNaming<axom::IndexType>::View;
 
@@ -225,6 +227,20 @@ TEST(bump_clipfield_seq, blend_group_builder)
     EXPECT_EQ(z1.ids().size(), blendGroupSizes[index]);
     z1++;
   }
+
+  // The first blend group is named 6, which is at index 6 in the unique names.
+  builder.setUniqueNames(blendUniqueNames.view(), blendUniqueIndices.view());
+  builder.setUniqueIndexOfGroup(uniqueIndexOfGroup.view());
+  EXPECT_EQ(builder.blendGroupsForZone(0).uniqueBlendGroupIndex(), 6);
+
+  // Filtering removes the single node blend groups, which leaves unique names {6, 7, 8, 9}.
+  // The first blend group is now at index 0 in the unique names, not at its old index.
+  axom::Array<KeyType> filteredNames;
+  axom::Array<IndexType> filteredIndices;
+  builder.filterUnique(filteredNames, filteredIndices);
+  ASSERT_EQ(filteredNames.size(), 4);
+  EXPECT_EQ(filteredNames[0], 6);
+  EXPECT_EQ(builder.blendGroupsForZone(0).uniqueBlendGroupIndex(), 0);
 }
 TEST(bump_clipfield_seq, sort_values)
 {

@@ -185,7 +185,8 @@ public:
    * \brief Set the unique name index of every blend group, so lookups skip the binary search.
    *
    * \param uniqueIndexOfGroup View with one entry per blend group, indexing the unique names.
-   * \note The view must match the current unique names. Do not use it with filterUnique().
+   * \note The view must match the current unique names.
+   *       filterUnique() changes the unique names, so it discards this view.
    */
   void setUniqueIndexOfGroup(const axom::ArrayView<IndexType>& uniqueIndexOfGroup)
   {
@@ -457,11 +458,15 @@ public:
   }
 
   /*!
-   * \brief Filter out single node blend groups from the unique.
+   * \brief Filter out single node blend groups from the unique names.
    *
-   * \param blend The BlendData that describes the blend groups.
-   * \param[out] newSelectedIndices An array that will contain the data for the
-   *                                new selected indices, if we need to make it.
+   * \param[out] newUniqueNames An array that will contain the data for the
+   *                            new unique names, if we need to make it.
+   * \param[out] newUniqueIndices An array that will contain the data for the
+   *                              new unique indices, if we need to make it.
+   *
+   * \note If names are removed, the view from setUniqueIndexOfGroup() is discarded
+   *       and uniqueBlendGroupIndex() searches the new unique names instead.
    */
   void filterUnique(axom::Array<KeyType>& newUniqueNames,
                     axom::Array<axom::IndexType>& newUniqueIndices)
@@ -511,8 +516,10 @@ public:
         });
 
         // Replace the unique names/indices.
+        // Any per-group unique indices refer to the old names, so drop them.
         m_state.m_blendUniqueNamesView = newUniqueNamesView;
         m_state.m_blendUniqueIndicesView = newUniqueIndicesView;
+        m_state.m_uniqueIndexOfGroupView = {};
       }
     }
   }
