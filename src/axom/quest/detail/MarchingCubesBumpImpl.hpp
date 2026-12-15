@@ -823,9 +823,10 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
-          // For SEQ cuts, read the float64 field directly and convert values to float on demand.
+          // On CPU policies, read the float64 field directly and convert values to float on demand.
           // CutField visits only the selected zones, so copying the whole field costs more.
-          constexpr bool readFieldAsDouble = IsSeq;
+          // TODO: Consider applying this to device policies
+          constexpr bool readFieldAsDouble = !axom::execution_space<ExecSpace>::onDevice();
           using FieldStorageType = std::conditional_t<readFieldAsDouble, double, float>;
           using Intersector =
             bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, FieldStorageType>;
