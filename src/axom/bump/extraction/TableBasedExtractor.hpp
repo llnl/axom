@@ -623,22 +623,20 @@ template <typename ExecSpace,
           bool AllowEdgePointConversion = true>
 class TableBasedExtractor
 {
-  //! True when ExecSpace is OpenMP, which uses the serial Unique specialization.
-  static constexpr bool IsOpenMP =
+  static constexpr bool UsesSerialUnique =
 #if defined(AXOM_RUNTIME_POLICY_USE_OPENMP)
-    std::is_same_v<ExecSpace, axom::OMP_EXEC>;
-#else
-    false;
+    std::is_same_v<ExecSpace, axom::OMP_EXEC> ||
 #endif
+    std::is_same_v<ExecSpace, axom::SEQ_EXEC>;
 
   /*!
-   * \brief Use the edge-only path for SEQ when the output is made only of edge points.
+   * \brief True when the output is made only of edge points.
    *
-   * This needs tables whose fragments use only edge points,
-   * and conversion off so each edge blend group keeps both endpoints.
-   * SEQ can then skip the original-node map and single-node filtering.
+   * This needs tables whose fragments use only edge points w/o conversion 
+   * so each edge blend group keeps both endpoints.
+   * The original-node map and single-node filtering have nothing to do in this case, so skip them.
    */
-  static constexpr bool UsesOnlyEdgePoints = std::is_same_v<ExecSpace, axom::SEQ_EXEC> &&
+  static constexpr bool UsesOnlyEdgePoints =
     TableManagerType::uses_only_edge_points() && !AllowEdgePointConversion;
 
 public:
@@ -932,7 +930,7 @@ public:
 #endif
     {
       AXOM_ANNOTATE_SCOPE("unique");
-      if constexpr(UsesOnlyEdgePoints)
+      if constexpr(UsesOnlyEdgePoints && UsesSerialUnique)
       {
         // The unique names are not filtered below, so record each blend group's
         // unique index now. makeTopology then skips a binary search per point.
@@ -945,8 +943,7 @@ public:
       }
       else
       {
-        // OpenMP also uses the serial Unique specialization, which is faster.
-        using UniqueExecSpace = std::conditional_t<IsOpenMP, axom::SEQ_EXEC, ExecSpace>;
+        using UniqueExecSpace = std::conditional_t<UsesSerialUnique, axom::SEQ_EXEC, ExecSpace>;
         axom::bump::Unique<UniqueExecSpace, KeyType>::execute(builder.blendNames(),
                                                               uNames,
                                                               uIndices,
