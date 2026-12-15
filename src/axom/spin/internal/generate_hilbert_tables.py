@@ -357,15 +357,16 @@ def pack_2d(table):
 
 
 def append_table(lines, name, table, ctype):
-    lines.append(f'AXOM_HILBERT_TABLE {ctype} {name}[{len(table)}] = {{')
-    line = ' '
+    """Append one table to the AXOM_HILBERT_TABLES macro body."""
+    lines.append(f'  QUALIFIERS {ctype} {name}[{len(table)}] = {{')
+    line = '   '
     for value in table:
         item = f' {value},'
-        if len(line) + len(item) > 100:
+        if len(line) + len(item) > 98:
             lines.append(line)
-            line = ' '
+            line = '   '
         line += item
-    lines += [line, '};']
+    lines += [line, '  };']
 
 
 def render():
@@ -391,10 +392,15 @@ def render():
         '// Use a smaller table for a short leading group; padding with zeros changes the result.',
         '//', '// See the generator for table construction, entry packing, and verification.', '',
         '#include "axom/core/Macros.hpp"', '', '#include <cstdint>', '',
-        '// Dynamic device lookups need device storage; the host copy stays constexpr.',
-        '#if defined(AXOM_DEVICE_CODE)', '  #define AXOM_HILBERT_TABLE inline __device__ const',
-        '#else', '  #define AXOM_HILBERT_TABLE inline constexpr', '#endif', '',
-        'namespace axom::spin::internal::hilbert', '{', '// clang-format off'
+        '// The tables are listed once and declared twice. Host code reads constexpr arrays.',
+        '// Device code needs device storage for lookups with runtime indices, so GPU',
+        '// translation units also declare __device__ copies in namespace device.',
+        '// Both sets are declared identically in the host and device compilation passes;',
+        '// CUDA forbids guarding a __device__ variable declaration with __CUDA_ARCH__.',
+        '// lookup() in HilbertCodec.hpp selects the device copies in device code.', '//',
+        '// table2D3 and inverseTable2D3 pack one byte per state into a 32-bit word;',
+        '// select a state\'s byte with a shift of state * 8.', '// clang-format off',
+        '#define AXOM_HILBERT_TABLES(QUALIFIERS)'
     ]
     for dim, groups in PRODUCTION_LEVELS.items():
         rows = machine(dim) if dim == 2 else None
@@ -407,12 +413,14 @@ def render():
                 if dim == 2 and levels == 3:
                     table = pack_2d(table)
                     ctype = 'std::uint32_t'
-                    lines.append(
-                        '// One byte per state, packed into a 32-bit word; select with state * 8.')
                 append_table(lines, f'{prefix}{dim}D{levels}', table, ctype)
+    macro_start = lines.index('#define AXOM_HILBERT_TABLES(QUALIFIERS)')
+    lines[macro_start:-1] = [line + ' \\' for line in lines[macro_start:-1]]
     lines += [
-        '// clang-format on', '}  // namespace axom::spin::internal::hilbert', '',
-        '#undef AXOM_HILBERT_TABLE', ''
+        '// clang-format on', '', 'namespace axom::spin::internal::hilbert', '{',
+        'AXOM_HILBERT_TABLES(inline constexpr)', '', '#if defined(AXOM_GPUCC)', 'namespace device',
+        '{', 'AXOM_HILBERT_TABLES(inline AXOM_DEVICE const)', '}  // namespace device', '#endif',
+        '}  // namespace axom::spin::internal::hilbert', '', '#undef AXOM_HILBERT_TABLES', ''
     ]
     return '\n'.join(lines)
 

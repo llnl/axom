@@ -44,8 +44,8 @@ namespace axom::spin
  * The corresponding limits for int64_t keys are 31, 21, and 15 bits per axis.
  * Narrower coordinate types can reduce these limits.
  *
- * Encoding and decoding use a table-based codec. Host tables are constexpr,
- * while GPU tables use read-only global device memory.
+ * Encoding and decoding use a table-based codec. Host code reads constexpr tables,
+ * while GPU device code reads separate __device__ const copies.
  * The tables follow J. Skilling's algorithm in "Programming the Hilbert curve",
  * AIP Conference Proceedings 707, 381 (2004), https://doi.org/10.1063/1.1751381.
  * The scalar Skilling codec is a test and benchmark reference, not a library option.

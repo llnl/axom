@@ -150,7 +150,8 @@ Decoding returns the integer cell coordinates.
 
 ``Hilbertizer`` uses one table codec for encoding and decoding on the host,
 CUDA, and HIP. The tables follow Skilling's Hilbert convention [#f2]_.
-Host tables are ``constexpr``. GPU tables use read-only global device memory.
+Host code reads ``constexpr`` tables, while GPU device code
+reads separate ``__device__ const`` copies.
 There is no scalar fallback or codec-selection option.
 
 The scalar Skilling codec remains in ``tests/hilbert_reference.hpp`` for

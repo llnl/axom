@@ -27,22 +27,28 @@ AXOM_HOST_DEVICE inline unsigned int lookup(unsigned int state, unsigned int dig
   static_assert(DIM >= 2 && DIM <= 4, "Supported dimensions are 2, 3, and 4");
   static_assert(LEVELS >= 1 && LEVELS <= 5 - DIM,
                 "Supported groups are 1..3 in 2D, 1..2 in 3D, and 1 in 4D");
+  // Device code reads the __device__ copies of the tables; see HilbertTables.hpp.
+#if defined(AXOM_DEVICE_CODE)
+  namespace tables = ::axom::spin::internal::hilbert::device;
+#else
+  namespace tables = ::axom::spin::internal::hilbert;
+#endif
   const unsigned int offset = (state << (DIM * LEVELS)) | digits;
   if constexpr(DIM == 2)
   {
     if constexpr(LEVELS == 1)
     {
-      return INVERSE ? inverseTable2D1[offset] : table2D1[offset];
+      return INVERSE ? tables::inverseTable2D1[offset] : tables::table2D1[offset];
     }
     else if constexpr(LEVELS == 2)
     {
-      return INVERSE ? inverseTable2D2[offset] : table2D2[offset];
+      return INVERSE ? tables::inverseTable2D2[offset] : tables::table2D2[offset];
     }
     else
     {
       // Load all four state bytes using only the input digits, then select the current state's byte.
       // This keeps the load address independent of the preceding lookup's state update.
-      const auto entry = INVERSE ? inverseTable2D3[digits] : table2D3[digits];
+      const auto entry = INVERSE ? tables::inverseTable2D3[digits] : tables::table2D3[digits];
       return (entry >> (state * 8)) & 0xffu;
     }
   }
@@ -50,16 +56,16 @@ AXOM_HOST_DEVICE inline unsigned int lookup(unsigned int state, unsigned int dig
   {
     if constexpr(LEVELS == 1)
     {
-      return INVERSE ? inverseTable3D1[offset] : table3D1[offset];
+      return INVERSE ? tables::inverseTable3D1[offset] : tables::table3D1[offset];
     }
     else
     {
-      return INVERSE ? inverseTable3D2[offset] : table3D2[offset];
+      return INVERSE ? tables::inverseTable3D2[offset] : tables::table3D2[offset];
     }
   }
   else
   {
-    return INVERSE ? inverseTable4D1[offset] : table4D1[offset];
+    return INVERSE ? tables::inverseTable4D1[offset] : tables::table4D1[offset];
   }
 }
 
