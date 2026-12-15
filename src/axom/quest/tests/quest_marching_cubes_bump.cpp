@@ -611,9 +611,10 @@ void test_unstructured_hex_round(RuntimePolicy policy)
 }
 
 /*!
- * Contour a masked unstructured quad or hex mesh with SEQ and compare the packed selector
- * against the explicit-offset and strided-field paths. Two eligible cells are swapped after
- * the 64-zone sample, so side reuse must check node ids rather than assume mesh order.
+ * Contour a masked unstructured quad or hex mesh with SEQ. The packed selector handles the mesh
+ * with packed offsets and without offsets. Compare it against the topology view paths, which
+ * handle offsets that are not packed and strided field values. Two eligible cells are swapped
+ * after the 64-zone sample, so side reuse must check node ids rather than assume mesh order.
  */
 template <int DIM>
 void test_unstructured_planar_mask_seq()
@@ -655,13 +656,42 @@ void test_unstructured_planar_mask_seq()
   std::swap_ranges(swapped, swapped + corners_per_cell, swapped + corners_per_cell);
 
   conduit::Node with_offsets;
+  conduit::Node info;
   extract(with_offsets);
+
+  // Leave a gap before the first zone so the offsets are no longer packed.
+  {
+    conduit::Node& n_connectivity = elements.fetch_existing("connectivity");
+    conduit::Node& n_offsets = elements.fetch_existing("offsets");
+    conduit::Node packed_connectivity, packed_offsets;
+    packed_connectivity.set(n_connectivity);
+    packed_offsets.set(n_offsets);
+
+    const auto connectivity_size = n_connectivity.dtype().number_of_elements();
+    std::vector<conduit::index_t> gapped_connectivity(corners_per_cell + connectivity_size, 0);
+    std::copy_n(n_connectivity.as_index_t_ptr(),
+                connectivity_size,
+                gapped_connectivity.begin() + corners_per_cell);
+    n_connectivity.set(gapped_connectivity);
+    auto* offsets = n_offsets.as_index_t_ptr();
+    for(conduit::index_t zone = 0; zone < n_offsets.dtype().number_of_elements(); ++zone)
+    {
+      offsets[zone] += corners_per_cell;
+    }
+
+    conduit::Node with_gap;
+    extract(with_gap);
+    EXPECT_FALSE(with_gap.diff(with_offsets, info)) << info.to_yaml();
+
+    n_connectivity.set(packed_connectivity);
+    n_offsets.set(packed_offsets);
+  }
+
   elements.remove("sizes");
   elements.remove("offsets");
   runAndVerify<DIM>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
 
   conduit::Node packed;
-  conduit::Node info;
   extract(packed);
   EXPECT_FALSE(packed.diff(with_offsets, info)) << info.to_yaml();
 

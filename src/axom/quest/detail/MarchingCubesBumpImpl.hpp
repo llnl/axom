@@ -454,7 +454,9 @@ private:
       {
         using ConnectivityType = typename TopologyView::ConnectivityType;
         using ShapeTraits = typename TopologyView::ShapeType::Traits;
-        if(const auto* nodeIds = packedConnectivity<ConnectivityType>(n_topo, fieldView))
+        const auto* nodeIds =
+          packedConnectivity<ConnectivityType>(n_topo, fieldView, ShapeTraits::numberOfNodes());
+        if(nodeIds != nullptr)
         {
           selectPackedCrossingZonesSeq<ShapeTraits>(nZones,
                                                     nodeIds,
@@ -641,21 +643,39 @@ private:
   /*!
    * @brief Return packed quad or hex connectivity, or nullptr to use the topology view.
    *
-   * The packed path requires unit-stride field values and connectivity. Explicit
-   * sizes or offsets use the topology view even if the zones are packed.
+   * @param[in] nCorners Number of node ids per zone.
+   *
+   * The packed path requires unit-stride field values and connectivity, with the node ids
+   * of zone i starting at i * nCorners. The topology view reads offsets only when sizes are
+   * also present, so check the offsets in that case. Sizes are not checked: every zone of a
+   * quad or hex topology has nCorners node ids.
    */
   template <typename ConnectivityType, typename FieldView>
   static const ConnectivityType* packedConnectivity(const conduit::Node& n_topo,
-                                                    const FieldView& fieldView)
+                                                    const FieldView& fieldView,
+                                                    int nCorners)
   {
+    namespace utils = axom::bump::utilities;
     const conduit::Node& n_elems = n_topo.fetch_existing("elements");
-    if(fieldView.minStride() != 1 || n_elems.has_child("sizes") || n_elems.has_child("offsets"))
+    const auto connectivity =
+      utils::make_array_view<ConnectivityType>(n_elems.fetch_existing("connectivity"));
+    if(fieldView.minStride() != 1 || connectivity.minStride() != 1)
     {
       return nullptr;
     }
-    const auto connectivity = axom::bump::utilities::make_array_view<ConnectivityType>(
-      n_elems.fetch_existing("connectivity"));
-    return connectivity.minStride() == 1 ? connectivity.data() : nullptr;
+    if(n_elems.has_child("sizes") && n_elems.has_child("offsets"))
+    {
+      const auto offsets =
+        utils::make_array_view<ConnectivityType>(n_elems.fetch_existing("offsets"));
+      for(axom::IndexType zoneIndex = 0; zoneIndex < offsets.size(); ++zoneIndex)
+      {
+        if(static_cast<axom::IndexType>(offsets[zoneIndex]) != zoneIndex * nCorners)
+        {
+          return nullptr;
+        }
+      }
+    }
+    return connectivity.data();
   }
 
   //! @brief Check whether the current zone's x-min side matches the previous zone's x-max side.
