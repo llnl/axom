@@ -702,6 +702,19 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
             NUM_MPI_TASKS 1)
         set_tests_properties(${_test}
             PROPERTIES REQUIRED_FILES "${_mesh}"
+                       PASS_REGULAR_EXPRESSION "fcn +\\| mesh +\\| float64 +\\| vertex +\\| .* +\\| no: requires --useBumpBackend"
+                       FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+
+        set(_test "quest_marching_cubes_list_fields_unstructured_bump")
+        axom_add_test(
+            NAME    ${_test}
+            COMMAND quest_marching_cubes_ex
+                        --mesh-file ${_mesh}
+                        --useBumpBackend
+                        --list-fields
+            NUM_MPI_TASKS 1)
+        set_tests_properties(${_test}
+            PROPERTIES REQUIRED_FILES "${_mesh}"
                        PASS_REGULAR_EXPRESSION "fcn +\\| mesh +\\| float64 +\\| vertex +\\| .* +\\| yes"
                        FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
 
