@@ -54,6 +54,7 @@
 #include "conduit_blueprint.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -561,7 +562,7 @@ private:
   /*!
    * @brief Select crossing zones on a structured topology with SEQ_EXEC.
    *
-   * Walk the zones in logical order and cache each node's sign for two node planes.
+   * Walk the zones in logical order and cache node signs for one plane in 2D or two in 3D.
    * Adjacent zones share corners, so each field value is read and compared once per plane,
    * and node ids come from additions instead of a flat-to-logical conversion per zone.
    */
@@ -587,8 +588,9 @@ private:
 
     // Sign planes are indexed [j * ni + i] over nodes.
     const axom::IndexType ni = zoneDims[0] + 1;
-    const axom::IndexType planeSize = ni * (zoneDims[1] + 1);
-    std::vector<std::uint8_t> signs(2 * planeSize);
+    const std::size_t planeSize = static_cast<std::size_t>(ni) * (zoneDims[1] + 1);
+    constexpr std::size_t nPlanes = (DIM == 3) ? 2 : 1;
+    std::vector<std::uint8_t> signs(nPlanes * planeSize);
     std::uint8_t* lo = signs.data();
     std::uint8_t* hi = signs.data() + planeSize;
     auto fillPlane = [&](std::uint8_t* plane, axom::IndexType k) {
@@ -636,7 +638,10 @@ private:
           }
         }
       }
-      std::swap(lo, hi);
+      if constexpr(DIM == 3)
+      {
+        std::swap(lo, hi);
+      }
     }
   }
 
