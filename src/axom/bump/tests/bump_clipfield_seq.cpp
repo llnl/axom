@@ -307,6 +307,13 @@ TEST(bump_clipfield_seq, unique_index_of_key_seq)
   {
     EXPECT_EQ(uniqueKeys[uniqueIndexOfKey[i]], keys[i]);
   }
+
+  // Omitting the inverse map must preserve the same first occurrences.
+  axom::Array<int> keysOnly;
+  axom::Array<axom::IndexType> firstIndices;
+  axom::bump::Unique<seq_exec, int>::execute(keys.view(), keysOnly, firstIndices);
+  EXPECT_EQ(keysOnly, uniqueKeys);
+  EXPECT_EQ(firstIndices, uniqueIndices);
 }
 TEST(bump_clipfield_seq, onetet_seq)
 {
