@@ -67,6 +67,7 @@ set( quest_headers
     interface/inout.hpp
     interface/signed_distance.hpp
 
+    util/blueprint_utilities.hpp
     util/mesh_helpers.hpp
     MeshViewUtil.hpp
     )

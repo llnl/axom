@@ -6,6 +6,7 @@
 
 #include "axom/mir/MIRAlgorithm.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/Options.hpp"
 #include "axom/slic.hpp"
 
@@ -39,6 +40,7 @@ void MIRAlgorithm::executeSetup(const conduit::Node& n_domain,
                                 const conduit::Node& n_options,
                                 conduit::Node& n_newDomain)
 {
+  namespace utils = axom::bump::utilities;
   axom::bump::Options options(n_options);
 
   // Get the matset that we'll operate on.
@@ -47,13 +49,11 @@ void MIRAlgorithm::executeSetup(const conduit::Node& n_domain,
   // Which topology is that matset defined on?
   const conduit::Node& n_matsets = n_domain.fetch_existing("matsets");
   const conduit::Node& n_matset = n_matsets.fetch_existing(matset);
-  const conduit::Node* n_topo =
-    conduit::blueprint::mesh::utils::find_reference_node(n_matset, "topology");
+  const conduit::Node* n_topo = utils::findReferenceNode(n_matset, "topology");
   SLIC_ASSERT(n_topo != nullptr);
 
   // Which coordset is used by that topology?
-  const conduit::Node* n_coordset =
-    conduit::blueprint::mesh::utils::find_reference_node(*n_topo, "coordset");
+  const conduit::Node* n_coordset = utils::findReferenceNode(*n_topo, "coordset");
   SLIC_ASSERT(n_coordset != nullptr);
 
   // Get the names of the output items.
@@ -134,6 +134,7 @@ void MIRAlgorithm::updateNames(const std::string& origTopoName,
                                conduit::Node& n_newFields,
                                conduit::Node& n_newMatset)
 {
+  namespace utils = axom::bump::utilities;
   // If the coordset was renamed in the output, make sure it the new topology references that new name.
   if(origCoordsetName != newCoordsetName)
   {
@@ -147,7 +148,7 @@ void MIRAlgorithm::updateNames(const std::string& origTopoName,
     for(conduit::index_t i = 0; i < n_newFields.number_of_children(); i++)
     {
       conduit::Node& n_field = n_newFields[i];
-      if(n_field["topology"].as_string() == origTopoName)
+      if(utils::fieldTopology(n_field) == origTopoName)
       {
         n_field["topology"] = newTopoName;
       }

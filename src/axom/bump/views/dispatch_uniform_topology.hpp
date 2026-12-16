@@ -8,9 +8,10 @@
 
 #include "axom/bump/views/StructuredTopologyView.hpp"
 #include "axom/bump/views/dispatch_utilities.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 
 #include <conduit/conduit.hpp>
-#include <conduit/conduit_blueprint_mesh_utils.hpp>
 
 namespace axom
 {
@@ -43,14 +44,15 @@ struct make_uniform_topology<3>
   static Indexing indexing(const conduit::Node& topo)
   {
     verify(topo, "topology");
-    const conduit::Node* coordset =
-      conduit::blueprint::mesh::utils::find_reference_node(topo, "coordset");
+    const conduit::Node* coordset = utilities::findReferenceNode(topo, "coordset");
     SLIC_ASSERT(coordset != nullptr);
     const conduit::Node& n_dims = coordset->fetch_existing("dims");
+    conduit::Node hostDims;
+    utilities::copy<axom::SEQ_EXEC>(hostDims, n_dims);
     LogicalIndex zoneDims;
-    zoneDims[0] = n_dims[0].to_index_t() - 1;
-    zoneDims[1] = n_dims[1].to_index_t() - 1;
-    zoneDims[2] = n_dims[2].to_index_t() - 1;
+    zoneDims[0] = hostDims[0].to_index_t() - 1;
+    zoneDims[1] = hostDims[1].to_index_t() - 1;
+    zoneDims[2] = hostDims[2].to_index_t() - 1;
     return Indexing(zoneDims);
   }
 
@@ -80,13 +82,14 @@ struct make_uniform_topology<2>
   static Indexing indexing(const conduit::Node& topo)
   {
     verify(topo, "topology");
-    const conduit::Node* coordset =
-      conduit::blueprint::mesh::utils::find_reference_node(topo, "coordset");
+    const conduit::Node* coordset = utilities::findReferenceNode(topo, "coordset");
     SLIC_ASSERT(coordset != nullptr);
     const conduit::Node& n_dims = coordset->fetch_existing("dims");
+    conduit::Node hostDims;
+    utilities::copy<axom::SEQ_EXEC>(hostDims, n_dims);
     LogicalIndex zoneDims;
-    zoneDims[0] = n_dims[0].to_index_t() - 1;
-    zoneDims[1] = n_dims[1].to_index_t() - 1;
+    zoneDims[0] = hostDims[0].to_index_t() - 1;
+    zoneDims[1] = hostDims[1].to_index_t() - 1;
     return Indexing(zoneDims);
   }
 
@@ -116,12 +119,11 @@ struct make_uniform_topology<1>
   static Indexing indexing(const conduit::Node& topo)
   {
     verify(topo, "topology");
-    const conduit::Node* coordset =
-      conduit::blueprint::mesh::utils::find_reference_node(topo, "coordset");
+    const conduit::Node* coordset = utilities::findReferenceNode(topo, "coordset");
     SLIC_ASSERT(coordset != nullptr);
     const conduit::Node& n_dims = coordset->fetch_existing("dims");
     LogicalIndex zoneDims;
-    zoneDims[0] = n_dims[0].to_index_t() - 1;
+    zoneDims[0] = utilities::hostRead<conduit::index_t>(n_dims[0]) - 1;
     return Indexing(zoneDims);
   }
 
@@ -224,8 +226,7 @@ template <int SelectedDimensions = select_dimensions(1, 2, 3), typename FuncType
 void dispatch_uniform_topology(const conduit::Node& topo, FuncType&& func)
 {
   verify(topo, "topology");
-  const conduit::Node* coordset =
-    conduit::blueprint::mesh::utils::find_reference_node(topo, "coordset");
+  const conduit::Node* coordset = utilities::findReferenceNode(topo, "coordset");
   SLIC_ASSERT(coordset != nullptr);
   const conduit::Node& n_dims = coordset->fetch_existing("dims");
   switch(n_dims.dtype().number_of_elements())

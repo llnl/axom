@@ -13,7 +13,9 @@
 #include "axom/bump/FieldSlicer.hpp"
 #include "axom/bump/MatsetSlicer.hpp"
 #include "axom/bump/Options.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/views/view_traits.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
 namespace axom
@@ -106,8 +108,16 @@ public:
                const conduit::Node& n_options,
                conduit::Node& n_output)
   {
-    AXOM_ANNOTATE_SCOPE("ExtractZones");
     namespace utils = axom::bump::utilities;
+    namespace views = axom::bump::views;
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "The coordset view is not compatible with execution space.");
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "The topology view is not compatible with execution space.");
+    SLIC_ERROR_IF(!views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "The selected zones view is not compatible with execution space.");
+
+    AXOM_ANNOTATE_SCOPE("ExtractZones");
 
     // Determine the dataSizes and map/slice information for nodes.
     axom::Array<ConnectivityType> old2new;
@@ -136,7 +146,7 @@ public:
     // Make a new coordset.
     SliceData nSlice;
     nSlice.m_indicesView = nodeSlice.view();
-    const std::string coordsetName = n_topo.fetch_existing("coordset").as_string();
+    const std::string coordsetName = utils::topologyCoordset(n_topo);
     const conduit::Node& n_coordset = n_input.fetch_existing("coordsets/" + coordsetName);
     const std::string newCoordsetName = opts.coordsetName(coordsetName);
     conduit::Node& n_newCoordset = n_output["coordsets/" + newCoordsetName];
@@ -170,7 +180,7 @@ public:
       n_origElements["values"].set_allocator(conduitAllocatorId);
       n_origElements["values"].set(
         conduit::DataType(utils::cpp2conduit<axom::IndexType>::id, selectedZonesView.size()));
-      axom::copy(n_origElements["values"].data_ptr(),
+      axom::copy(n_origElements["values"].element_ptr(0),
                  selectedZonesView.data(),
                  sizeof(axom::IndexType) * selectedZonesView.size());
     }
@@ -237,18 +247,19 @@ protected:
    */
   Sizes getExtra(const conduit::Node& n_options) const
   {
+    namespace utils = axom::bump::utilities;
     Sizes extra {};
     if(n_options.has_path("extra/nodes"))
     {
-      extra.nodes = std::max(0, n_options["extra/nodes"].to_int());
+      extra.nodes = std::max(0, utils::hostReadInt(n_options["extra/nodes"]));
     }
     if(n_options.has_path("extra/zones"))
     {
-      extra.zones = std::max(0, n_options["extra/zones"].to_int());
+      extra.zones = std::max(0, utils::hostReadInt(n_options["extra/zones"]));
     }
     if(n_options.has_path("extra/connectivity"))
     {
-      extra.connectivity = std::max(0, n_options["extra/connectivity"].to_int());
+      extra.connectivity = std::max(0, utils::hostReadInt(n_options["extra/connectivity"]));
     }
     return extra;
   }
@@ -465,7 +476,7 @@ protected:
     {
       // The topology is not polyhedral. We'll output unstructured.
       n_newTopo["type"] = "unstructured";
-      n_newTopo["coordset"] = n_topo["coordset"].as_string();
+      n_newTopo["coordset"] = utils::topologyCoordset(n_topo);
       n_newTopo["elements/shape"] = outputShape(n_topo);
 
       conduit::Node& n_conn = n_newTopo["elements/connectivity"];
@@ -616,7 +627,7 @@ protected:
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); i++)
     {
       const conduit::Node& n_field = n_fields[i];
-      const std::string association = n_field["association"].as_string();
+      const std::string association = utilities::fieldAssociation(n_field);
       conduit::Node& n_newField = n_newFields[n_field.name()];
       axom::bump::FieldSlicer<ExecSpace> fs;
       fs.setAllocatorID(getAllocatorID());
@@ -645,7 +656,7 @@ protected:
     std::string name;
     if(n_options.has_path("topology"))
     {
-      name = n_options["topology"].as_string();
+      name = utilities::hostReadString(n_options["topology"]);
     }
     else
     {
@@ -667,7 +678,7 @@ protected:
     bool retval = true;
     if(n_options.has_path("compact"))
     {
-      retval = n_options["compact"].to_int() != 0;
+      retval = utilities::hostReadInt(n_options["compact"]) != 0;
     }
     return retval;
   }
@@ -682,9 +693,9 @@ protected:
   std::string outputShape(const conduit::Node& n_topo) const
   {
     std::string shape;
-    if(n_topo["type"].as_string() == "unstructured")
+    if(utilities::topologyType(n_topo) == "unstructured")
     {
-      shape = n_topo["elements/shape"].as_string();
+      shape = utilities::unstructuredTopologyShape(n_topo);
     }
     else
     {
@@ -813,7 +824,7 @@ protected:
       for(conduit::index_t i = 0; i < n_matsets.number_of_children(); i++)
       {
         const conduit::Node& n_matset = n_matsets[i];
-        if(n_matset["topology"].as_string() == topoName)
+        if(utilities::matsetTopology(n_matset) == topoName)
         {
           matset = n_matset.name();
           break;

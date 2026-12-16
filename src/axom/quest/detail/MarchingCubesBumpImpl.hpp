@@ -111,7 +111,7 @@ public:
     {
       const conduit::Node& n_mask =
         dom.fetch_existing(axom::fmt::format("fields/{}", m_maskFieldName));
-      SLIC_ERROR_IF(n_mask.fetch_existing("association").as_string() != "element",
+      SLIC_ERROR_IF(axom::quest::util::fieldAssociation(n_mask) != "element",
                     "MarchingCubes mask fields must be element-associated.");
       SLIC_ERROR_IF(!n_mask.has_path("values"),
                     "MarchingCubes mask field is missing a values node.");
@@ -121,11 +121,11 @@ public:
 
     const conduit::Node& n_topo =
       dom.fetch_existing(axom::fmt::format("topologies/{}", topologyName));
-    const std::string topoType = n_topo.fetch_existing("type").as_string();
+    const std::string topoType = axom::quest::util::topologyType(n_topo);
 
     // The adaptor requires float64 coordinates. Report type errors at the input path.
     const std::string csPath =
-      axom::fmt::format("coordsets/{}/values", n_topo.fetch_existing("coordset").as_string());
+      axom::fmt::format("coordsets/{}/values", axom::quest::util::topologyCoordset(n_topo));
     for(const char* comp : {"x", "y", "z"})
     {
       validateFieldIsFloat64(axom::fmt::format("{}/{}", csPath, comp), "coordset component");
@@ -137,7 +137,7 @@ public:
     }
     if(topoType == "unstructured")
     {
-      const std::string shape = n_topo.fetch_existing("elements/shape").as_string();
+      const std::string shape = axom::quest::util::unstructuredTopologyShape(n_topo);
       const char* expected = (DIM == 3) ? "hex" : "quad";
       SLIC_ERROR_IF(shape != expected,
                     axom::fmt::format("MarchingCubes Bump backend supports unstructured "
@@ -235,7 +235,7 @@ public:
     const conduit::Node& n_topos = m_output.fetch_existing("topologies");
     SLIC_ASSERT(n_topos.number_of_children() == 1);
     const conduit::Node& n_topo = n_topos.child(0);
-    const std::string coordsetName = n_topo.fetch_existing("coordset").as_string();
+    const std::string coordsetName = axom::quest::util::topologyCoordset(n_topo);
     const conduit::Node& n_coords =
       m_output.fetch_existing(axom::fmt::format("coordsets/{}", coordsetName));
     return static_cast<axom::IndexType>(
@@ -420,7 +420,7 @@ private:
 
     const conduit::Node& n_topo =
       m_dom->fetch_existing(axom::fmt::format("topologies/{}", m_topologyName));
-    const std::string coordsetName = n_topo.fetch_existing("coordset").as_string();
+    const std::string coordsetName = axom::quest::util::topologyCoordset(n_topo);
     const conduit::Node& n_coords =
       m_dom->fetch_existing(axom::fmt::format("coordsets/{}", coordsetName));
 
@@ -499,9 +499,9 @@ private:
       axom::fmt::format("MarchingCubes Bump backend could not build views for topology '{}' "
                         "of type '{}' with coordset '{}' of type '{}' in {}D.",
                         m_topologyName,
-                        n_topo.fetch_existing("type").as_string(),
+                        axom::quest::util::topologyType(n_topo),
                         coordsetName,
-                        n_coords.fetch_existing("type").as_string(),
+                        axom::quest::util::coordsetType(n_coords),
                         DIM));
 
     if(!extracted)

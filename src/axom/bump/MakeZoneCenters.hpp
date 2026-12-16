@@ -10,6 +10,7 @@
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/primal/geometry/Vector.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
@@ -119,6 +120,13 @@ public:
     using PointType = typename CoordsetView::PointType;
     using VectorType = axom::primal::Vector<value_type, PointType::DIMENSION>;
     namespace utils = axom::bump::utilities;
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
 
     // Get the axis names for the output components.
     std::vector<std::string> axes(utils::coordsetAxes(n_coordset));

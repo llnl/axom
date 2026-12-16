@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: (BSD-3-Clause)
 
 #include "axom/bump/views/UnstructuredTopologyMixedShapeView.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 
 namespace axom
 {
@@ -17,6 +18,8 @@ ShapeMap buildShapeMap(const conduit::Node& n_topo,
                        axom::Array<IndexType>& ids,
                        int allocatorID)
 {
+  namespace utils = axom::bump::utilities;
+
   // Make the map from the Conduit shape_map. Use std::map to sort the key values.
   // The shape_map nodes should be in host memory since the int values can fit
   // in a Conduit::Node.
@@ -24,7 +27,7 @@ ShapeMap buildShapeMap(const conduit::Node& n_topo,
   const conduit::Node& n_shape_map = n_topo.fetch_existing("elements/shape_map");
   for(conduit::index_t i = 0; i < n_shape_map.number_of_children(); i++)
   {
-    const auto value = static_cast<IndexType>(n_shape_map[i].to_int());
+    const auto value = static_cast<IndexType>(utils::hostReadInt(n_shape_map[i]));
     sm[value] = axom::bump::views::shapeNameToID(n_shape_map[i].name());
   }
 

@@ -66,6 +66,7 @@ set(bump_headers
     views/UnstructuredTopologyPolyhedralView.hpp
     views/UnstructuredTopologySingleShapeView.hpp
     views/view_traits.hpp
+    views/view_utilities.hpp
     BlendData.hpp
     ComputeMeasure.hpp
     CoordsetBlender.hpp

@@ -64,6 +64,8 @@
 #include "axom/bump/views/NodeArrayView.hpp"
 #include "axom/bump/views/Shapes.hpp"
 
+#include "axom/quest/util/blueprint_utilities.hpp"
+
 #include "conduit_node.hpp"
 
 #include <string>
@@ -200,9 +202,9 @@ void triangulateBlueprintMeshViews(conduit::Node& n_output,
     for(conduit::index_t i = 0; i < n_fields.number_of_children(); ++i)
     {
       conduit::Node& n_field = n_fields[i];
-      if(n_field.has_path("association") && n_field["association"].as_string() == "element" &&
-         n_field.has_path("topology") && n_field["topology"].as_string() == topologyName &&
-         n_field.has_child("values"))
+      if(n_field.has_path("association") &&
+         axom::quest::util::fieldAssociation(n_field) == "element" && n_field.has_path("topology") &&
+         axom::quest::util::fieldTopology(n_field) == topologyName && n_field.has_child("values"))
       {
         conduit::Node slicedField;
         slicer.execute(slice, n_field, slicedField);
@@ -429,7 +431,7 @@ void adaptCutFieldOutput(const conduit::Node& n_output,
   const conduit::Node& n_sizes = n_elems.fetch_existing("sizes");
   const conduit::Node& n_offsets = n_elems.fetch_existing("offsets");
 
-  const std::string coordsetName = n_topo.fetch_existing("coordset").as_string();
+  const std::string coordsetName = axom::quest::util::topologyCoordset(n_topo);
   const conduit::Node& n_coords =
     n_output.fetch_existing(axom::fmt::format("coordsets/{}", coordsetName));
 
