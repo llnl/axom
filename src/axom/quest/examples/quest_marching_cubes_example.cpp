@@ -165,7 +165,7 @@ public:
                             "required unless --list-fields is used");
 
     app.add_flag("--list-fields", listFields)
-      ->description("List scalar fields, their centering, and ranges, then exit")
+      ->description("List scalar fields, ranges, and contour eligibility for the selected backend")
       ->capture_default_str()
       ->excludes(fieldOption);
 
@@ -574,72 +574,63 @@ private:
 namespace
 {
 
-/*!
- * \brief Checks \a fieldName in each local domain and warns about invalid domains.
- *
- * \return True if every domain on every rank can contour the field.
- * \note Collective: All MPI ranks must call this function.
- */
-bool validateContourField(const BlueprintStructuredMesh& mesh,
-                          const std::string& fieldName,
-                          const std::string& topologyName)
+/// Returns the reason this domain cannot be contoured, or an empty string on success.
+std::string contourDomainIssue(const BlueprintStructuredMesh& mesh, axom::IndexType domainIdx)
 {
-  bool localValid = true;
-  for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
+  const conduit::Node& domain = mesh.domain(domainIdx);
+  if(domain.has_path("fields/" + s_maskFieldName))
   {
-    const conduit::Node& domain = mesh.domain(domainIdx);
-    std::string reason;
-    if(domain.has_path("fields/" + s_maskFieldName))
+    return axom::fmt::format("field '{}' already exists and is reserved for masking",
+                             s_maskFieldName);
+  }
+
+  const std::string path = "topologies/" + params.topologyName;
+  if(!domain.has_path(path))
+  {
+    return axom::fmt::format("topology '{}' is missing", params.topologyName);
+  }
+  const conduit::Node& topology = domain.fetch_existing(path);
+  const auto& coords =
+    domain.fetch_existing("coordsets/" + topology.fetch_existing("coordset").as_string());
+  const auto dim = conduit::blueprint::mesh::coordset::dims(coords);
+  if((dim != 2 && dim != 3) || dim != mesh.dimension())
+  {
+    return "all domains must have the same dimension (2D or 3D)";
+  }
+  if(coords.has_child("values"))
+  {
+    for(const auto& component : coords.fetch_existing("values").children())
     {
-      reason = axom::fmt::format(
-        "the mesh already has a field named '{}', which this example generates for masking",
-        s_maskFieldName);
-    }
-    else if(!domain.has_child("fields") || !domain.fetch_existing("fields").has_child(fieldName))
-    {
-      reason = "field is missing";
-    }
-    else
-    {
-      const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
-      if(!field.has_child("topology") || !field.fetch_existing("topology").dtype().is_string() ||
-         field.fetch_existing("topology").as_string() != topologyName)
+      if(!component.dtype().is_float64())
       {
-        reason = axom::fmt::format("topology must be '{}'", topologyName);
+        return "coordinate values must be float64";
       }
-      else if(!field.has_child("association") ||
-              !field.fetch_existing("association").dtype().is_string() ||
-              field.fetch_existing("association").as_string() != "vertex")
-      {
-        reason = "association must be 'vertex'";
-      }
-      else if(!field.has_child("values"))
-      {
-        reason = "values are missing";
-      }
-      else if(!field.fetch_existing("values").dtype().is_float64())
-      {
-        reason = axom::fmt::format("values must be float64 scalars, but have type '{}'",
-                                   field.fetch_existing("values").dtype().name());
-      }
-    }
-    if(!reason.empty())
-    {
-      localValid = false;
-      // Warn rather than error so ranks report invalid domains before agreeing on an outcome below.
-      SLIC_WARNING(axom::fmt::format("Cannot contour field '{}' in local domain {}: {}.",
-                                     fieldName,
-                                     domainIdx,
-                                     reason));
     }
   }
 
-  const bool globalValid = allReduce(localValid ? 1 : 0, ReductionOperation::LogicalAnd) != 0;
-  SLIC_INFO_IF(
-    !globalValid && myRank == 0,
-    axom::fmt::format("Field '{}' cannot be contoured; see the warnings above.", fieldName));
+  const std::string type = topology.fetch_existing("type").as_string();
+  if(type == "structured")
+  {
+    return {};
+  }
 
-  return globalValid;
+  if(type == "unstructured")
+  {
+    if(!topology.has_path("elements/shape"))
+    {
+      return "unstructured topology must have a single shape";
+    }
+    const std::string shape = topology.fetch_existing("elements/shape").as_string();
+    if(shape != (dim == 3 ? "hex" : "quad"))
+    {
+      return axom::fmt::format("unsupported unstructured shape '{}'", shape);
+    }
+  }
+  else if(type != "uniform" && type != "rectilinear")
+  {
+    return axom::fmt::format("unsupported topology type '{}'", type);
+  }
+  return params.useBumpBackend ? "" : "requires --useBumpBackend";
 }
 
 /// Returns the union of \a localStrings over all MPI ranks.
@@ -701,17 +692,6 @@ std::vector<std::string> getFieldNames(const BlueprintStructuredMesh& mesh)
 
 using ScalarRange = axom::primal::BoundingBox<double, 1>;
 
-struct FieldSummary
-{
-  int presentDomains {0};
-  int numericDomains {0};
-  int hasNan {0};
-  ScalarRange valueRange;
-  std::set<std::string> topologies;
-  std::set<std::string> types;
-  std::set<std::string> centerings;
-};
-
 /// Returns the string at \a field[\a child], or a placeholder if it is missing or not a string.
 std::string stringOrPlaceholder(const conduit::Node& field, const std::string& child)
 {
@@ -723,39 +703,118 @@ std::string stringOrPlaceholder(const conduit::Node& field, const std::string& c
   return node.dtype().is_string() ? node.as_string() : "<invalid>";
 }
 
+struct FieldSummary
+{
+  int presentDomains {0};
+  int numericDomains {0};
+  int hasNan {0};
+  ScalarRange valueRange;
+  std::set<std::string> topologies;
+  std::set<std::string> types;
+  std::set<std::string> centerings;
+
+  /// Collect field metadata without reading the values during contour validation.
+  const conduit::Node* addField(const conduit::Node& domain, const std::string& fieldName)
+  {
+    if(!domain.has_child("fields") || !domain.fetch_existing("fields").has_child(fieldName))
+    {
+      return nullptr;
+    }
+
+    ++presentDomains;
+    const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
+    topologies.insert(stringOrPlaceholder(field, "topology"));
+    centerings.insert(stringOrPlaceholder(field, "association"));
+    if(!field.has_child("values"))
+    {
+      types.insert("<missing>");
+      return nullptr;
+    }
+
+    const auto& values = field.fetch_existing("values");
+    types.insert(values.dtype().name());
+    return &values;
+  }
+
+  std::vector<std::string> contourIssues(int domainCount) const
+  {
+    if(presentDomains == 0)
+    {
+      return {"field is missing"};
+    }
+    std::vector<std::string> reasons;
+    if(presentDomains != domainCount)
+    {
+      reasons.push_back(
+        axom::fmt::format("missing on {} of {} domains", domainCount - presentDomains, domainCount));
+    }
+    if(types.size() != 1 || *types.begin() != "float64")
+    {
+      reasons.push_back("type must be float64");
+    }
+    if(centerings.size() != 1 || *centerings.begin() != "vertex")
+    {
+      reasons.push_back("centering must be vertex");
+    }
+    if(topologies.size() != 1 || *topologies.begin() != params.topologyName)
+    {
+      reasons.push_back(axom::fmt::format("topology must be '{}'", params.topologyName));
+    }
+    return reasons;
+  }
+};
+
+/*!
+ * \brief Checks \a fieldName in each local domain and warns about invalid domains.
+ *
+ * \return True if every domain on every rank can contour the field.
+ * \note Collective: All MPI ranks must call this function.
+ */
+bool validateContourField(const BlueprintStructuredMesh& mesh, const std::string& fieldName)
+{
+  bool localValid = true;
+  for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
+  {
+    FieldSummary field;
+    field.addField(mesh.domain(domainIdx), fieldName);
+    auto reasons = field.contourIssues(1);
+    const auto issue = contourDomainIssue(mesh, domainIdx);
+    if(!issue.empty())
+    {
+      reasons.push_back(issue);
+    }
+    if(!reasons.empty())
+    {
+      localValid = false;
+      // Warn rather than error so ranks report invalid domains before agreeing on an outcome below.
+      SLIC_WARNING(axom::fmt::format("Cannot contour field '{}' in local domain {}: {}.",
+                                     fieldName,
+                                     domainIdx,
+                                     axom::fmt::join(reasons, "; ")));
+    }
+  }
+
+  const bool globalValid = allReduce(localValid ? 1 : 0, ReductionOperation::LogicalAnd) != 0;
+  SLIC_INFO_IF(
+    !globalValid && myRank == 0,
+    axom::fmt::format("Field '{}' cannot be contoured; see the warnings above.", fieldName));
+
+  return globalValid;
+}
+
 FieldSummary summarizeLocalField(const BlueprintStructuredMesh& mesh, const std::string& fieldName)
 {
   FieldSummary summary;
   for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
   {
-    const conduit::Node& domain = mesh.domain(domainIdx);
-    if(!domain.has_child("fields") || !domain.fetch_existing("fields").has_child(fieldName))
-    {
-      continue;
-    }
-
-    ++summary.presentDomains;
-    const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
-    const std::string association = stringOrPlaceholder(field, "association");
-    const std::string topology = stringOrPlaceholder(field, "topology");
-    summary.topologies.insert(topology);
-    summary.centerings.insert(association);
-
-    if(!field.has_child("values"))
-    {
-      summary.types.insert("<missing>");
-      continue;
-    }
-
-    const conduit::Node& values = field.fetch_existing("values");
-    summary.types.insert(values.dtype().name());
-    if(!values.dtype().is_number())
+    const auto* values = summary.addField(mesh.domain(domainIdx), fieldName);
+    if(values == nullptr || !values->dtype().is_number())
     {
       continue;
     }
 
     ++summary.numericDomains;
-    const auto accessor = values.as_double_accessor();
+    const auto accessor = values->as_double_accessor();
     for(conduit::index_t valueIdx = 0; valueIdx < accessor.number_of_elements(); ++valueIdx)
     {
       const double value = accessor[valueIdx];
@@ -778,11 +837,23 @@ FieldSummary summarizeLocalField(const BlueprintStructuredMesh& mesh, const std:
  * \note Collective: All MPI ranks must call this function. Each rank performs the same sequence
  * of reductions for every field, including fields it does not have.
  */
-void printFieldSummary(const BlueprintStructuredMesh& mesh, const std::string& topologyName)
+void printFieldSummary(const BlueprintStructuredMesh& mesh)
 {
   const auto fieldNames = getFieldNames(mesh);
   const int globalDomainCount =
     allReduce(static_cast<int>(mesh.domainCount()), ReductionOperation::Sum);
+
+  // A conflict on any domain affects every field, including fields on other ranks.
+  std::set<std::string> localIssues;
+  for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
+  {
+    const auto issue = contourDomainIssue(mesh, domainIdx);
+    if(!issue.empty())
+    {
+      localIssues.insert(issue);
+    }
+  }
+  const auto domainIssues = allUnion(localIssues);
 
   std::string output = axom::fmt::format("Scalar fields across {} domain{}:\n",
                                          globalDomainCount,
@@ -832,26 +903,8 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh, const std::string& t
       range = "NaN only";
     }
 
-    // Mirrors the checks in validateContourField().
-    std::vector<std::string> reasons;
-    if(global.presentDomains != globalDomainCount)
-    {
-      reasons.push_back(axom::fmt::format("missing on {} of {} domains",
-                                          globalDomainCount - global.presentDomains,
-                                          globalDomainCount));
-    }
-    if(global.types != std::set<std::string> {"float64"})
-    {
-      reasons.push_back("type must be float64");
-    }
-    if(global.centerings != std::set<std::string> {"vertex"})
-    {
-      reasons.push_back("centering must be vertex");
-    }
-    if(global.topologies != std::set<std::string> {topologyName})
-    {
-      reasons.push_back(axom::fmt::format("topology must be '{}'", topologyName));
-    }
+    auto reasons = global.contourIssues(globalDomainCount);
+    reasons.insert(reasons.end(), domainIssues.begin(), domainIssues.end());
     const std::string contourable =
       reasons.empty() ? "yes" : axom::fmt::format("no: {}", axom::fmt::join(reasons, "; "));
 
@@ -1410,12 +1463,12 @@ int main(int argc, char** argv)
 
   if(params.listFields)
   {
-    printFieldSummary(computationalMesh, params.topologyName);
+    printFieldSummary(computationalMesh);
     finalizeLogger();
     return 0;
   }
 
-  if(!validateContourField(computationalMesh, params.fieldName, params.topologyName))
+  if(!validateContourField(computationalMesh, params.fieldName))
   {
     finalizeLogger();
     return 1;

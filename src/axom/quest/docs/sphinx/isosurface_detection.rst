@@ -44,7 +44,8 @@ Running the example
 
 ``src/axom/quest/examples/quest_marching_cubes_example.cpp`` contours a field in a
 Blueprint mesh file. First list the mesh's scalar fields. The ``Marching Cubes``
-column shows which fields can be contoured and, if not, why. Then contour one of them:
+column shows which fields the selected backend can contour and explains any restrictions.
+Choose an eligible field and pass its name to ``--field``.
 
 .. code-block:: bash
 
@@ -52,7 +53,8 @@ column shows which fields can be contoured and, if not, why. Then contour one of
    ./examples/quest_marching_cubes_ex -m mdmesh.2x2x1.root -f gyroid_fcn --contourVal 1.25
 
 If the topology is not named ``mesh``, set ``--topology`` to its name.
-Add ``--useBumpBackend`` to use the Bump backend.
+Use ``--useBumpBackend`` for both listing and contouring on uniform, rectilinear,
+or supported unstructured meshes.
 Use ``src/tools/gen-cartesian-blueprint-mesh.py --field all`` to generate
 a mesh with scalar fields.
 
