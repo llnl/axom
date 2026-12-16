@@ -249,7 +249,10 @@ int makeMarchingCubesPoolAllocator(int allocatorId, int initialPoolSizeGiB)
     initialPoolSizeGiB > 0 ? static_cast<std::size_t>(initialPoolSizeGiB) << 30 : 1;
 
   auto& resourceManager = umpire::ResourceManager::getInstance();
-  auto allocator = resourceManager.getAllocator(allocatorId);
+  // Axom's malloc ID is not registered with Umpire. Back host pools with its HOST resource.
+  auto allocator = (allocatorId == axom::MALLOC_ALLOCATOR_ID)
+    ? resourceManager.getAllocator(umpire::resource::Host)
+    : resourceManager.getAllocator(allocatorId);
   const std::string poolName = allocator.getName() + "_MC_POOL";
   auto pool = resourceManager.makeAllocator<umpire::strategy::QuickPool>(poolName,
                                                                          allocator,

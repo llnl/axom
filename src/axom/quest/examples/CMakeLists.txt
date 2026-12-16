@@ -724,6 +724,26 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
                            FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
         endforeach()
 
+        # Legacy scratch arrays must honor a host pool even when Axom defaults to malloc.
+        if(UMPIRE_FOUND)
+            set(_test "quest_marching_cubes_host_pool")
+            set(_mesh "${quest_data_dir}/mdmesh.2x1.root")
+            axom_add_test(
+                NAME    ${_test}
+                COMMAND quest_marching_cubes_ex
+                            --policy seq
+                            --useDevicePool
+                            --mesh-file ${_mesh}
+                            --field dist_to_plane
+                            --contourVal 1.25
+                            --skip-contour-output
+                NUM_MPI_TASKS 1)
+            set_tests_properties(${_test}
+                PROPERTIES REQUIRED_FILES "${_mesh}"
+                           PASS_REGULAR_EXPRESSION "Contour mesh has \\{min:[0-9]+, max:[0-9]+, sum:[1-9][0-9]*,"
+                           FAIL_REGULAR_EXPRESSION "\\[ERROR\\];Incorrect allocator ID")
+        endif()
+
         unset(_backend)
         unset(_backend_args)
         unset(_field)
