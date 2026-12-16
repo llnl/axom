@@ -135,7 +135,9 @@ Bump backend
   Requires a build with Bump. It accepts everything the legacy backend does,
   plus ``uniform`` and ``rectilinear`` topologies and unstructured meshes of
   quadrilaterals in 2D or hexahedra in 3D. Coordinates and the contoured field
-  must be ``float64``.
+  must be ``float64``. For a structured mesh, the topology's first stride must
+  be 1. If the vertex field specifies offsets or strides, its layout must match
+  the topology's node layout.
 
 The backends' results differ in these ways:
 

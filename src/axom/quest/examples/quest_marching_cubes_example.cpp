@@ -22,6 +22,7 @@
 // Axom includes
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/mint/mesh/UnstructuredMesh.hpp"
 #include "axom/primal/geometry/BoundingBox.hpp"
@@ -49,6 +50,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <string>
 #include <map>
 #include <limits>
@@ -179,13 +181,14 @@ public:
       ->description("Base name of the output contour mesh files")
       ->capture_default_str();
 
-    app.add_flag("--skip-contour-output", skipContourOutput)
-      ->description("Skip converting and writing the contour mesh")
-      ->capture_default_str();
+    auto* skipOutput = app.add_flag("--skip-contour-output", skipContourOutput)
+                         ->description("Skip converting and writing the contour mesh")
+                         ->capture_default_str();
 
     app.add_option("--blueprint-contour-file", blueprintContourFile)
       ->description("Also write the Bump backend's Blueprint contour to this file")
-      ->needs(bumpOption);
+      ->needs(bumpOption)
+      ->excludes(skipOutput);
 
     //
     // Number of repetitions to run
@@ -226,10 +229,24 @@ public:
       throw axom::CLI::RequiredError("--field");
     }
 
-    // Blueprint output needs exactly one computeIsocontour() call, but each mask value makes one.
-    if(!blueprintContourFile.empty() && maskCount > 1)
+    if(!blueprintContourFile.empty())
     {
-      throw axom::CLI::ValidationError("--blueprint-contour-file", "requires --maskCount 1");
+      // Each mask value makes a separate computeIsocontour() call.
+      if(maskCount > 1)
+      {
+        throw axom::CLI::ValidationError("--blueprint-contour-file", "requires --maskCount 1");
+      }
+      const auto outputPath = [](const std::string& name) {
+        auto path = std::filesystem::absolute(name).lexically_normal().string();
+#ifdef _WIN32
+        axom::utilities::string::toLower(path);
+#endif
+        return path;
+      };
+      if(outputPath(blueprintContourFile) == outputPath(outputName))
+      {
+        throw axom::CLI::ValidationError("--blueprint-contour-file", "must differ from --output");
+      }
     }
 
     slic::setLoggingMsgLevel(_verboseOutput ? slic::message::Debug : slic::message::Info);
@@ -712,6 +729,7 @@ struct FieldSummary
   std::set<std::string> topologies;
   std::set<std::string> types;
   std::set<std::string> centerings;
+  std::set<std::string> indexingErrors;
 
   /// Collect field metadata without reading the values during contour validation.
   const conduit::Node* addField(const conduit::Node& domain, const std::string& fieldName)
@@ -723,8 +741,10 @@ struct FieldSummary
 
     ++presentDomains;
     const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
-    topologies.insert(stringOrPlaceholder(field, "topology"));
-    centerings.insert(stringOrPlaceholder(field, "association"));
+    const auto topology = stringOrPlaceholder(field, "topology");
+    const auto association = stringOrPlaceholder(field, "association");
+    topologies.insert(topology);
+    centerings.insert(association);
     if(!field.has_child("values"))
     {
       types.insert("<missing>");
@@ -733,6 +753,18 @@ struct FieldSummary
 
     const auto& values = field.fetch_existing("values");
     types.insert(values.dtype().name());
+    if(params.useBumpBackend && topology == params.topologyName && association == "vertex" &&
+       values.dtype().is_float64() && domain.has_path("topologies/" + topology))
+    {
+      const auto error = axom::bump::utilities::vertexFieldIndexingError(
+        domain.fetch_existing("topologies/" + topology),
+        field,
+        fieldName);
+      if(!error.empty())
+      {
+        indexingErrors.insert(error);
+      }
+    }
     return &values;
   }
 
@@ -760,6 +792,7 @@ struct FieldSummary
     {
       reasons.push_back(axom::fmt::format("topology must be '{}'", params.topologyName));
     }
+    reasons.insert(reasons.end(), indexingErrors.begin(), indexingErrors.end());
     return reasons;
   }
 };
@@ -787,7 +820,7 @@ bool validateContourField(const BlueprintStructuredMesh& mesh, const std::string
     {
       localValid = false;
       // Warn rather than error so ranks report invalid domains before agreeing on an outcome below.
-      SLIC_WARNING(axom::fmt::format("Cannot contour field '{}' in local domain {}: {}.",
+      SLIC_WARNING(axom::fmt::format("Cannot contour field '{}' in local domain {}: {}",
                                      fieldName,
                                      domainIdx,
                                      axom::fmt::join(reasons, "; ")));
@@ -872,6 +905,10 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
     global.topologies = allUnion(local.topologies);
     global.types = allUnion(local.types);
     global.centerings = allUnion(local.centerings);
+    if(params.useBumpBackend)
+    {
+      global.indexingErrors = allUnion(local.indexingErrors);
+    }
 
     const int hasRange = allReduce(local.valueRange.isValid() ? 1 : 0, ReductionOperation::Max);
     if(hasRange != 0)
@@ -1169,16 +1206,22 @@ struct ContourRunner
     printTimingStats(objectRepLoopTimer, axom::fmt::format("objectRepLoop"));
 
     auto& mc = *mcPtr;
-    printRunStats(mc);
+    const auto globalCellCount = printRunStats(mc);
 
     if(params.skipContourOutput)
     {
       return;
     }
 
-    // Do this before copying the mesh back to host memory: the Bump backend
-    // reads the input domains, which that copy replaces.
-    if(!params.blueprintContourFile.empty())
+    // Blueprint omits empty domains. All ranks must agree whether to call the collective writer.
+    if(!params.blueprintContourFile.empty() && globalCellCount == 0)
+    {
+      SLIC_WARNING_IF(myRank == 0,
+                      axom::fmt::format("Empty contour, no Blueprint output written to '{}'. "
+                                        "Any existing file is unchanged.",
+                                        params.blueprintContourFile));
+    }
+    else if(!params.blueprintContourFile.empty())
     {
       AXOM_ANNOTATE_SCOPE("write blueprint contour");
       conduit::Node contourMesh;
@@ -1191,14 +1234,6 @@ struct ContourRunner
         axom::execution_space<axom::SEQ_EXEC>::allocatorID());
       saveMesh(hostContourMesh, params.blueprintContourFile);
       SLIC_INFO(axom::fmt::format("Wrote Blueprint contour mesh to {}", params.blueprintContourFile));
-    }
-
-    // Return conduit data to host memory.
-    if(s_allocatorId != axom::execution_space<axom::SEQ_EXEC>::allocatorID())
-    {
-      AXOM_ANNOTATE_SCOPE("copy mesh back to host memory");
-      computationalMesh.copyMeshToMemorySpace<axom::SEQ_EXEC>(
-        axom::execution_space<axom::SEQ_EXEC>::allocatorID());
     }
 
     // Put contour mesh in a mint object for output.
@@ -1249,23 +1284,22 @@ struct ContourRunner
     AXOM_ANNOTATE_END("contour output");
   }
 
-  /// Reports global contour sizes.
+  /// Reports contour sizes and returns the total cell count across all ranks.
   /// \note Collective: All MPI ranks must call this function.
-  void printRunStats(const quest::MarchingCubes& mc)
+  axom::IndexType printRunStats(const quest::MarchingCubes& mc)
   {
-    {
-      axom::IndexType mn, mx, sum;
-      getMinMaxSum(mc.getContourCellCount(), mn, mx, sum);
-      SLIC_INFO(axom::fmt::format("Contour mesh has {{min:{}, max:{}, sum:{}, avg:{}}} cells",
-                                  mn,
-                                  mx,
-                                  sum,
-                                  (double)sum / numRanks));
-    }
+    axom::IndexType mn, mx, sum;
+    getMinMaxSum(mc.getContourCellCount(), mn, mx, sum);
+    SLIC_INFO(axom::fmt::format("Contour mesh has {{min:{}, max:{}, sum:{}, avg:{}}} cells",
+                                mn,
+                                mx,
+                                sum,
+                                (double)sum / numRanks));
     SLIC_INFO_IF(params.isVerbose(),
                  axom::fmt::format("Contour mesh has locally {} cells, {} nodes.",
                                    mc.getContourCellCount(),
                                    mc.getContourNodeCount()));
+    return sum;
   }
 
   void addMaskField(BlueprintStructuredMesh& bpMesh)

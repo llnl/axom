@@ -737,6 +737,41 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
                            FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
         endforeach()
 
+        # An empty contour has no Blueprint domains to write.
+        set(_test "quest_marching_cubes_empty_blueprint")
+        axom_add_test(
+            NAME    ${_test}
+            COMMAND quest_marching_cubes_ex
+                        --useBumpBackend --mesh-file ${_mesh} --field fcn --contourVal 99
+                        --output ${_test} --blueprint-contour-file ${_test}_blueprint
+            NUM_MPI_TASKS 1)
+        set_tests_properties(${_test}
+            PROPERTIES REQUIRED_FILES "${_mesh}"
+                       PASS_REGULAR_EXPRESSION "Empty contour.*no Blueprint output"
+                       FAIL_REGULAR_EXPRESSION "\\[ERROR\\];Wrote Blueprint contour")
+
+        set(_test "quest_marching_cubes_conflicting_outputs")
+        axom_add_test(
+            NAME    ${_test}
+            COMMAND quest_marching_cubes_ex
+                        --useBumpBackend --mesh-file ${_mesh} --field fcn
+                        --output ${_test} --blueprint-contour-file ./${_test}
+            NUM_MPI_TASKS 1)
+        set_tests_properties(${_test}
+            PROPERTIES REQUIRED_FILES "${_mesh}"
+                       PASS_REGULAR_EXPRESSION "must differ from --output")
+
+        set(_test "quest_marching_cubes_skip_blueprint")
+        axom_add_test(
+            NAME    ${_test}
+            COMMAND quest_marching_cubes_ex
+                        --useBumpBackend --mesh-file ${_mesh} --field fcn
+                        --skip-contour-output --blueprint-contour-file ${_test}
+            NUM_MPI_TASKS 1)
+        set_tests_properties(${_test}
+            PROPERTIES REQUIRED_FILES "${_mesh}"
+                       PASS_REGULAR_EXPRESSION "excludes --(skip-contour-output|blueprint-contour-file)")
+
         # Legacy scratch arrays must honor a host pool even when Axom defaults to malloc.
         if(UMPIRE_FOUND)
             set(_test "quest_marching_cubes_host_pool")

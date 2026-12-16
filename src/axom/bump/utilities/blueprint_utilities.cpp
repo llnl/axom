@@ -105,9 +105,9 @@ std::string formatLayout(const Indexing& indexing)
 
 // Compare a vertex field's resolved layout with the structured topology's node layout.
 template <int NDIMS>
-void validateStructuredVertexField(const conduit::Node& n_hostDims,
-                                   const conduit::Node& n_field,
-                                   const std::string& fieldName)
+std::string structuredVertexFieldError(const conduit::Node& n_hostDims,
+                                       const conduit::Node& n_field,
+                                       const std::string& fieldName)
 {
   using Indexing = axom::bump::views::StridedStructuredIndexing<axom::IndexType, NDIMS>;
   using LogicalIndex = typename Indexing::LogicalIndex;
@@ -120,66 +120,90 @@ void validateStructuredVertexField(const conduit::Node& n_hostDims,
     nodeDims[d] = n_hostDims.fetch_existing(axes[d]).to_index_t() + 1;
   }
   Indexing topoLayout(nodeDims);
-  axom::bump::detail::setLayoutFromNode(n_hostDims, topoLayout);
+  if(auto error = axom::bump::detail::trySetLayoutFromNode(n_hostDims, topoLayout); !error.empty())
+  {
+    return error;
+  }
 
   // StructuredTopologyView::zone() constructs adjacent corner ids by adding 1.
-  SLIC_ERROR_IF(topoLayout.m_strides[0] != 1,
-                axom::fmt::format("Bump requires a structured topology whose i-stride is 1, "
-                                  "but the topology has {}.",
-                                  formatLayout(topoLayout)));
+  if(topoLayout.m_strides[0] != 1)
+  {
+    return axom::fmt::format(
+      "Bump requires a structured topology whose i-stride is 1, "
+      "but the topology has {}.",
+      formatLayout(topoLayout));
+  }
 
   if(!n_field.has_path("offsets") && !n_field.has_path("strides"))
   {
     // Topology node ids directly index fields without layout metadata.
-    return;
+    return {};
   }
 
   Indexing fieldLayout(nodeDims);
-  axom::bump::detail::setLayoutFromNode(n_field, fieldLayout);
-  SLIC_ERROR_IF(
-    fieldLayout.m_offsets != topoLayout.m_offsets || fieldLayout.m_strides != topoLayout.m_strides,
-    axom::fmt::format(
+  if(auto error = axom::bump::detail::trySetLayoutFromNode(n_field, fieldLayout); !error.empty())
+  {
+    return error;
+  }
+  if(fieldLayout.m_offsets != topoLayout.m_offsets || fieldLayout.m_strides != topoLayout.m_strides)
+  {
+    return axom::fmt::format(
       "Field '{}' has {}, but the topology node layout has {}. "
       "Bump kernels index this field by topology node id, so the layouts must match.",
       fieldName,
       formatLayout(fieldLayout),
-      formatLayout(topoLayout)));
+      formatLayout(topoLayout));
+  }
+  return {};
 }
 
 }  // end anonymous namespace
 
-void validateVertexFieldIndexing(const conduit::Node& n_topology,
-                                 const conduit::Node& n_field,
-                                 const std::string& fieldName)
+std::string vertexFieldIndexingError(const conduit::Node& n_topology,
+                                     const conduit::Node& n_field,
+                                     const std::string& fieldName)
 {
   const bool fieldHasLayout = n_field.has_path("offsets") || n_field.has_path("strides");
   if(!n_topology.has_path("elements/dims"))
   {
-    SLIC_ERROR_IF(fieldHasLayout,
-                  axom::fmt::format("Field '{}' has Blueprint offsets or strides, but its topology "
-                                    "is not structured. Bump kernels use topology node ids and do "
-                                    "not apply the field layout.",
-                                    fieldName));
-    return;
+    if(fieldHasLayout)
+    {
+      return axom::fmt::format(
+        "Field '{}' has Blueprint offsets or strides, but its topology "
+        "is not structured. Bump kernels use topology node ids and do "
+        "not apply the field layout.",
+        fieldName);
+    }
+    return {};
+  }
+
+  const conduit::Node& n_dims = n_topology.fetch_existing("elements/dims");
+  if(!fieldHasLayout && !n_dims.has_child("offsets") && !n_dims.has_child("strides"))
+  {
+    return {};
   }
 
   // Copy dimensions to the host because the topology may reside in device memory.
-  const conduit::Node& n_dims = n_topology.fetch_existing("elements/dims");
   conduit::Node n_host;
   conduit::Node& n_hostDims = n_host[n_dims.path()];
   axom::bump::utilities::copy<axom::SEQ_EXEC>(n_hostDims, n_dims);
   if(n_hostDims.has_child("k"))
   {
-    validateStructuredVertexField<3>(n_hostDims, n_field, fieldName);
+    return structuredVertexFieldError<3>(n_hostDims, n_field, fieldName);
   }
-  else if(n_hostDims.has_child("j"))
+  if(n_hostDims.has_child("j"))
   {
-    validateStructuredVertexField<2>(n_hostDims, n_field, fieldName);
+    return structuredVertexFieldError<2>(n_hostDims, n_field, fieldName);
   }
-  else
-  {
-    validateStructuredVertexField<1>(n_hostDims, n_field, fieldName);
-  }
+  return structuredVertexFieldError<1>(n_hostDims, n_field, fieldName);
+}
+
+void validateVertexFieldIndexing(const conduit::Node& n_topology,
+                                 const conduit::Node& n_field,
+                                 const std::string& fieldName)
+{
+  const auto error = vertexFieldIndexingError(n_topology, n_field, fieldName);
+  SLIC_ERROR_IF(!error.empty(), error);
 }
 
 std::string coordsetType(const conduit::Node& n_coordset)
