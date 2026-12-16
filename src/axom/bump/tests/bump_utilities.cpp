@@ -768,6 +768,9 @@ TEST(bump_utilities, validate_vertex_field_indexing_strided_matching)
   ASSERT_TRUE(mesh.has_path("topologies/mesh/elements/dims/offsets"));
   ASSERT_TRUE(mesh.has_path("fields/vert_vals/offsets"));
 
+  EXPECT_TRUE(
+    utils::vertexFieldIndexingError(mesh["topologies/mesh"], mesh["fields/vert_vals"], "vert_vals")
+      .empty());
   EXPECT_NO_FATAL_FAILURE(utils::validateVertexFieldIndexing(mesh["topologies/mesh"],
                                                              mesh["fields/vert_vals"],
                                                              "vert_vals"));
@@ -793,6 +796,10 @@ TEST(bump_utilities, validate_vertex_field_indexing_rejects_mismatch)
     }
     perturbed["fields/vert_vals/offsets"].set(shifted);
 
+    const auto error = utils::vertexFieldIndexingError(perturbed["topologies/mesh"],
+                                                       perturbed["fields/vert_vals"],
+                                                       "vert_vals");
+    EXPECT_NE(error.find("layouts must match"), std::string::npos);
     EXPECT_THROW(utils::validateVertexFieldIndexing(perturbed["topologies/mesh"],
                                                     perturbed["fields/vert_vals"],
                                                     "vert_vals"),
@@ -804,6 +811,10 @@ TEST(bump_utilities, validate_vertex_field_indexing_rejects_mismatch)
     conduit::Node offsets_only;
     offsets_only.set(mesh);
     offsets_only["fields/vert_vals"].remove("strides");
+    const auto error = utils::vertexFieldIndexingError(offsets_only["topologies/mesh"],
+                                                       offsets_only["fields/vert_vals"],
+                                                       "vert_vals");
+    EXPECT_NE(error.find("offsets but no strides"), std::string::npos);
     EXPECT_THROW(utils::validateVertexFieldIndexing(offsets_only["topologies/mesh"],
                                                     offsets_only["fields/vert_vals"],
                                                     "vert_vals"),

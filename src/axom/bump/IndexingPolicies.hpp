@@ -48,12 +48,10 @@ namespace detail
  *        The node may reside in device memory.
  * \param[in,out] indexing The indexing to update.
  *
- * \note Runs on the host. Raises SLIC_ERROR if a layout has \c offsets without \c strides,
- *       if metadata does not have one entry per dimension, if an offset is negative,
- *       or if a stride is not positive.
+ * \return An empty string on success or a diagnostic for an invalid layout.
  */
 template <typename Indexing>
-void setLayoutFromNode(const conduit::Node& node, Indexing& indexing)
+std::string trySetLayoutFromNode(const conduit::Node& node, Indexing& indexing)
 {
   using LogicalIndex = typename Indexing::LogicalIndex;
   constexpr int NDIMS = Indexing::dimension();
@@ -62,38 +60,55 @@ void setLayoutFromNode(const conduit::Node& node, Indexing& indexing)
   LogicalIndex offsets = compact.m_offsets;
   LogicalIndex strides = compact.m_strides;
 
-  SLIC_ERROR_IF(node.has_path("offsets") && !node.has_path("strides"),
-                axom::fmt::format("Blueprint layout '{}' has offsets but no strides. "
-                                  "Strided-structured layouts require strides.",
-                                  node.path()));
+  if(node.has_path("offsets") && !node.has_path("strides"))
+  {
+    return axom::fmt::format(
+      "Blueprint layout '{}' has offsets but no strides. "
+      "Strided-structured layouts require strides.",
+      node.path());
+  }
 
   for(const char* key : {"offsets", "strides"})
   {
     if(node.has_path(key))
     {
       const auto count = node.fetch_existing(key).dtype().number_of_elements();
-      SLIC_ERROR_IF(count != NDIMS,
-                    axom::fmt::format("'{}' has {} {} entries, but a {}D topology requires {}.",
-                                      node.path(),
-                                      count,
-                                      key,
-                                      NDIMS,
-                                      NDIMS));
+      if(count != NDIMS)
+      {
+        return axom::fmt::format("'{}' has {} {} entries, but a {}D topology requires {}.",
+                                 node.path(),
+                                 count,
+                                 key,
+                                 NDIMS,
+                                 NDIMS);
+      }
     }
   }
   axom::bump::utilities::fillFromNode(node, "offsets", offsets);
   axom::bump::utilities::fillFromNode(node, "strides", strides);
   for(int d = 0; d < NDIMS; d++)
   {
-    SLIC_ERROR_IF(offsets[d] < 0 || strides[d] < 1,
-                  axom::fmt::format("'{}' has offset {} and stride {} in dimension {}. "
-                                    "Offsets must be nonnegative and strides must be positive.",
-                                    node.path(),
-                                    offsets[d],
-                                    strides[d],
-                                    d));
+    if(offsets[d] < 0 || strides[d] < 1)
+    {
+      return axom::fmt::format(
+        "'{}' has offset {} and stride {} in dimension {}. "
+        "Offsets must be nonnegative and strides must be positive.",
+        node.path(),
+        offsets[d],
+        strides[d],
+        d);
+    }
   }
   indexing = Indexing(compact.logicalDimensions(), offsets, strides);
+  return {};
+}
+
+/// Apply the layout, reporting invalid metadata through SLIC.
+template <typename Indexing>
+void setLayoutFromNode(const conduit::Node& node, Indexing& indexing)
+{
+  const auto error = trySetLayoutFromNode(node, indexing);
+  SLIC_ERROR_IF(!error.empty(), error);
 }
 }  // end namespace detail
 
