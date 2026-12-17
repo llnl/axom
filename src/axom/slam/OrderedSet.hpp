@@ -11,14 +11,14 @@
  *
  * \brief Basic API for an ordered set of entities in a simulation
  * 
- * \note We are actually storing (ordered) multisets, since elements can be
- *  repeated an arbitrary number of times (e.g. for indirection sets)
+ * \note Element values can repeat, for example in sets with indirection.
  */
 
 #include "axom/config.hpp"
 #include "axom/core/utilities/Utilities.hpp"
 #include "axom/slic.hpp"
 
+#include "axom/slam/Concepts.hpp"
 #include "axom/slam/Set.hpp"
 #include "axom/slam/Traits.hpp"
 
@@ -45,8 +45,10 @@ namespace axom::slam
  * \brief Models a set whose elements can be defined as strided offsets
  * of the position, possibly with a level of indirection.
  *
- * In an OrderedSet, the element at position pos can be defined as:
- *     static_cast<ElementType>( indirection[ pos * stride + offset ] )
+ * The element at position pos is given by `indirection(pos * stride() + offset())`.
+ * The size, offset and stride policies use the set's position type.
+ * The indirection policy determines the element and its reference semantics.
+ * Referenced buffers and parent sets must remain valid while the set is in use.
  */
 template <typename PosType = slam::DefaultPositionType,
           typename ElemType = slam::DefaultElementType,
@@ -56,6 +58,7 @@ template <typename PosType = slam::DefaultPositionType,
           typename IndirectionPolicy = policies::NoIndirection<PosType, ElemType>,
           typename SubsettingPolicy = policies::NoSubset,
           typename InterfacePolicy = policies::VirtualInterface>
+  requires(detail::OrderedSetPoliciesFor<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy>)
 struct OrderedSet : public policies::SetInterface<InterfacePolicy, PosType, ElemType>,
                     SizePolicy,
                     OffsetPolicy,
@@ -120,6 +123,13 @@ private:
             typename OtherIndirectionPolicy,
             typename OtherSubsettingPolicy,
             typename OtherInterfacePolicy>
+    requires(detail::OrderedSetPoliciesFor<OtherPosType,
+                                           OtherElemType,
+                                           OtherSizePolicy,
+                                           OtherOffsetPolicy,
+                                           OtherStridePolicy,
+                                           OtherIndirectionPolicy,
+                                           OtherSubsettingPolicy>)
   friend struct OrderedSet;
 
   /// \brief Helper tag class to call OrderedSet conversion constructor
@@ -226,9 +236,8 @@ public:
     }
 
     AXOM_HOST_DEVICE SetBuilder& data(DataType bufPtr, PositionType bufferSize)
+      requires std::constructible_from<IndirectionPolicyType, DataType, PositionType>
     {
-      static_assert(std::is_constructible<IndirectionPolicyType, DataType, PositionType>::value,
-                    "This indirection policy does not support sized data binding.");
       m_data = IndirectionPolicyType(bufPtr, bufferSize);
       return *this;
     }
@@ -481,9 +490,13 @@ template <typename PosType,
           typename IndirectionPolicy,
           typename SubsettingPolicy,
           typename InterfacePolicy>
+  requires(
+    detail::OrderedSetPoliciesFor<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy>)
 bool OrderedSet<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy, InterfacePolicy>::
   isValid(bool verboseOutput) const
 {
+  static_assert(detail::ValidatesSubset<SubsettingPolicyType, const_iterator>,
+                "OrderedSet subset validation must accept the set's const iterators");
   bool bValid = SizePolicyType::isValid(verboseOutput) &&
     OffsetPolicyType::isValid(verboseOutput) && StridePolicyType::isValid(verboseOutput) &&
     IndirectionPolicyType::isValid(size(),

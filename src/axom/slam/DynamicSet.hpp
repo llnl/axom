@@ -9,12 +9,12 @@
 /**
  * \file DynamicSet.hpp
  *
- * \brief Contains a DynamicSet class, whose size can change dynamically
- * at runtime
+ * \brief Contains a DynamicSet class, whose size can change dynamically at runtime
  */
 
 #include "axom/config.hpp"
 #include "axom/core/IteratorBase.hpp"
+#include "axom/slam/Concepts.hpp"
 #include "axom/slam/OrderedSet.hpp"
 #include "axom/slam/RangeSet.hpp"
 
@@ -26,7 +26,9 @@ namespace axom::slam
  * \class DynamicSet
  * \brief A Set class that supports dynamically adding and removing set items
  *
- * \detail An entry in the set is valid if it is not equal to INVALID_ENTRY.
+ * The size policy must return a mutable position reference from size()
+ * so insert() and reset() can update the number of stored entries.
+ * Removing an entry marks it with INVALID_ENTRY and leaves the size unchanged.
  *
  * An example to traverse the elements
  * \code
@@ -51,6 +53,7 @@ namespace axom::slam
 template <typename PosType = slam::DefaultPositionType,
           typename ElemType = slam::DefaultElementType,
           typename SizePolicy = policies::DynamicRuntimeSize<PosType>>
+  requires detail::DynamicSetSizePolicyFor<SizePolicy, PosType>
 class DynamicSet : public Set<PosType, ElemType>, SizePolicy
 {
 public:
@@ -393,8 +396,7 @@ public:
   /**
    * \brief Returns true if the DynamicSet instance is valid
    *
-   * A DynamicSet is valid if each of its policies claim it to be valid.
-   * This includes its \a SizePolicy, \a OffsetPolicy and \a StridePolicy
+   * Delegates to the size policy. Use isValidEntry() to check an individual entry.
    */
   [[nodiscard]] bool isValid(bool verboseOutput = false) const
   {
@@ -453,7 +455,7 @@ private:
   /// \brief Debug check that the index \a pos is not out-of-range
   inline void verifyPosition(PositionType pos) const { verifyPositionImpl(pos); };
 
-  /** \brief Debug check that the index \a pos is not out-of-range */
+  /// \brief Debug check that the index \a pos is not out-of-range
   inline void verifyPositionImpl(AXOM_MAYBE_UNUSED PositionType pos) const
   {
     SLIC_ASSERT_MSG((pos >= 0) && (pos < size()),
@@ -461,7 +463,7 @@ private:
                       << pos << ", but set only has " << size() << " elements.");
   };
 
-  /** Fill each entry of the set such that its value is equal to its index. */
+  /// Fill each entry of the set such that its value is equal to its index
   void fill_array_default(PositionType sz)
   {
     if(sz < 0)
@@ -479,8 +481,5 @@ private:
 private:
   SetVectorType m_data;
 };
-
-template <typename P, typename E, typename S>
-constexpr typename DynamicSet<P, E, S>::ElementType DynamicSet<P, E, S>::INVALID_ENTRY;
 
 }  // end namespace axom::slam
