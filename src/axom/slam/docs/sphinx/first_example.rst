@@ -48,9 +48,8 @@ These type aliases would typically be found in a configuration file or in class 
 Each Slam type is assembled from policies that describe how it behaves, for example the
 cardinality and stride of a relation, or the storage backing a map. 
 
-This follows Slam's central design philosophy: the policies name the design choices for the data structure. Spelling out every policy is always available when you need fine control, but the common
-configurations have named shorthands in ``axom/slam/Aliases.hpp`` (:ref:`aliases-label`),
-and we use those aliases throughout this example.
+This example uses set aliases from ``axom/slam/RangeSet.hpp`` and static relation
+aliases from ``axom/slam/Aliases.hpp`` (see :ref:`aliases-label`).
 
 We use the following buffer type for the mesh connectivity data.
 Slam objects index into their data through a buffer; ``axom::Array`` is Slam's canonical
@@ -110,10 +109,9 @@ a ``VariableCardinality`` policy and ``axom::Array`` storage:
    :end-before:  _quadmesh_example_cobdry_relation_typedefs_end
    :language: C++
 
-.. note:: Each alias has a ``*View`` counterpart (``ConstantRelationView``, ``VariableRelationView``)
-   that refers to buffers managed elsewhere through an ``axom::ArrayView``,
-   rather than ``axom::Array`` buffers it manages. When a configuration is not covered by an alias,
-   spell out the ``StaticRelation`` policies directly. See :ref:`aliases-label`.
+.. note:: These relations borrow the mesh's ``axom::Array`` objects by pointer.
+   Their ``ConstantRelationView`` and ``VariableRelationView`` counterparts store
+   views of the underlying allocations. In both cases the mesh manages the storage.
 
 We declare them as:
 

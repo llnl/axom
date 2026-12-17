@@ -8,11 +8,13 @@
  * \file slam_static_asserts.cpp
  *
  * \brief Compile-time checks for policies, containers, ranges and aliases.
- * Runtime tests exercise constexpr values and borrowed iterator lifetimes.
+ * Runtime tests exercise constexpr values, borrowed iterators and storage bindings.
  */
 
 #include "gtest/gtest.h"
 
+#include "axom/core/Array.hpp"
+#include "axom/slam/Concepts.hpp"
 #include "axom/slam/ModularInt.hpp"
 #include "axom/slam/Traits.hpp"
 #include "axom/slam/DynamicSet.hpp"
@@ -285,12 +287,19 @@ static_assert(std::is_same_v<slam::maybe_const_t<true, int>, const int>,
 static_assert(std::is_same_v<slam::maybe_const_t<false, int>, int>, "maybe_const_t<false, T> is T");
 
 //------------------------------------------------------------------------------
-// Checks alias layer (Aliases.hpp): each alias instantiates with Slam's
-// canonical Array/ArrayView indirection and satisfies the matching predicate.
+// Set aliases in IndirectionSet.hpp and relation aliases in Aliases.hpp
 //------------------------------------------------------------------------------
-using AliasArraySet = slam::ArraySet<>;
-using AliasCustomArraySet = slam::ArraySet<SetPos, double>;
-using AliasArrayViewSet = slam::ArrayViewSet<>;
+using ArrayBoundSet = slam::ArrayIndirectionSet<>;
+using ArrayBinding = slam::ArrayIndirectionSet<int, double>;
+using ViewBinding = slam::ArrayViewIndirectionSet<int, double>;
+
+static_assert(slam::IterableSetLike<ArrayBoundSet>);
+static_assert(slam::IterableSetLike<ViewSet>);
+static_assert(std::same_as<ArrayBinding::PositionType, int>);
+static_assert(std::same_as<ArrayBinding::ElementType, double>);
+static_assert(
+  std::same_as<ArrayBoundSet::IndirectionPolicyType, policies::ArrayIndirection<SetPos, SetElem>>);
+static_assert(std::same_as<ViewSet::IndirectionPolicyType, ViewInd>);
 
 using AliasVarRelation = slam::VariableRelation<slam::RangeSet<>, slam::RangeSet<>>;
 using AliasVarRelationView = slam::VariableRelationView<slam::RangeSet<>, slam::RangeSet<>>;
@@ -319,9 +328,6 @@ using BMapArrayViewCT =
                      policies::CompileTimeStride<typename ConcreteProductSet::PositionType, 2>>;
 
 // Force full instantiation (also exercises axom::Array's element requirements).
-static_assert(sizeof(AliasArraySet) > 0, "ArraySet instantiates");
-static_assert(sizeof(AliasCustomArraySet) > 0, "custom-position ArraySet instantiates");
-static_assert(sizeof(AliasArrayViewSet) > 0, "ArrayViewSet instantiates");
 static_assert(sizeof(AliasVarRelation) > 0, "VariableRelation instantiates");
 static_assert(sizeof(AliasVarRelationView) > 0, "VariableRelationView instantiates");
 static_assert(sizeof(AliasConstRelation) > 0, "ConstantRelation instantiates");
@@ -341,11 +347,6 @@ static_assert(
   "BivariateMap's default indirection uses an axom::Array");
 
 // Check that the aliases match the expected concepts
-static_assert(slam::is_set_like_v<AliasArraySet>, "ArraySet is set-like");
-static_assert(std::is_same_v<AliasCustomArraySet, slam::ArrayIndirectionSet<SetPos, double>>,
-              "ArraySet preserves the normal <Position, Element> set template order");
-static_assert(slam::is_ordered_set_like_v<AliasArraySet>, "ArraySet is an ordered set");
-static_assert(slam::is_ordered_set_like_v<AliasArrayViewSet>, "ArrayViewSet is an ordered set");
 static_assert(slam::is_relation_like_v<AliasVarRelation>, "VariableRelation is relation-like");
 static_assert(slam::is_relation_like_v<AliasVarRelationView>,
               "VariableRelationView is relation-like");
@@ -412,9 +413,8 @@ static_assert(
                                                        std::declval<axom::ArrayView<RSPos>>()))>,
   "RuntimeConstantRelationView matches make_constant_relation's ArrayView overload");
 static_assert(
-  std::is_same_v<AliasArrayViewSet,
-                 decltype(slam::make_indirection_set(std::declval<axom::ArrayView<RSPos>>()))>,
-  "ArrayViewSet matches make_indirection_set's ArrayView overload");
+  std::same_as<ViewSet, decltype(slam::make_indirection_set(std::declval<axom::ArrayView<SetElem>>()))>,
+  "ArrayViewIndirectionSet matches make_indirection_set's ArrayView overload");
 static_assert(std::is_same_v<MapArrayViewCT,
                              decltype(slam::make_map_ct<3>(std::declval<const slam::RangeSet<>*>(),
                                                            std::declval<axom::ArrayView<double>>()))>,
@@ -440,6 +440,21 @@ TEST(slam_static_asserts, borrowed_range_iterator_outlives_temporary)
   ASSERT_EQ(3, found.index());
   EXPECT_EQ(6, *found);
   EXPECT_EQ(7, *++found);
+}
+
+TEST(slam_static_asserts, indirection_set_aliases_borrow_storage)
+{
+  axom::Array<double> elements {2.5, 7.5};
+  axom::Array<double> other {4.5, 8.5};
+  ArrayBinding byArray(ArrayBinding::SetBuilder().size(2).data(&elements));
+  ViewBinding byView(ViewBinding::SetBuilder().size(2).data(elements.view()));
+  EXPECT_EQ(&byArray[0], elements.data());
+  EXPECT_EQ(&byView[0], elements.data());
+
+  // The array binding follows the object. The view stays with the original allocation.
+  elements.swap(other);
+  EXPECT_EQ(&byArray[0], elements.data());
+  EXPECT_EQ(&byView[0], other.data());
 }
 
 TEST(slam_static_asserts, compile_time_value_holds)
