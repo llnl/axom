@@ -1244,7 +1244,6 @@ private:
       // Save the flags for the points that were used in this zone
       zoneData.m_pointsUsedView[szIndex] = ptused;
 
-      const auto EMAX = detail::maxEdgeForDimension(zone.dimension(), zone.numberOfNodes());
       if constexpr(!UsesOnlyEdgePoints)
       {
         const auto PMAX = detail::maxPointForDimension(zone.dimension(), zone.numberOfNodes());
@@ -1271,24 +1270,17 @@ private:
 #endif
       }
 
-      // Count edges that are used.
-      for(IndexType pid = EA; pid <= EMAX; pid++)
-      {
-        const int incr = axom::utilities::bitIsSet(ptused, pid) ? 1 : 0;
-
-        thisBlendGroupLen += 2 * incr;  // {p0 p1}
-        thisBlendGroups += incr;
-      }
-
       // Save the results.
       fragmentData.m_fragmentsView[szIndex] = thisFragments;
       fragmentData.m_fragmentsSizeView[szIndex] = thisFragmentsNumIds;
 
-      // Set blend group sizes for this zone.
-      blendGroupsView[szIndex] = thisBlendGroups;
+      // Each distinct edge point (EA through EL) contributes one group with two endpoints.
+      constexpr BitSet edgeMask = (BitSet {1} << (EL + 1)) - (BitSet {1} << EA);
+      const int numEdges = axom::utilities::popcount(ptused & edgeMask);
+      blendGroupsView[szIndex] = thisBlendGroups + numEdges;
       if constexpr(!UsesOnlyEdgePoints)
       {
-        blendGroupsLenView[szIndex] = thisBlendGroupLen;
+        blendGroupsLenView[szIndex] = thisBlendGroupLen + 2 * numEdges;
       }
     });  // for_selected_zones
 
