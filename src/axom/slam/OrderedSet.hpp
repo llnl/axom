@@ -15,7 +15,6 @@
  */
 
 #include "axom/config.hpp"
-#include "axom/core/utilities/Utilities.hpp"
 #include "axom/slic.hpp"
 
 #include "axom/slam/Concepts.hpp"
@@ -33,6 +32,7 @@
 
 #include <type_traits>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 #include <iterator>
 #include <memory>
@@ -48,6 +48,7 @@ namespace axom::slam
  *
  * The element at position pos is given by `indirection(pos * stride() + offset())`.
  * The size, offset and stride policies use the set's position type.
+ * Each resulting index and the set size must fit in PositionType.
  * The indirection policy determines the element and its reference semantics.
  * Referenced buffers and parent sets must remain valid while the set is in use.
  */
@@ -116,6 +117,47 @@ public:
   { }
 
 private:
+  // Keep narrow operands from promoting back to signed int during subtraction.
+  using UnsignedIndex = std::common_type_t<unsigned int, std::make_unsigned_t<PositionType>>;
+
+  // The distance between signed endpoints can exceed the signed maximum.
+  // This also gives the magnitude of the minimum stride without negating it.
+  static constexpr UnsignedIndex indexDistance(PositionType a, PositionType b)
+  {
+    const auto ua = static_cast<UnsignedIndex>(a);
+    const auto ub = static_cast<UnsignedIndex>(b);
+    return a < b ? ub - ua : ua - ub;
+  }
+
+  PositionType positionFromIndex(PositionType index) const
+  {
+    const auto start = static_cast<UnsignedIndex>(OffsetPolicyType::offset());
+    const auto stop = static_cast<UnsignedIndex>(index);
+    const auto stride = StridePolicyType::stride();
+    if(stride == 1)
+    {
+      return static_cast<PositionType>(stop - start);
+    }
+
+    // The stride gives the direction for every index in this sequence.
+    const auto distance = stride > 0 ? stop - start : start - stop;
+    return static_cast<PositionType>(distance / indexDistance(stride, 0));
+  }
+
+  AXOM_HOST_DEVICE PositionType stridedIndex(PositionType pos) const
+  {
+#ifndef AXOM_DEVICE_CODE
+    verifyPositionImpl(pos);
+#endif
+    // Widen small positions to keep signed loop optimizations.
+    // For wider positions, unsigned arithmetic lets the product wrap before adding the offset.
+    using Intermediate =
+      std::conditional_t<(sizeof(PositionType) <= sizeof(std::int32_t)), std::int64_t, UnsignedIndex>;
+    const auto stride = static_cast<Intermediate>(StridePolicyType::stride());
+    const auto offset = static_cast<Intermediate>(OffsetPolicyType::offset());
+    return static_cast<PositionType>(static_cast<Intermediate>(pos) * stride + offset);
+  }
+
   template <typename OtherPosType,
             typename OtherElemType,
             typename OtherSizePolicy,
@@ -268,23 +310,30 @@ public:
     /// Recomputes the size based on upper and lower range as well as stride
     PositionType recomputeSize() const
     {
-      using axom::utilities::abs;
-      using axom::utilities::ceil;
-
-      if(m_hasRange)
+      const auto stride = m_stride.stride();
+      if(stride == 0 || (stride > 0 ? m_rangeLower >= m_rangeUpper : m_rangeLower <= m_rangeUpper))
       {
-        const auto str = m_stride.stride();
-        const auto diff = (m_rangeUpper - m_rangeLower);
+        return 0;
+      }
 
-        // size is 0 if upper==lower, or stride is 0 or signs of diff and stride differ
-        return (diff == 0 || str == 0 || ((diff > 0) != (str > 0)))
-          ? 0
-          : static_cast<PositionType>(ceil(diff / static_cast<double>(str)));
-      }
-      else
+      // Round up the nonzero span without overflowing or losing integer precision.
+      const auto span = indexDistance(m_rangeLower, m_rangeUpper);
+      const auto step = indexDistance(stride, 0);
+      if constexpr(sizeof(UnsignedIndex) > sizeof(std::uint32_t))
       {
-        return m_size.size();
+        if(step == 1)
+        {
+          return static_cast<PositionType>(span);
+        }
+
+        // Avoid a wide division when both operands fit in 32 bits.
+        if(std::in_range<std::uint32_t>(span - 1) && std::in_range<std::uint32_t>(step))
+        {
+          return static_cast<PositionType>(
+            1 + static_cast<std::uint32_t>(span - 1) / static_cast<std::uint32_t>(step));
+        }
       }
+      return static_cast<PositionType>(1 + (span - 1) / step);
     }
 
   private:
@@ -337,8 +386,7 @@ public:
     /// Construct from an index in the strided sequence starting at set.offset().
     /// The index must be aligned with the set's nonzero stride.
     OrderedSetIterator(PositionType index, const OrderedSet& set)
-      : OrderedSetIterator(set,
-                           (index - set.OffsetPolicyType::offset()) / set.StridePolicyType::stride())
+      : OrderedSetIterator(set, set.positionFromIndex(index))
     { }
 
     /// Convert a mutable iterator to a const iterator at the same position.
@@ -415,21 +463,16 @@ public:
   AXOM_HOST_DEVICE
   inline typename IndirectionPolicy::ConstIndirectionResult operator[](PositionType pos) const
   {
-#ifndef AXOM_DEVICE_CODE
-    verifyPositionImpl(pos);
-#endif
-    return IndirectionPolicy::indirection(pos * StridePolicyType::stride() +
-                                          OffsetPolicyType::offset());
+    // Pass a PositionType lvalue as required by OrderedSetIndirectionPolicyFor.
+    PositionType index = stridedIndex(pos);
+    return IndirectionPolicy::indirection(index);
   }
 
   AXOM_HOST_DEVICE
   inline typename IndirectionPolicy::IndirectionResult operator[](PositionType pos)
   {
-#ifndef AXOM_DEVICE_CODE
-    verifyPositionImpl(pos);
-#endif
-    return IndirectionPolicy::indirection(pos * StridePolicyType::stride() +
-                                          OffsetPolicyType::offset());
+    PositionType index = stridedIndex(pos);
+    return IndirectionPolicy::indirection(index);
   }
   [[nodiscard]] inline ElementType at(PositionType pos) const { return operator[](pos); }
 

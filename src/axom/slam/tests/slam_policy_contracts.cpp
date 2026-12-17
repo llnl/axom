@@ -70,6 +70,14 @@ struct Indirection
   double* values {nullptr};
 };
 
+// Require the named position used by OrderedSetIndirectionPolicyFor.
+struct LvalueIndirection : Indirection
+{
+  using Indirection::Indirection;
+  double& indirection(Position& pos) { return values[pos]; }
+  const double& indirection(Position& pos) const { return values[pos]; }
+};
+
 // Only the const overload returns a reference to the external buffer.
 struct ValueIndirection : Indirection
 {
@@ -178,6 +186,19 @@ TEST(slam_policy_contracts, ordered_set_reads_and_writes_external_storage)
 
   set[1] = 7.;
   EXPECT_DOUBLE_EQ(7., values[3]);
+}
+
+TEST(slam_policy_contracts, indirection_receives_position_lvalue)
+{
+  using Set = slam::OrderedSet<Position, double, Size, Offset, Stride, LvalueIndirection>;
+  double values[] {1., 2., 3., 4.};
+  Set set(Set::SetBuilder().size(2).offset(1).stride(2).data(values));
+  const Set& const_set = set;
+
+  EXPECT_EQ(&values[3], &set[1]);
+  EXPECT_EQ(&values[3], &const_set[1]);
+  EXPECT_EQ(&values[3], &set.begin()[1]);
+  EXPECT_EQ(&values[3], &const_set.begin()[1]);
 }
 
 TEST(slam_policy_contracts, const_iterator_uses_const_indirection)
