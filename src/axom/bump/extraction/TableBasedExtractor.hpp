@@ -765,6 +765,11 @@ public:
     SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
                   "Selected zones are not compatible with execution space.");
 
+    if(nzones == 0)
+    {
+      return;
+    }
+
     // Give the intersector a chance to further initialize.
     {
       AXOM_ANNOTATE_SCOPE("Initialize intersector");
