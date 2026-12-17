@@ -29,6 +29,7 @@
   #error "MarchingCubesBumpImpl.hpp requires bump"
 #endif
 
+#include "axom/core/Array.hpp"
 #include "axom/core/ArrayView.hpp"
 #include "axom/core/execution/execution_space.hpp"
 #include "axom/core/execution/for_all.hpp"
@@ -62,7 +63,6 @@
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace axom::quest::detail::marching_cubes
 {
@@ -574,9 +574,18 @@ private:
                                         axom::Array<axom::IndexType>& crossingZones) const
   {
     const auto& zoneDims = topologyView.logicalDimensions();
-    const auto nodeIndexing = topologyView.indexing().expand();
+
+    // Array computes the shape product in IndexType. Allow for two slices and
+    // the extra node along each axis before expanding the zone dimensions.
+    constexpr auto maxSliceSize = std::numeric_limits<axom::IndexType>::max() / 2;
+    if(zoneDims[0] >= maxSliceSize || (DIM == 3 && zoneDims[1] >= maxSliceSize / (zoneDims[0] + 1)))
+    {
+      SLIC_ERROR("MarchingCubes sign buffer exceeds the axom::IndexType range.");
+      return;
+    }
 
     // Advance along the last logical axis, respecting offsets and strides in the field.
+    const auto nodeIndexing = topologyView.indexing().expand();
     const axom::IndexType nodeBase = nodeIndexing.localToGlobal(0);
     const axom::IndexType rowStride = nodeIndexing.jStride();
     axom::IndexType sliceStride = rowStride;
@@ -589,11 +598,10 @@ private:
     const axom::IndexType nodeRows = (DIM == 3) ? zoneDims[1] + 1 : 1;
     const axom::IndexType zoneRows = (DIM == 3) ? zoneDims[1] : 1;
 
-    const std::size_t sliceSize = static_cast<std::size_t>(ni) * nodeRows;
-    std::vector<std::uint8_t> signs(2 * sliceSize);
+    axom::Array<std::uint8_t, 3> signs({{2, nodeRows, ni}}, m_allocatorID);
     using SignSlice = axom::ArrayView<std::uint8_t, 2>;
-    SignSlice lo(signs.data(), nodeRows, ni);
-    SignSlice hi(signs.data() + sliceSize, nodeRows, ni);
+    SignSlice lo = signs[0];
+    SignSlice hi = signs[1];
 
     auto fillSlice = [&](SignSlice& slice, axom::IndexType s) {
       for(axom::IndexType j = 0; j < nodeRows; ++j)
@@ -671,7 +679,8 @@ private:
         utils::make_array_view<ConnectivityType>(n_elems.fetch_existing("offsets"));
       for(axom::IndexType zoneIndex = 0; zoneIndex < offsets.size(); ++zoneIndex)
       {
-        if(static_cast<axom::IndexType>(offsets[zoneIndex]) != zoneIndex * nCorners)
+        const auto expectedOffset = static_cast<std::size_t>(zoneIndex) * nCorners;
+        if(static_cast<std::size_t>(offsets[zoneIndex]) != expectedOffset)
         {
           return nullptr;
         }
@@ -729,6 +738,9 @@ private:
     constexpr int nSideCorners = static_cast<int>(std::size(Sides::xMin));
     static_assert(2 * nSideCorners == nCorners, "x-min and x-max sides must cover every corner");
 
+    const auto zoneCorners = [nodeIds](axom::IndexType zoneIndex) {
+      return nodeIds + static_cast<std::size_t>(zoneIndex) * nCorners;
+    };
     const auto sampleSize = axom::utilities::min(nZones, axom::IndexType {64});
     const ConnectivityType* previous = nullptr;
     int eligible = 0;
@@ -737,7 +749,7 @@ private:
     {
       if(useZone(zoneIndex))
       {
-        const auto* corners = nodeIds + zoneIndex * nCorners;
+        const auto* corners = zoneCorners(zoneIndex);
         matches += sharesSideWithPrevious<ShapeTraits>(previous, corners);
         previous = corners;
         ++eligible;
@@ -766,7 +778,7 @@ private:
         {
           continue;
         }
-        const auto* corners = nodeIds + zoneIndex * nCorners;
+        const auto* corners = zoneCorners(zoneIndex);
         const int xMinAbove = sharesSideWithPrevious<ShapeTraits>(previous, corners)
           ? previousXMaxAbove
           : countAbove(corners, Sides::xMin);
@@ -787,7 +799,7 @@ private:
         nZones,
         useZone,
         [=](axom::IndexType zoneIndex) {
-          const auto* corners = nodeIds + zoneIndex * nCorners;
+          const auto* corners = zoneCorners(zoneIndex);
           int nAbove = 0;
           for(int corner = 0; corner < nCorners; ++corner)
           {
