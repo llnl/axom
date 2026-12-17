@@ -664,7 +664,6 @@ private:
 template <typename ShapeTraits, typename ConnStorage>
 struct Shape : public ShapeTraits
 {
-  using Traits = ShapeTraits;
   using ConnectivityStorage = ConnStorage;
   using ConnectivityStorageRef = ConnStorage&;
   using ConnectivityStorageConstRef = const ConnStorage&;
