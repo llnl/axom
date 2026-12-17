@@ -13,21 +13,18 @@
  */
 
 #include "axom/slam/OrderedSet.hpp"
-#include "axom/slam/Traits.hpp"
 
 namespace axom::slam
 {
 /**
  * \class GenericRangeSet
- * \brief Models a set whose elements belong to a contiguous range
- *  \f$ \in [lowerIndex,upperIndex) \f$
+ * \brief An ordered set with runtime size and configurable indexing policies.
  *
- * \note The \a ElementType here needs to be computable as offsets
- *  (of \a PositionType) from the lowerIndex.
- *  Examples include: signed and unsigned integral types.
- *  This version of a range set still allows you to have
- *  different policies on striding, indirection and subsetting
- *  \sa OrderedSet, PositionSet, RangeSet
+ * The default policies compute consecutive values starting at an offset.
+ * Custom policies can change the stride, add indirection or bind a parent set.
+ * With NoIndirection, ElementType must be constructible from the computed position.
+ * Include Ranges.hpp for borrowed range support on the host.
+ * \sa OrderedSet, PositionSet, RangeSet
  */
 template <typename P = slam::DefaultPositionType,
           typename E = slam::DefaultElementType,
@@ -105,9 +102,5 @@ using PositionSet = GenericRangeSet<P, E, policies::ZeroOffset<P>>;
  */
 template <typename P = slam::DefaultPositionType, typename E = slam::DefaultElementType>
 using RangeSet = GenericRangeSet<P, E>;
-
-// Check that RangeSet and PositionSet are set-like
-static_assert(is_ordered_set_like_v<RangeSet<>>, "RangeSet models the ordered-set contract");
-static_assert(is_set_like_v<PositionSet<>>, "PositionSet models the set contract");
 
 }  // end namespace axom::slam

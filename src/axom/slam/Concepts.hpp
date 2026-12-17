@@ -10,7 +10,8 @@
  *
  * Object concepts describe positional access, related elements and mapped values.
  * They ignore top-level const and reference qualification, but preserve the
- * constness of elements and values.
+ * constness of elements and values. Include Ranges.hpp separately for
+ * host-only integration with the C++20 ranges library.
  */
 
 #pragma once

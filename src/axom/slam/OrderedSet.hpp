@@ -20,7 +20,6 @@
 
 #include "axom/slam/Concepts.hpp"
 #include "axom/slam/Set.hpp"
-#include "axom/slam/Traits.hpp"
 
 #include "axom/slam/policies/SizePolicies.hpp"
 #include "axom/slam/policies/OffsetPolicies.hpp"
@@ -36,6 +35,8 @@
 #include <cstddef>
 #include <vector>
 #include <iterator>
+#include <memory>
+#include <utility>
 
 namespace axom::slam
 {
@@ -300,24 +301,17 @@ public:
   };
 
   /**
-   * \class OrderedSetIterator
-   * \brief An stl-compliant random iterator type for an ordered set
+   * \brief Random-access iterator over positions in an OrderedSet.
    *
-   * Uses the set's policies for efficient iteration
-   * \tparam T The result type of the iteration
-   * \tparam Const Boolean to indicate if this is a const iterator
-   *
-   * \note Most operators are implemented via the \a IteratorBase class
-   * \note The reference type is determined based on the IndirectionPolicy
-   * and on the \a Const template parameter
-   *
-   * \note Use of a const template parameter with conditional member and pointer
-   * operations based on ideas from https://stackoverflow.com/a/49425072
+   * IteratorBase stores the logical position. Dereferencing applies the
+   * offset, stride and indirection, so distance and ordering count elements
+   * even when the stride is negative.
    */
   template <typename T, bool Const>
   class OrderedSetIterator : public IteratorBase<OrderedSetIterator<T, Const>, PositionType>
   {
   public:
+    using iterator_concept = std::random_access_iterator_tag;
     using iterator_category = std::random_access_iterator_tag;
     using value_type = T;
     using difference_type = PositionType;
@@ -327,7 +321,8 @@ public:
                          typename OrderedSet::IndirectionPolicyType::ConstIndirectionResult,
                          typename OrderedSet::IndirectionPolicyType::IndirectionResult>;
 
-    using pointer = maybe_const_t<Const, T>*;
+    using pointer =
+      std::conditional_t<std::is_lvalue_reference_v<reference>, std::add_pointer_t<reference>, void>;
 
     using IterBase = IteratorBase<OrderedSetIterator<T, Const>, PositionType>;
 
@@ -337,83 +332,79 @@ public:
 
     using IterBase::m_pos;
 
-  public:
-    /// \name Constructors, copying and assignment
-    /// \{
     OrderedSetIterator() = default;
 
-    OrderedSetIterator(PositionType pos, const OrderedSet& oSet) : IterBase(pos), m_orderedSet(oSet)
+    /// Construct from an index in the strided sequence starting at set.offset().
+    /// The index must be aligned with the set's nonzero stride.
+    OrderedSetIterator(PositionType index, const OrderedSet& set)
+      : OrderedSetIterator(set,
+                           (index - set.OffsetPolicyType::offset()) / set.StridePolicyType::stride())
     { }
 
-    /// \}
+    /// Convert a mutable iterator to a const iterator at the same position.
+    template <bool OtherConst>
+      requires(Const && !OtherConst)
+    OrderedSetIterator(const OrderedSetIterator<T, OtherConst>& other)
+      : IterBase(other.m_pos)
+      , m_orderedSet(other.m_orderedSet)
+    { }
 
-    /// \name Member and pointer operators
-    /// \note A single const-qualified implementation serves both the const and non-const iterator.
-    /// Element mutability is carried by the \a reference and \a pointer types
-    /// \a m_orderedSet is \c mutable so the non-const iterator can return
-    /// a mutable reference from a const-qualified operator, and the
-    /// iterator is const-dereferenceable (as the standard iterator concepts require).
-    /// \{
+    // IteratorBase compares iterators of the same specialization.
+    template <bool OtherConst>
+      requires(Const != OtherConst)
+    AXOM_HOST_DEVICE bool operator==(const OrderedSetIterator<T, OtherConst>& other) const
+    {
+      return m_pos == other.m_pos;
+    }
 
-    /// Dereference operator
-    reference operator*() const { return m_orderedSet.IndirectionType::indirection(m_pos); }
+    reference operator*() const
+    {
+      if constexpr(Const)
+      {
+        return std::as_const(m_orderedSet)[m_pos];
+      }
+      else
+      {
+        return m_orderedSet[m_pos];
+      }
+    }
 
-    /// Structure dereference operator
-    pointer operator->() const { return &(m_orderedSet.IndirectionType::indirection(m_pos)); }
+    pointer operator->() const
+      requires std::is_lvalue_reference_v<reference>
+    {
+      return std::addressof(operator*());
+    }
 
-    /// Subscript operator
     reference operator[](PositionType n) const { return *(*this + n); }
 
-    /// \}
-
-    /// \name Conversion operators
-    /// \{
-
-    /// Convert from iterator type to const_iterator type
-    template <typename U>
-    operator OrderedSetIterator<U, true>() const
-    {
-      return OrderedSetIterator<U, true>(this->m_pos, this->m_orderedSet);
-    }
-    /// \}
-
-    PositionType index() const { return (m_pos - offset()) / stride(); }
+    PositionType index() const { return m_pos; }
 
   protected:
-    /** Implementation of advance() as required by IteratorBase */
-    AXOM_SUPPRESS_HD_WARN
-    AXOM_HOST_DEVICE void advance(PositionType n) { m_pos += n * stride(); }
+    AXOM_HOST_DEVICE void advance(PositionType n) { m_pos += n; }
 
   private:
-    AXOM_SUPPRESS_HD_WARN
-    AXOM_HOST_DEVICE inline const PositionType stride() const
-    {
-      return m_orderedSet.StrideType::stride();
-    }
+    friend struct OrderedSet;
+    template <typename, bool>
+    friend class OrderedSetIterator;
 
-    inline const PositionType offset() const { return m_orderedSet.OffsetType::offset(); }
+    // begin() and end() already know the position. Avoid computing a
+    // potentially unrepresentable strided index one past the last element.
+    OrderedSetIterator(const OrderedSet& set, PositionType pos) : IterBase(pos), m_orderedSet(set)
+    { }
 
   private:
+    // A const iterator object can still provide mutable element access.
     mutable OrderedSet::ConcreteSet m_orderedSet;
   };
 
 public:  // Functions related to iteration
-  iterator begin() { return iterator(OffsetPolicyType::offset(), *this); }
+  iterator begin() { return iterator(*this, 0); }
 
-  const_iterator begin() const { return const_iterator(OffsetPolicyType::offset(), *this); }
+  const_iterator begin() const { return const_iterator(*this, 0); }
 
-  iterator end()
-  {
-    return iterator(SizePolicyType::size() * StridePolicyType::stride() + OffsetPolicyType::offset(),
-                    *this);
-  }
+  iterator end() { return iterator(*this, size()); }
 
-  const_iterator end() const
-  {
-    return const_iterator(
-      SizePolicyType::size() * StridePolicyType::stride() + OffsetPolicyType::offset(),
-      *this);
-  }
+  const_iterator end() const { return const_iterator(*this, size()); }
 
   iterator_pair range() { return std::make_pair(begin(), end()); }
 

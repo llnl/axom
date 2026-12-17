@@ -65,9 +65,18 @@ struct Indirection
   const double& indirection(Position pos) const { return values[pos]; }
   bool isValid(Position size, Position offset, Position stride, bool) const
   {
-    return size == 0 || (values != nullptr && offset >= 0 && stride > 0);
+    return size == 0 || (values != nullptr && offset >= 0 && stride != 0);
   }
   double* values {nullptr};
+};
+
+// Only the const overload returns a reference to the external buffer.
+struct ValueIndirection : Indirection
+{
+  using Indirection::Indirection;
+  using Indirection::indirection;
+  using IndirectionResult = double;
+  double indirection(Position pos) { return values[pos]; }
 };
 
 struct Subset
@@ -169,6 +178,25 @@ TEST(slam_policy_contracts, ordered_set_reads_and_writes_external_storage)
 
   set[1] = 7.;
   EXPECT_DOUBLE_EQ(7., values[3]);
+}
+
+TEST(slam_policy_contracts, const_iterator_uses_const_indirection)
+{
+  using Set = slam::OrderedSet<Position, double, Size, Offset, Stride, ValueIndirection>;
+  double values[] {1., 2., 3., 4.};
+
+  Set set(Set::SetBuilder().size(2).offset(3).stride(-2).data(values));
+  ASSERT_TRUE(set.isValid());
+
+  const auto it = set.begin() + 1;
+  static_assert(std::same_as<decltype(*it), double>);
+  EXPECT_DOUBLE_EQ(2., *it);
+
+  const Set::const_iterator converted = it;
+  const auto& const_set = set;
+  EXPECT_EQ(&values[1], converted.operator->());
+  EXPECT_EQ(&values[1], &const_set.begin()[1]);
+  EXPECT_EQ(&values[3], &*const_set.begin());
 }
 
 TEST(slam_policy_contracts, sized_binding_checks_buffer_extent)

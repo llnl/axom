@@ -7,20 +7,17 @@
 /**
  * \file slam_static_asserts.cpp
  *
- * \brief Compile-time conformance harness for slam's constexpr arithmetic
- *
- * The tests in this file exercise the compile time set/value asserts
- * for sizes, offsets, strides, modular wraparound, and policy composition, so the checks cost
- * nothing at run time and run on every backend on every build. 
- * 
- * Many of the checks in this file are static_asserts. If the file compiles, its invariants hold.
+ * \brief Compile-time checks for policies, containers, ranges and aliases.
+ * Runtime tests exercise constexpr values and borrowed iterator lifetimes.
  */
 
 #include "gtest/gtest.h"
 
 #include "axom/slam/ModularInt.hpp"
 #include "axom/slam/Traits.hpp"
-#include "axom/slam/RangeSet.hpp"
+#include "axom/slam/DynamicSet.hpp"
+#include "axom/slam/IndirectionSet.hpp"
+#include "axom/slam/Ranges.hpp"
 #include "axom/slam/ProductSet.hpp"
 #include "axom/slam/StaticRelation.hpp"
 #include "axom/slam/BivariateMap.hpp"
@@ -36,8 +33,11 @@
 #include "axom/slam/policies/CardinalityPolicies.hpp"
 #include "axom/slam/policies/IndirectionPolicies.hpp"
 
+#include <algorithm>
+#include <concepts>
 #include <iterator>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 namespace
@@ -228,28 +228,56 @@ static_assert(!std::is_trivially_copyable_v<slam::RangeSet<>>,
               "the virtual-interface set is not device-capturable by design");
 
 //------------------------------------------------------------------------------
-// OrderedSetIterator models C++17 RandomAccessIterator
-// std::iterator_traits is complete for both the mutable and const iterator
-// and reports the random-access category. The single const-qualified
-// accessor path also makes the iterator const-dereferenceable.
+// Basic set iterators and host ranges
 //------------------------------------------------------------------------------
-using RangeIter = slam::RangeSet<>::iterator;
-using RangeConstIter = slam::RangeSet<>::const_iterator;
+using Range = slam::RangeSet<>;
+using Dynamic = slam::DynamicSet<>;
+using ViewSet = slam::ArrayViewIndirectionSet<>;
+using IndirectRange =
+  slam::GenericRangeSet<SetPos, SetElem, policies::RuntimeOffset<SetPos>, policies::StrideOne<SetPos>, ViewInd>;
+using ParentBoundRange = slam::GenericRangeSet<SetPos,
+                                               SetElem,
+                                               policies::RuntimeOffset<SetPos>,
+                                               policies::StrideOne<SetPos>,
+                                               policies::NoIndirection<SetPos, SetElem>,
+                                               policies::ConcreteParentSubset<ConcreteRangeSet>>;
 
-static_assert(
-  std::is_same_v<std::iterator_traits<RangeIter>::iterator_category, std::random_access_iterator_tag>,
-  "the mutable ordered-set iterator is random-access");
-static_assert(std::is_same_v<std::iterator_traits<RangeConstIter>::iterator_category,
-                             std::random_access_iterator_tag>,
-              "the const ordered-set iterator is random-access");
-static_assert(
-  std::is_same_v<std::iterator_traits<RangeIter>::difference_type, slam::RangeSet<>::PositionType>,
-  "iterator difference_type is the set's position type");
-static_assert(std::is_integral_v<std::iterator_traits<RangeIter>::difference_type> &&
-                std::is_signed_v<std::iterator_traits<RangeIter>::difference_type>,
-              "a random-access difference_type is a signed integral");
-static_assert(!std::is_void_v<std::iterator_traits<RangeConstIter>::value_type>,
-              "iterator_traits exposes a value_type");
+template <typename Iterator>
+concept HasMemberArrow = requires(const Iterator& it) { it.operator->(); };
+
+static_assert(std::ranges::random_access_range<Range>);
+static_assert(std::ranges::random_access_range<const Range>);
+static_assert(std::ranges::sized_range<Range>);
+static_assert(std::ranges::common_range<Range>);
+static_assert(std::same_as<std::iter_difference_t<Range::iterator>, SetPos>);
+static_assert(std::same_as<std::iter_value_t<Range::const_iterator>, SetElem>);
+static_assert(std::convertible_to<Range::iterator, Range::const_iterator>);
+static_assert(!std::convertible_to<Range::const_iterator, Range::iterator>);
+static_assert(!HasMemberArrow<Range::iterator>);
+static_assert(!HasMemberArrow<Range::const_iterator>);
+static_assert(std::same_as<std::iterator_traits<Range::iterator>::pointer, void>);
+
+static_assert(std::ranges::random_access_range<Dynamic>);
+static_assert(std::ranges::random_access_range<const Dynamic>);
+static_assert(std::convertible_to<Dynamic::iterator, Dynamic::const_iterator>);
+static_assert(!std::convertible_to<Dynamic::const_iterator, Dynamic::iterator>);
+static_assert(std::same_as<std::iter_reference_t<const Dynamic::iterator>, SetElem&>);
+static_assert(std::same_as<std::iter_reference_t<const Dynamic::const_iterator>, const SetElem&>);
+
+// ArrayView preserves shallow constness even through a const iterator.
+static_assert(HasMemberArrow<ViewSet::iterator>);
+static_assert(HasMemberArrow<ViewSet::const_iterator>);
+static_assert(std::same_as<ViewSet::const_iterator::pointer, SetElem*>);
+static_assert(std::same_as<slam::CArrayIndirectionSet<>::const_iterator::pointer, const SetElem*>);
+
+static_assert(std::ranges::borrowed_range<Range>);
+static_assert(std::ranges::borrowed_range<const Range>);
+static_assert(std::ranges::borrowed_range<ConcreteRangeSet>);
+static_assert(std::ranges::borrowed_range<slam::PositionSet<>>);
+static_assert(std::ranges::range<IndirectRange> && !std::ranges::borrowed_range<IndirectRange>);
+static_assert(std::ranges::range<ParentBoundRange> && !std::ranges::borrowed_range<ParentBoundRange>);
+static_assert(!std::ranges::borrowed_range<ViewSet>);
+static_assert(!std::ranges::borrowed_range<Dynamic>);
 
 // maybe_const_t adds const exactly when requested.
 static_assert(std::is_same_v<slam::maybe_const_t<true, int>, const int>,
@@ -401,6 +429,19 @@ static_assert(
 }  // anonymous namespace
 
 //------------------------------------------------------------------------------
+TEST(slam_static_asserts, borrowed_range_iterator_outlives_temporary)
+{
+  const SetElem expected[] {3, 4, 5, 6, 7};
+  EXPECT_TRUE(std::ranges::equal(Range(3, 8), expected));
+
+  auto found = std::ranges::find(Range(3, 8), SetElem {6});
+  static_assert(std::same_as<decltype(found), Range::iterator>);
+  // The temporary set has been destroyed. The iterator retains its offset and size.
+  ASSERT_EQ(3, found.index());
+  EXPECT_EQ(6, *found);
+  EXPECT_EQ(7, *++found);
+}
+
 TEST(slam_static_asserts, compile_time_value_holds)
 {
   // Checks that a constexpr value survives to run time.

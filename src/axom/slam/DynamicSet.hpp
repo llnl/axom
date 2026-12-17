@@ -18,6 +18,7 @@
 #include "axom/slam/OrderedSet.hpp"
 #include "axom/slam/RangeSet.hpp"
 
+#include <memory>
 #include <optional>
 
 namespace axom::slam
@@ -123,100 +124,51 @@ public:
   };
 
   /**
-   * \class DynamicSetIterator
-   * \brief An stl-compliant random iterator type for a DynamicSet
+   * \brief Random-access iterator over all stored positions, including removed entries.
    *
-   * Uses the set's policies for efficient iteration
-   * \tparam T The result type of the iteration
-   * \tparam Const Boolean to indicate if this is a const iterator
-   *
-   * \note Most operators are implemented via the \a IteratorBase class
-   *
-   * \note Use of a const template parameter with conditional member and pointer
-   * operations based on ideas from https://stackoverflow.com/a/49425072
+   * Iterators refer to the originating set, which must outlive them.
    */
   template <typename T, bool Const>
   class DynamicSetIterator : public IteratorBase<DynamicSetIterator<T, Const>, PositionType>
   {
   public:
+    using iterator_concept = std::random_access_iterator_tag;
     using iterator_category = std::random_access_iterator_tag;
     using value_type = T;
     using difference_type = PositionType;
-    using reference = typename std::conditional<Const, const T&, T&>::type;
-    using pointer = typename std::conditional<Const, const T*, T*>::type;
-    using DynamicSetType = typename std::conditional<Const, const DynamicSet, DynamicSet>::type;
+    using reference = std::conditional_t<Const, const T&, T&>;
+    using pointer = std::conditional_t<Const, const T*, T*>;
+    using DynamicSetType = std::conditional_t<Const, const DynamicSet, DynamicSet>;
     using IterBase = IteratorBase<DynamicSetIterator<T, Const>, PositionType>;
     using IterBase::m_pos;
 
-  public:
-    /// \name Constructors, copying and assignment
-    /// \{
     DynamicSetIterator() = default;
 
     DynamicSetIterator(PositionType pos, DynamicSetType& dSet) : IterBase(pos), m_dynamicSet(&dSet)
     { }
 
-    /// \}
+    /// Convert a mutable iterator to a const iterator at the same position.
+    template <bool OtherConst>
+      requires(Const && !OtherConst)
+    DynamicSetIterator(const DynamicSetIterator<T, OtherConst>& other)
+      : IterBase(other.m_pos)
+      , m_dynamicSet(other.m_dynamicSet)
+    { }
 
-    /// \name Member and pointer operators
-    /// \note We use the \a enable_if construct to implement both
-    /// const and non-const iterators in the same implementation.
-    /// \{
-
-    /// Indirection operator for non-const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<!_Const, reference>::type operator*()
+    // IteratorBase compares iterators of the same specialization.
+    template <bool OtherConst>
+      requires(Const != OtherConst)
+    bool operator==(const DynamicSetIterator<T, OtherConst>& other) const
     {
-      return (*m_dynamicSet)[m_pos];
+      return m_pos == other.m_pos;
     }
 
-    /// Indirection operator for const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<_Const, reference>::type operator*() const
-    {
-      return (*m_dynamicSet)[m_pos];
-    }
+    // The set's constness determines whether the element can be modified.
+    reference operator*() const { return (*m_dynamicSet)[m_pos]; }
 
-    /// Structure dereference operator for non-const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<!_Const, pointer>::type operator->()
-    {
-      return &((*m_dynamicSet)[m_pos]);
-    }
+    pointer operator->() const { return std::addressof(operator*()); }
 
-    /// Structure dereference operator for const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<_Const, pointer>::type operator->() const
-    {
-      return &((*m_dynamicSet)[m_pos]);
-    }
-
-    /// Subscript operator for non-const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<!_Const, reference>::type operator[](PositionType n)
-    {
-      return *(*this + n);
-    }
-
-    /// Subscript operator for const iterator
-    template <bool _Const = Const>
-    typename std::enable_if<_Const, reference>::type operator[](PositionType n) const
-    {
-      return *(*this + n);
-    }
-
-    /// \}
-
-    /// \name Conversion operators
-    /// \{
-
-    /// Convert from iterator type to const_iterator type
-    template <typename U>
-    operator DynamicSetIterator<U, true>() const
-    {
-      return DynamicSetIterator<U, true>(this->m_pos, *this->m_dynamicSet);
-    }
-    /// \}
+    reference operator[](PositionType n) const { return *(*this + n); }
 
     PositionType index() const { return m_pos; }
 
@@ -227,6 +179,9 @@ public:
     void advance(PositionType n) { m_pos += n; }
 
   private:
+    template <typename, bool>
+    friend class DynamicSetIterator;
+
     DynamicSetType* m_dynamicSet {nullptr};
   };
 

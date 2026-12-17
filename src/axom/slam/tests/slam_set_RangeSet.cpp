@@ -17,6 +17,7 @@
  */
 
 #include <iterator>
+#include <ranges>
 #include "gtest/gtest.h"
 
 #include "axom/config.hpp"
@@ -448,6 +449,27 @@ TEST(slam_generic_range_set, strided_range_set)
     }
     EXPECT_GT(stridedSet.size(), 0);
 
+    // Distance and ordering count positions, including for descending ranges.
+    const auto first = stridedSet.begin();
+    const auto last = stridedSet.end();
+    EXPECT_LT(first, last);
+    EXPECT_EQ(stridedSet.size(), last - first);
+    EXPECT_EQ(-stridedSet.size(), first - last);
+    EXPECT_EQ(std::ranges::distance(stridedSet), std::ranges::distance(first, last));
+    EXPECT_EQ(last, first + stridedSet.size());
+    EXPECT_EQ(1, (first + 1) - first);
+    EXPECT_EQ(stridedSet.size(), last.index());
+    EXPECT_EQ(stridedSet[stridedSet.size() - 1], last[-1]);
+
+    SetPosition remaining = stridedSet.size();
+    for(auto value : std::views::reverse(stridedSet))
+    {
+      ASSERT_GT(remaining, 0);
+      --remaining;
+      EXPECT_EQ(localLower + remaining * strideVal, value);
+    }
+    EXPECT_EQ(0, remaining);
+
     SetPosition idx = 0;
     for(auto it = stridedSet.begin(); it != stridedSet.end(); ++it, ++idx)
     {
@@ -458,6 +480,7 @@ TEST(slam_generic_range_set, strided_range_set)
 
       const auto expVal = localLower + idx * strideVal;
       EXPECT_EQ(expVal, *it);
+      EXPECT_EQ(GenericRangeSet::iterator(expVal, stridedSet), it);
 
       if(strideVal > 0)
       {
