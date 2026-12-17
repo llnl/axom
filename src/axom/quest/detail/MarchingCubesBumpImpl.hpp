@@ -29,6 +29,7 @@
   #error "MarchingCubesBumpImpl.hpp requires bump"
 #endif
 
+#include "axom/core/ArrayView.hpp"
 #include "axom/core/execution/execution_space.hpp"
 #include "axom/core/execution/for_all.hpp"
 #include "axom/core/execution/reductions.hpp"
@@ -562,9 +563,8 @@ private:
   /*!
    * @brief Select crossing zones on a structured topology with SEQ_EXEC.
    *
-   * Walk the zones in logical order and cache node signs for one plane in 2D or two in 3D.
-   * Adjacent zones share corners, so each field value is read and compared once per plane,
-   * and node ids come from additions instead of a flat-to-logical conversion per zone.
+   * Walk the zones in logical order, keeping two rows of node signs in 2D
+   * or two planes in 3D. Each field value is read and compared once.
    */
   template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
   void selectStructuredCrossingZonesSeq(const TopologyView& topologyView,
@@ -576,61 +576,61 @@ private:
     const auto& zoneDims = topologyView.logicalDimensions();
     const auto nodeIndexing = topologyView.indexing().expand();
 
-    // Field index of node (i, j, k) is nodeBase + i + j * jp + k * kp.
-    const typename TopologyView::LogicalIndex origin {};
-    const axom::IndexType nodeBase = nodeIndexing.globalToGlobal(nodeIndexing.localToGlobal(origin));
-    const axom::IndexType jp = nodeIndexing.jStride();
-    axom::IndexType kp = 0;
+    // Advance along the last logical axis, respecting offsets and strides in the field.
+    const axom::IndexType nodeBase = nodeIndexing.localToGlobal(0);
+    const axom::IndexType rowStride = nodeIndexing.jStride();
+    axom::IndexType sliceStride = rowStride;
     if constexpr(DIM == 3)
     {
-      kp = nodeIndexing.kStride();
+      sliceStride = nodeIndexing.kStride();
     }
 
-    // Sign planes are indexed [j * ni + i] over nodes.
     const axom::IndexType ni = zoneDims[0] + 1;
-    const std::size_t planeSize = static_cast<std::size_t>(ni) * (zoneDims[1] + 1);
-    constexpr std::size_t nPlanes = (DIM == 3) ? 2 : 1;
-    std::vector<std::uint8_t> signs(nPlanes * planeSize);
-    std::uint8_t* lo = signs.data();
-    std::uint8_t* hi = signs.data() + planeSize;
-    auto fillPlane = [&](std::uint8_t* plane, axom::IndexType k) {
-      for(axom::IndexType j = 0; j <= zoneDims[1]; ++j)
+    const axom::IndexType nodeRows = (DIM == 3) ? zoneDims[1] + 1 : 1;
+    const axom::IndexType zoneRows = (DIM == 3) ? zoneDims[1] : 1;
+
+    const std::size_t sliceSize = static_cast<std::size_t>(ni) * nodeRows;
+    std::vector<std::uint8_t> signs(2 * sliceSize);
+    using SignSlice = axom::ArrayView<std::uint8_t, 2>;
+    SignSlice lo(signs.data(), nodeRows, ni);
+    SignSlice hi(signs.data() + sliceSize, nodeRows, ni);
+
+    auto fillSlice = [&](SignSlice& slice, axom::IndexType s) {
+      for(axom::IndexType j = 0; j < nodeRows; ++j)
       {
-        const axom::IndexType row = nodeBase + j * jp + k * kp;
+        const axom::IndexType row = nodeBase + j * rowStride + s * sliceStride;
+        auto* signRow = slice[j].data();
         for(axom::IndexType i = 0; i < ni; ++i)
         {
-          plane[j * ni + i] = (static_cast<IsoFieldType>(fieldView[row + i]) > isoForBump) ? 1 : 0;
+          signRow[i] = (static_cast<IsoFieldType>(fieldView[row + i]) > isoForBump) ? 1 : 0;
         }
       }
     };
 
-    const axom::IndexType nZones = topologyView.numberOfZones();
     crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
-    crossingZones.reserve(nZones);
 
     constexpr int nCorners = (DIM == 3) ? 8 : 4;
-    const axom::IndexType nk = (DIM == 3) ? zoneDims[DIM - 1] : 1;
-    fillPlane(lo, 0);
+    fillSlice(lo, 0);
     axom::IndexType zoneIndex = 0;
-    for(axom::IndexType k = 0; k < nk; ++k)
+    for(axom::IndexType s = 0; s < zoneDims[DIM - 1]; ++s)
     {
-      if constexpr(DIM == 3)
+      fillSlice(hi, s + 1);
+      for(axom::IndexType j = 0; j < zoneRows; ++j)
       {
-        fillPlane(hi, k + 1);
-      }
-      for(axom::IndexType j = 0; j < zoneDims[1]; ++j)
-      {
+        // The sign rows are contiguous even when the input field is strided.
+        const auto* loRow = lo[j].data();
+        const auto* hiRow = hi[j].data();
         for(axom::IndexType i = 0; i < zoneDims[0]; ++i, ++zoneIndex)
         {
           if(!useZone(zoneIndex))
           {
             continue;
           }
-          const axom::IndexType c = j * ni + i;
-          int nAbove = lo[c] + lo[c + 1] + lo[c + ni] + lo[c + ni + 1];
+          const auto countAbove = [i](const std::uint8_t* row) { return row[i] + row[i + 1]; };
+          int nAbove = countAbove(loRow) + countAbove(hiRow);
           if constexpr(DIM == 3)
           {
-            nAbove += hi[c] + hi[c + 1] + hi[c + ni] + hi[c + ni + 1];
+            nAbove += countAbove(loRow + ni) + countAbove(hiRow + ni);
           }
           if(nAbove != 0 && nAbove != nCorners)
           {
@@ -638,10 +638,7 @@ private:
           }
         }
       }
-      if constexpr(DIM == 3)
-      {
-        std::swap(lo, hi);
-      }
+      std::swap(lo, hi);
     }
   }
 
