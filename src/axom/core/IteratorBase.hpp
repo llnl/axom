@@ -60,25 +60,33 @@ protected:
   explicit IteratorBase(PosType pos) : m_pos(pos) { }
 
 private:
-  /**
-   *  Utility class to access protected function IterType::advance().
-   *  Idea borrowed from: https://accu.org/index.php/journals/296
-   */
+  /// Access the protected IterType::advance() without copying the iterator.
   struct accessor : IterType
   {
-    AXOM_HOST_DEVICE accessor(const IterType& base) : IterType(base) { }
-
     AXOM_SUPPRESS_HD_WARN
     AXOM_HOST_DEVICE
     static void adv(IterType& instance, PosType n)
     {
-      // Protected member functions may only be accessed from a derived class
-      // via an instance of the derived class.
-      // As a workaround, we construct an instance of accessor, call
-      // accessor::advance(), then slice it back to the base instance.
-      accessor derived(instance);
-      derived.advance(n);
-      instance = derived;
+      // Qualifying the protected member with accessor grants access.
+      // The inherited member belongs to IterType, so we can call it on instance.
+      if constexpr(requires { &accessor::advance; })
+      {
+        // Some iterators take IndexType even when PosType is narrower.
+#ifdef AXOM_DEVICE_CODE
+        // NVCC needs the local constant when instantiating host-only iterators.
+        constexpr auto advanceFn = &accessor::advance;
+        (instance.*advanceFn)(n);
+#else
+        // A local member pointer can hide fixed trip counts from GCC's loop unroller.
+        (instance.*&accessor::advance)(n);
+#endif
+      }
+      else
+      {
+        // Select the documented signature when advance is overloaded.
+        constexpr void (IterType::*advanceFn)(PosType) = &accessor::advance;
+        (instance.*advanceFn)(n);
+      }
     }
   };
 

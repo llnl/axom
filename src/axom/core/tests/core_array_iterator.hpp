@@ -11,6 +11,7 @@
 #include "axom/core/Array.hpp"
 #include "axom/core/ArrayView.hpp"
 #include "axom/core/ItemCollection.hpp"
+#include "axom/core/IteratorBase.hpp"
 
 #include <algorithm>
 #include <complex>
@@ -33,6 +34,29 @@ struct has_subscript<Iter,
                        typename std::iterator_traits<Iter>::difference_type>()])>> : std::true_type
 { };
 }  // namespace
+
+//------------------------------------------------------------------------------
+TEST(core_array_iterator, iterator_base_advances_in_place)
+{
+  // Make an accidental copy during advancement a compile-time failure.
+  struct StridedIterator : axom::IteratorBase<StridedIterator, int>
+  {
+    StridedIterator() = default;
+    StridedIterator(const StridedIterator&) = delete;
+    StridedIterator& operator=(const StridedIterator&) = delete;
+
+    int operator*() const { return m_pos; }
+
+  protected:
+    AXOM_HOST_DEVICE void advance(int n) { m_pos += 2 * n; }
+  };
+
+  StridedIterator it;
+  EXPECT_EQ(*++it, 2);
+  EXPECT_EQ(*(it += 3), 8);
+  EXPECT_EQ(*--it, 6);
+  EXPECT_EQ(*(it -= 2), 2);
+}
 
 //------------------------------------------------------------------------------
 TEST(core_array_iterator, random_access_contract_is_static)
