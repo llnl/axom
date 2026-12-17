@@ -117,6 +117,30 @@ TEST(slam_make_helpers, range_elements_are_constructed_from_positions)
   EXPECT_TRUE(slam::make_range_set(4, 4u).empty());
 }
 
+TEST(slam_make_helpers, range_elements_can_be_scoped_enums)
+{
+  enum class Axis : int
+  {
+    X,
+    Y,
+    Z
+  };
+
+  static_assert(CanMakeRangeSet<int, Axis, int>);
+  static_assert(CanMakeRangeSet<int, Axis, int, unsigned>);
+  static_assert(!CanMakeRangeSet<int, Axis, Axis, Axis>);
+
+  const auto axes = slam::make_range_set<int, Axis>(3);
+  ASSERT_EQ(3, axes.size());
+  EXPECT_EQ(Axis::X, axes[0]);
+  EXPECT_EQ(Axis::Z, axes.at(2));
+
+  const auto subset = slam::make_range_set<int, Axis>(1, 3u);
+  ASSERT_EQ(2, subset.size());
+  EXPECT_EQ(Axis::Y, *subset.begin());
+  EXPECT_EQ(Axis::Z, subset[1]);
+}
+
 TEST(slam_make_helpers, explicit_buffer_types_preserve_external_storage)
 {
   using Position = std::int32_t;

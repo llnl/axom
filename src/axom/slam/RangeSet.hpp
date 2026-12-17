@@ -22,7 +22,7 @@ namespace axom::slam
  *
  * The default policies compute consecutive values starting at an offset.
  * Custom policies can change the stride, add indirection or bind a parent set.
- * With NoIndirection, ElementType must be constructible from the computed position.
+ * NoIndirection uses `static_cast<ElementType>(pos)` on the computed position.
  * Include Ranges.hpp for borrowed range support on the host.
  * \sa OrderedSet, PositionSet, RangeSet
  */
@@ -96,9 +96,8 @@ using PositionSet = GenericRangeSet<P, E, policies::ZeroOffset<P>>;
  * \tparam E The ElementType
  *  \sa GenericRangeSet, OrderedSet, PositionSet
  *
- * \note The \a ElementType needs to be computable as offsets (of
- * \a PositionType) from the lowerIndex.
- * Examples include: signed and unsigned integral types
+ * \note RangeSet computes each index in \a P and explicitly casts it to \a E.
+ * The element type can be a scoped enum or a class with an explicit constructor.
  */
 template <typename P = slam::DefaultPositionType, typename E = slam::DefaultElementType>
 using RangeSet = GenericRangeSet<P, E>;

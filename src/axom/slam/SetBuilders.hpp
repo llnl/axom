@@ -42,9 +42,10 @@ namespace detail
 template <typename T>
 concept SetFactoryPosition = PositionLike<T> && std::same_as<T, model_t<T>>;
 
-// NoIndirection constructs each element from its named position argument.
+// Match NoIndirection's explicit cast, including casts to scoped enums.
 template <typename Element, typename Position>
-concept RangeElementFor = std::is_object_v<Element> && std::constructible_from<Element, Position&>;
+concept RangeElementFor =
+  std::is_object_v<Element> && requires(Position pos) { static_cast<Element>(pos); };
 }  // namespace detail
 
 /// \name Set construction helpers
