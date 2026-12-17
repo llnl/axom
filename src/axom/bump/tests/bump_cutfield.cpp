@@ -314,6 +314,36 @@ TEST(bump_cutfield, cut_tables_use_only_edge_points)
   }
 }
 
+TEST(bump_cutfield, edge_blend_implicit_offsets)
+{
+  using axom::IndexType;
+  using NamingView = bump::HashNaming<IndexType>::View;
+  bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true> builder;
+  axom::Array<IndexType> counts {{1, 1}}, offsets {{0, 1}};
+  axom::Array<NamingView::KeyType> names(2);
+  axom::Array<IndexType> ids(4);
+  axom::Array<float> weights(4);
+
+  // Reused metadata buffers must not override the packed edge layout.
+  builder.setBlendGroupSizes(counts.view(), {});
+  builder.setBlendGroupOffsets({}, offsets.view());
+  builder.setBlendViews(names.view(), counts.view(), offsets.view(), ids.view(), weights.view());
+  auto group = builder.blendGroupsForZone(1);
+  group.beginGroup();
+  group.add(5, 0.25f);
+  group.add(9, 0.75f);
+  group.endGroup();
+
+  const auto blend = builder.makeBlendData();
+  EXPECT_TRUE(blend.m_blendGroupSizesView.empty());
+  EXPECT_TRUE(blend.m_blendGroupStartView.empty());
+  EXPECT_EQ(bump::numberOfValues(blend), 2);
+  EXPECT_EQ(blend.groupSize(1), 2);
+  EXPECT_EQ(blend.groupStart(1), 2);
+  EXPECT_EQ(ids[2], 5);
+  EXPECT_EQ(weights[3], 0.75f);
+}
+
 TEST(bump_cutfield, edge_blend_storage_limit)
 {
   using axom::IndexType;
@@ -332,6 +362,13 @@ TEST(bump_cutfield, edge_blend_storage_limit)
 
   counts[1] = 2;
   EXPECT_FALSE(builder.computeBlendGroupSizes(groups, entries));
+
+  if constexpr(sizeof(IndexType) == 4)
+  {
+    // Each count fits, but their sum exceeds INT32_MAX before doubling.
+    counts[0] = counts[1] = limit + 1;
+    EXPECT_FALSE(builder.computeBlendGroupSizes(groups, entries));
+  }
 }
 
 TEST(bump_cutfield, strided_structured_2d_mismatched_field_layout_seq)
