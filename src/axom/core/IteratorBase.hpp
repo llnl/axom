@@ -63,6 +63,8 @@ private:
   /// Access the protected IterType::advance() without copying the iterator.
   struct accessor : IterType
   {
+    using LvalueAdvance = void (IterType::*)(PosType) &;
+
     AXOM_SUPPRESS_HD_WARN
     AXOM_HOST_DEVICE
     static void adv(IterType& instance, PosType n)
@@ -81,9 +83,15 @@ private:
         (instance.*&accessor::advance)(n);
 #endif
       }
+      else if constexpr(requires { static_cast<LvalueAdvance>(&accessor::advance); })
+      {
+        // Even for postfix operations, the iterator we advance is an lvalue.
+        constexpr LvalueAdvance advanceFn = &accessor::advance;
+        (instance.*advanceFn)(n);
+      }
       else
       {
-        // Select the documented signature when advance is overloaded.
+        // Select the unqualified overload taking the position type.
         constexpr void (IterType::*advanceFn)(PosType) = &accessor::advance;
         (instance.*advanceFn)(n);
       }

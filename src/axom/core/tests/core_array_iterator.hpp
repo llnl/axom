@@ -59,6 +59,26 @@ TEST(core_array_iterator, iterator_base_advances_in_place)
 }
 
 //------------------------------------------------------------------------------
+TEST(core_array_iterator, iterator_base_selects_lvalue_advance)
+{
+  struct Cursor : axom::IteratorBase<Cursor, int>
+  {
+    int operator*() const { return m_pos; }
+
+  protected:
+    AXOM_HOST_DEVICE void advance(int n) & { m_pos += 2 * n; }
+    AXOM_HOST_DEVICE void advance(int) && = delete;
+  };
+
+  Cursor it;
+  EXPECT_EQ(*++it, 2);
+  EXPECT_EQ(*(it += 3), 8);
+  EXPECT_EQ(*(it + 1), 10);
+  EXPECT_EQ(*it++, 8);
+  EXPECT_EQ(*it, 10);
+}
+
+//------------------------------------------------------------------------------
 TEST(core_array_iterator, random_access_contract_is_static)
 {
   using ArrayIter = axom::Array<double>::ArrayIterator;
