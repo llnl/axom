@@ -62,14 +62,17 @@ struct BlendData
   IndexView m_blendIdsView {};         //!< Ids that make up blend groups.
   CoeffView m_blendCoeffView {};       //!< Weights that make up blend groups.
 
+  /// Packed edges omit both the group size and start views.
+  AXOM_HOST_DEVICE bool hasFixedSizeEdges() const { return m_blendGroupSizesView.empty(); }
+
   AXOM_HOST_DEVICE IndexType groupSize(IndexType i) const
   {
-    return m_blendGroupSizesView.empty() ? 2 : m_blendGroupSizesView[i];
+    return hasFixedSizeEdges() ? 2 : m_blendGroupSizesView[i];
   }
 
   AXOM_HOST_DEVICE IndexType groupStart(IndexType i) const
   {
-    return m_blendGroupStartView.empty() ? 2 * i : m_blendGroupStartView[i];
+    return hasFixedSizeEdges() ? 2 * i : m_blendGroupStartView[i];
   }
 };
 
@@ -83,8 +86,8 @@ struct BlendData
 AXOM_HOST_DEVICE
 inline axom::IndexType numberOfValues(const BlendData& blend)
 {
-  return blend.m_blendGroupSizesView.empty() ? blend.m_blendIdsView.size() / 2
-                                             : blend.m_blendGroupSizesView.size();
+  return blend.hasFixedSizeEdges() ? blend.m_blendIdsView.size() / 2
+                                   : blend.m_blendGroupSizesView.size();
 }
 
 }  // end namespace axom::bump
