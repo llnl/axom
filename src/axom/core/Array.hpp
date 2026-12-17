@@ -214,21 +214,17 @@ public:
    * \post size() == num_elements
    * \post getResizeRatio() == DEFAULT_RESIZE_RATIO
    */
-  template <IndexType SFINAE_DIM = DIM,
-            MemorySpace SFINAE_SPACE = SPACE,
-            typename std::enable_if<SFINAE_DIM == 1>::type* = nullptr>
   Array(IndexType num_elements,
         IndexType capacity = 0,
-        int allocator_id = axom::detail::getAllocatorID<SPACE>());
+        int allocator_id = axom::detail::getAllocatorID<SPACE>())
+    requires(DIM == 1);
 
   /// \overload
-  template <IndexType SFINAE_DIM = DIM,
-            MemorySpace SFINAE_SPACE = SPACE,
-            typename std::enable_if<SFINAE_DIM == 1>::type* = nullptr>
   Array(ArrayOptions::Uninitialized,
         IndexType num_elements,
         IndexType capacity = 0,
-        int allocator_id = axom::detail::getAllocatorID<SPACE>());
+        int allocator_id = axom::detail::getAllocatorID<SPACE>())
+    requires(DIM == 1);
 
   Array(const axom::StackArray<axom::IndexType, DIM>& shape,
         int allocator_id = axom::detail::getAllocatorID<SPACE>());
@@ -264,22 +260,21 @@ public:
    * \param [in] args The parameter pack containing the "shape" of the Array
    * \see https://numpy.org/doc/stable/reference/generated/numpy.empty.html#numpy.empty
    *
+   * \pre DIM > 1
    * \pre sizeof...(Args) == DIM
    *
    * \post capacity() >= size()
    * \post size() == num_elements
    * \post getResizeRatio() == DEFAULT_RESIZE_RATIO
    */
-  template <typename... Args,
-            typename Enable = typename std::enable_if<
-              sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value>::type>
-  Array(Args... args);
+  template <typename... Args>
+  Array(Args... args)
+    requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value);
 
   /// \overload
-  template <typename... Args,
-            typename Enable = typename std::enable_if<
-              sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value>::type>
-  Array(ArrayOptions::Uninitialized, Args... args);
+  template <typename... Args>
+  Array(ArrayOptions::Uninitialized, Args... args)
+    requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value);
 
   /*!
    * \brief Initializer list constructor for a one-dimensional Array
@@ -287,8 +282,8 @@ public:
    * \param [in] elems The elements to initialize the array with
    * \param [in] allocator_id the ID of the allocator to use (optional)
    */
-  template <int UDIM = DIM, typename Enable = typename std::enable_if<UDIM == 1>::type>
-  Array(std::initializer_list<T> elems, int allocator_id = axom::detail::getAllocatorID<SPACE>());
+  Array(std::initializer_list<T> elems, int allocator_id = axom::detail::getAllocatorID<SPACE>())
+    requires(DIM == 1);
 
   /*! 
    * \brief Copy constructor for an Array instance
@@ -412,8 +407,8 @@ public:
    *
    * \param [in] elems the elements to set the array to.
    */
-  template <int UDIM = DIM, typename Enable = typename std::enable_if<UDIM == 1>::type>
   Array& operator=(std::initializer_list<T> elems)
+    requires(DIM == 1)
   {
     clear();
     const IndexType num_elems = static_cast<IndexType>(elems.size());
@@ -896,11 +891,12 @@ public:
    *
    * \note Reallocation is done if the new size will exceed the capacity.
    */
-  template <typename... Args,
-            typename Enable = typename std::enable_if<
-              sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value>::type>
+  template <typename... Args>
   void resize(Args... args)
+    requires(sizeof...(Args) == DIM)
   {
+    static_assert(detail::all_types_are_integral<Args...>::value,
+                  "Multi-dim resize requires all dimensions to be of integral type.");
     static_assert(std::is_default_constructible<T>::value,
                   "Cannot call Array<T>::resize() when T is non-trivially-"
                   "constructible. Use Array<T>::reserve() and emplace_back()"
@@ -910,17 +906,18 @@ public:
   }
 
   /// \overload
-  template <typename... Args,
-            typename Enable = typename std::enable_if<
-              sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value>::type>
+  template <typename... Args>
   void resize(ArrayOptions::Uninitialized, Args... args)
+    requires(sizeof...(Args) == DIM)
   {
+    static_assert(detail::all_types_are_integral<Args...>::value,
+                  "Multi-dim resize requires all dimensions to be of integral type.");
     const StackArray<IndexType, DIM> dims {{static_cast<IndexType>(args)...}};
     resizeImpl(dims, false);
   }
 
-  template <int Dims = DIM, typename Enable = std::enable_if_t<Dims == 1>>
   void resize(IndexType size, const T& value)
+    requires(DIM == 1)
   {
     resizeImpl({{size}}, true, &value);
   }
@@ -1130,14 +1127,14 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexTyp
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
-template <typename... Args, typename Enable>
+template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(Args... args)
+  requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
       StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
   , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
   , m_arrayOps(m_allocator_id)
 {
-  static_assert(sizeof...(Args) == DIM, "Array size must match number of dimensions");
   // Intel hits internal compiler error when casting as part of function call
   const IndexType tmp_args[] = {static_cast<IndexType>(args)...};
   assert(detail::allNonNegative(tmp_args));
@@ -1146,14 +1143,14 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(Args... args)
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
-template <typename... Args, typename Enable>
+template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, Args... args)
+  requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
       StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
   , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
   , m_arrayOps(m_allocator_id)
 {
-  static_assert(sizeof...(Args) == DIM, "Array size must match number of dimensions");
   // Intel hits internal compiler error when casting as part of function call
   const IndexType tmp_args[] = {static_cast<IndexType>(args)...};
   assert(detail::allNonNegative(tmp_args));
@@ -1162,8 +1159,8 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, Args... 
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
-template <IndexType SFINAE_DIM, MemorySpace SFINAE_SPACE, typename std::enable_if<SFINAE_DIM == 1>::type*>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType capacity, int allocator_id)
+  requires(DIM == 1)
   : m_allocator_id(allocator_id)
   , m_arrayOps(m_allocator_id)
 {
@@ -1183,11 +1180,11 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType cap
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
-template <IndexType SFINAE_DIM, MemorySpace SFINAE_SPACE, typename std::enable_if<SFINAE_DIM == 1>::type*>
 Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                                            IndexType num_elements,
                                            IndexType capacity,
                                            int allocator_id)
+  requires(DIM == 1)
   : m_allocator_id(allocator_id)
   , m_arrayOps(m_allocator_id)
 {
@@ -1207,8 +1204,8 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
-template <int UDIM, typename Enable>
 Array<T, DIM, SPACE, StoragePolicy>::Array(std::initializer_list<T> elems, int allocator_id)
+  requires(DIM == 1)
   : m_allocator_id(allocator_id)
   , m_arrayOps(m_allocator_id)
 {
