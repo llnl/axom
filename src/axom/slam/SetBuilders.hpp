@@ -7,36 +7,17 @@
 /**
  * \file SetBuilders.hpp
  *
- * \brief Free-function "make" helpers that construct SLAM sets from a buffer or
- *  a range while deducing the full policy stack.
- *
- * SLAM's sets are configured by a long list of orthogonal policy template
- * parameters. Spelling the full stack at every construction site is verbose:
+ * \brief Construct SLAM sets from ranges or externally managed buffers.
  *
  * \code
- *   using Set = slam::ArrayViewIndirectionSet<int, double>;
- *   Set s(Set::SetBuilder().size(v.size()).data(v));
+ *   auto ids = slam::make_range_set(3, 8);
+ *   auto values = slam::make_indirection_set(view);
  * \endcode
  *
- * The helpers here collapse that to a single call that deduces the element type
- * from the buffer:
- *
- * \code
- *   auto s = slam::make_indirection_set(view);  // -> ArrayViewIndirectionSet<.., double>
- * \endcode
- *
- * These helpers return sets that view a buffer managed elsewhere: 
- * overloads that receive an \c axom::ArrayView or \c axom::Array return an
- * \c ArrayViewIndirectionSet (holding an \c axom::ArrayView by value). 
- * To make a set that manages its own \c axom::Array, construct \c ArrayIndirectionSet directly.
- *
- * \note On CTAD vs. helpers. A class-template-argument deduction guide cannot
- *  recover a set's policy stack from a SetBuilder argument: a guide parameter of
- *  the form `typename OrderedSet<P,...>::SetBuilder` is a non-deduced context
- *  (the template arguments appear only as a nested-name-specifier),
- *  so `OrderedSet s(builder)` can never deduce. Deduction only works from a
- *  directly-named argument type such as `axom::ArrayView<T>`. These free
- *  functions are therefore the portable way to get stack-deducing construction in C++17.
+ * Buffer overloads borrow storage. Both axom::Array and axom::ArrayView
+ * produce an ArrayViewIndirectionSet that stores a view by value.
+ * To bind the array object by pointer, construct ArrayIndirectionSet directly.
+ * Neither form owns the elements.
  */
 
 #pragma once
@@ -45,18 +26,32 @@
 #include "axom/core/Types.hpp"
 
 #include "axom/slam/Utilities.hpp"
+#include "axom/slam/Concepts.hpp"
 #include "axom/slam/RangeSet.hpp"
 #include "axom/slam/IndirectionSet.hpp"
 
-#include <cstddef>
+#include <concepts>
+#include <type_traits>
 #include <vector>
 
 namespace axom::slam
 {
+namespace detail
+{
+// Factories use the exact position type to instantiate the set's scalar policies.
+template <typename T>
+concept SetFactoryPosition = PositionLike<T> && std::same_as<T, model_t<T>>;
+
+// NoIndirection constructs each element from its named position argument.
+template <typename Element, typename Position>
+concept RangeElementFor = std::is_object_v<Element> && std::constructible_from<Element, Position&>;
+}  // namespace detail
+
 /// \name Set construction helpers
-/// \brief Construct a SLAM set while deducing its policy stack from the buffer
-///  or range. \a PosType defaults to slam's default position type and may be
-///  supplied explicitly as the leading template argument.
+/// \brief Supply an unqualified signed position type as the first template argument or use DefaultPositionType.
+/// Sizes and bounds accept non-Boolean integral arguments, including unsigned counts.
+/// \pre Sizes must be nonnegative. Bounds and sizes, including the difference
+/// between the upper and lower bounds, must be representable by PosType.
 /// \{
 
 /*!
@@ -64,10 +59,11 @@ namespace axom::slam
  * \param size the number of elements
  * \return a RangeSet<PosType, ElemType>
  */
-template <typename PosType = DefaultPositionType, typename ElemType = DefaultElementType>
-RangeSet<PosType, ElemType> make_range_set(axom::type_identity_t<PosType> size)
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename ElemType = DefaultElementType>
+  requires detail::RangeElementFor<ElemType, PosType>
+RangeSet<PosType, ElemType> make_range_set(detail::PositionValueLike auto size)
 {
-  return RangeSet<PosType, ElemType>(size);
+  return RangeSet<PosType, ElemType>(static_cast<PosType>(size));
 }
 
 /*!
@@ -76,23 +72,24 @@ RangeSet<PosType, ElemType> make_range_set(axom::type_identity_t<PosType> size)
  * \param upper one past the last element of the range
  * \return a RangeSet<PosType, ElemType>
  */
-template <typename PosType = DefaultPositionType, typename ElemType = DefaultElementType>
-RangeSet<PosType, ElemType> make_range_set(axom::type_identity_t<PosType> lower,
-                                           axom::type_identity_t<PosType> upper)
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename ElemType = DefaultElementType>
+  requires detail::RangeElementFor<ElemType, PosType>
+RangeSet<PosType, ElemType> make_range_set(detail::PositionValueLike auto lower,
+                                           detail::PositionValueLike auto upper)
 {
-  return RangeSet<PosType, ElemType>(lower, upper);
+  return RangeSet<PosType, ElemType>(static_cast<PosType>(lower), static_cast<PosType>(upper));
 }
 
 /*!
  * \brief Make an indirection set whose elements indirect through an axom::ArrayView.
  *
- * The element type is deduced from \a view; the set is device-capable
- * (ArrayView indirection is host-device). The set's size matches the view.
+ * The set borrows the view's allocation and has the same size.
+ * Device use also requires a concrete interface and accessible storage.
  *
  * \param view the backing array view
  * \return an ArrayViewIndirectionSet<PosType, T>
  */
-template <typename PosType = DefaultPositionType, typename T>
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
 ArrayViewIndirectionSet<PosType, T> make_indirection_set(axom::ArrayView<T> view)
 {
   using SetType = ArrayViewIndirectionSet<PosType, T>;
@@ -100,16 +97,16 @@ ArrayViewIndirectionSet<PosType, T> make_indirection_set(axom::ArrayView<T> view
 }
 
 /*!
- * \brief Make an indirection set whose elements indirect through an std::vector.
+ * \brief Bind a host set to a vector of elements.
  *
- * The element type is deduced from \a vec. The set's size matches the vector.
- * This host-only overload is retained for std::vector interop.
- * Prefer the \c axom::Array/axom::ArrayView overloads for new Axom code.
+ * The vector must provide element references.
+ * The packed std::vector<bool> specialization returns proxies and cannot supply bool&.
  *
  * \param vec the backing vector (must outlive the set)
  * \return a VectorIndirectionSet<PosType, T>
  */
-template <typename PosType = DefaultPositionType, typename T>
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
+  requires(!std::same_as<T, bool>)
 VectorIndirectionSet<PosType, T> make_indirection_set(std::vector<T>& vec)
 {
   using SetType = VectorIndirectionSet<PosType, T>;
@@ -133,15 +130,12 @@ VectorIndirectionSet<PosType, T> make_indirection_set(std::vector<T>& vec)
  * \param arr the backing array (its storage must outlive the set and not be reallocated)
  * \return an ArrayViewIndirectionSet<PosType, T>
  */
-template <typename PosType = DefaultPositionType, typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 ArrayViewIndirectionSet<PosType, T> make_indirection_set(axom::Array<T, DIM, SPACE, StoragePolicy>& arr)
 {
-  using SetType = ArrayViewIndirectionSet<PosType, T>;
   const axom::StackArray<axom::IndexType, 1> flatShape {arr.size()};
   const axom::StackArray<axom::IndexType, 1> flatStride {arr.minStride()};
-  axom::ArrayView<T> flatView(arr.data(), flatShape, flatStride);
-  return SetType(
-    typename SetType::SetBuilder().size(static_cast<PosType>(flatView.size())).data(flatView));
+  return make_indirection_set<PosType>(axom::ArrayView<T>(arr.data(), flatShape, flatStride));
 }
 
 /*!
@@ -154,11 +148,11 @@ ArrayViewIndirectionSet<PosType, T> make_indirection_set(axom::Array<T, DIM, SPA
  * \param size the number of elements
  * \return a CArrayIndirectionSet<PosType, T>
  */
-template <typename PosType = DefaultPositionType, typename T>
-CArrayIndirectionSet<PosType, T> make_indirection_set(T* data, axom::type_identity_t<PosType> size)
+template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
+CArrayIndirectionSet<PosType, T> make_indirection_set(T* data, detail::PositionValueLike auto size)
 {
   using SetType = CArrayIndirectionSet<PosType, T>;
-  return SetType(typename SetType::SetBuilder().size(size).data(data));
+  return SetType(typename SetType::SetBuilder().size(static_cast<PosType>(size)).data(data));
 }
 
 /// \}

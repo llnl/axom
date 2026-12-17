@@ -21,6 +21,8 @@
 #include "axom/slam/policies/IndirectionPolicies.hpp"
 #include "axom/slam/policies/StridePolicies.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <vector>
 
@@ -28,6 +30,45 @@ namespace
 {
 namespace slam = axom::slam;
 using Pos = slam::DefaultPositionType;
+
+struct Handle
+{
+  explicit Handle(int value) : id(value) { }
+  int id;
+};
+
+struct NonPositionElement
+{ };
+
+template <typename Position, typename Element, typename... Args>
+concept CanMakeRangeSet =
+  requires(Args... args) { slam::make_range_set<Position, Element>(args...); };
+
+template <typename Position, typename Buffer, typename... Args>
+concept CanMakeIndirectSet =
+  requires(Buffer& buffer, Args... args) { slam::make_indirection_set<Position>(buffer, args...); };
+
+// Unsigned counts are valid even though iterator positions must be signed.
+static_assert(CanMakeRangeSet<Pos, Pos, std::size_t>);
+static_assert(CanMakeRangeSet<int, Handle, int, unsigned>);
+static_assert(!CanMakeRangeSet<unsigned, Pos, int>);
+static_assert(!CanMakeRangeSet<const Pos, Pos, int>);
+static_assert(!CanMakeRangeSet<Pos, Pos, bool>);
+static_assert(!CanMakeRangeSet<Pos, Pos, double>);
+static_assert(!CanMakeRangeSet<Pos, Pos, bool, int>);
+static_assert(!CanMakeRangeSet<Pos, Pos, int, double>);
+static_assert(!CanMakeRangeSet<Pos, NonPositionElement, int>);
+static_assert(!CanMakeRangeSet<Pos, NonPositionElement, int, int>);
+static_assert(!CanMakeRangeSet<Pos, const Pos&, int>);
+
+static_assert(CanMakeIndirectSet<Pos, std::vector<NonPositionElement>>);
+static_assert(!CanMakeIndirectSet<Pos, std::vector<bool>>);
+static_assert(!CanMakeIndirectSet<unsigned, std::vector<int>>);
+static_assert(!CanMakeIndirectSet<double, axom::ArrayView<int>>);
+static_assert(!CanMakeIndirectSet<bool, axom::Array<int>>);
+static_assert(CanMakeIndirectSet<Pos, int*, std::size_t>);
+static_assert(!CanMakeIndirectSet<Pos, int*, bool>);
+static_assert(!CanMakeIndirectSet<Pos, int*, double>);
 }  // anonymous namespace
 
 TEST(slam_make_helpers, make_range_set_size)
@@ -64,6 +105,35 @@ TEST(slam_make_helpers, make_range_set_explicit_position_type)
   static_assert(std::is_same_v<typename decltype(s)::PositionType, std::int64_t>,
                 "explicit PosType flows through make_range_set");
   EXPECT_EQ(s.size(), 5);
+}
+
+TEST(slam_make_helpers, range_elements_are_constructed_from_positions)
+{
+  const auto ids = slam::make_range_set<int, Handle>(-2, 1u);
+  ASSERT_EQ(3, ids.size());
+  EXPECT_EQ(-2, ids.at(0).id);
+  EXPECT_EQ(0, ids[2].id);
+  EXPECT_TRUE((slam::make_range_set<int, Handle>(0u).empty()));
+  EXPECT_TRUE(slam::make_range_set(4, 4u).empty());
+}
+
+TEST(slam_make_helpers, explicit_buffer_types_preserve_external_storage)
+{
+  using Position = std::int32_t;
+  std::vector<NonPositionElement> elements(2);
+  auto vector_set = slam::make_indirection_set<Position, NonPositionElement>(elements);
+  EXPECT_EQ(&elements[1], &vector_set[1]);
+
+  axom::Array<double> data {1., 2.};
+  auto array_set = slam::make_indirection_set<Position, double>(data);
+  auto view_set = slam::make_indirection_set<Position, double>(data.view());
+  auto raw_set = slam::make_indirection_set<Position, double>(data.data(), std::size_t {2});
+  static_assert(std::is_same_v<decltype(array_set), slam::ArrayViewIndirectionSet<Position, double>>);
+  static_assert(std::is_same_v<decltype(view_set), decltype(array_set)>);
+  static_assert(std::is_same_v<decltype(raw_set), slam::CArrayIndirectionSet<Position, double>>);
+  EXPECT_EQ(&data[1], &array_set[1]);
+  EXPECT_EQ(&data[1], &view_set[1]);
+  EXPECT_EQ(&data[1], &raw_set[1]);
 }
 
 TEST(slam_make_helpers, make_array_view_set_deduces_element_type)
@@ -237,9 +307,9 @@ TEST(slam_make_helpers, make_variable_relation_carray_rejects_short_begins_size)
   Pos indices[3] = {1, 2, 3};
 
 #if AXOM_SLIC_DEBUG_MACROS_ENABLED
-  EXPECT_DEATH_IF_SUPPORTED(
-    slam::make_variable_relation(&fromSet, &toSet, begins, Pos {3}, indices, Pos {3}),
-    "");
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW(slam::make_variable_relation(&fromSet, &toSet, begins, Pos {3}, indices, Pos {3}),
+               axom::slic::SlicAbortException);
 #else
   auto rel = slam::make_variable_relation(&fromSet, &toSet, begins, Pos {3}, indices, Pos {3});
   EXPECT_FALSE(rel.isValid());
@@ -255,8 +325,9 @@ TEST(slam_make_helpers, make_constant_relation_rejects_undersized_indices)
   // A stride-2 constant relation over a size-3 from-set needs 6 indices but we supply 4 here.
   Pos indices[4] = {0, 1, 2, 3};
 
-  EXPECT_DEATH_IF_SUPPORTED(slam::make_constant_relation(&fromSet, &toSet, Pos {2}, indices, Pos {4}),
-                            "");
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW(slam::make_constant_relation(&fromSet, &toSet, Pos {2}, indices, Pos {4}),
+               axom::slic::SlicAbortException);
 #else
   SLIC_INFO("Skipped constant-relation size assertion check in release mode.");
 #endif
@@ -547,15 +618,15 @@ TEST(slam_make_helpers, make_map_undersized_view_is_a_precondition_violation)
 {
   // The ArrayView-taking make_map overloads require data.size() == set->size() * stride.
   // An undersized view is checked when Slic debug macros are enabled.
-  auto set = slam::make_range_set(4);
-
 #if AXOM_SLIC_DEBUG_MACROS_ENABLED
-  axom::Array<double> tooSmall {1., 2., 3.};  // need 4 for stride one
-  EXPECT_DEATH_IF_SUPPORTED(slam::make_map(&set, tooSmall.view()), "");
-
+  auto set = slam::make_range_set(4);
+  axom::Array<double> tooSmall {1., 2., 3.};                 // need 4 for stride one
   axom::Array<double> tooSmallStrided {1., 2., 3., 4., 5.};  // need 8 for stride two
-  EXPECT_DEATH_IF_SUPPORTED(slam::make_map(&set, Pos {2}, tooSmallStrided.view()), "");
-  EXPECT_DEATH_IF_SUPPORTED(slam::make_map_ct<2>(&set, tooSmallStrided.view()), "");
+
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW(slam::make_map(&set, tooSmall.view()), axom::slic::SlicAbortException);
+  EXPECT_THROW(slam::make_map(&set, Pos {2}, tooSmallStrided.view()), axom::slic::SlicAbortException);
+  EXPECT_THROW(slam::make_map_ct<2>(&set, tooSmallStrided.view()), axom::slic::SlicAbortException);
 #else
   SLIC_INFO("Skipped assertion failure check in release mode.");
 #endif
@@ -569,9 +640,6 @@ int main(int argc, char* argv[])
 
   ::testing::InitGoogleTest(&argc, argv);
   axom::slic::SimpleLogger logger;
-
-  // Construction-precondition tests below use death tests in debug builds.
-  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   result = RUN_ALL_TESTS();
 

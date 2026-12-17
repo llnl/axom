@@ -35,24 +35,28 @@ TEST(slam_set_nullset, construct)
   EXPECT_FALSE(ns.isSubset());
 }
 
-TEST(slam_set_nullset, subscript_fails)
+TEST(slam_set_nullset, element_type_is_independent_of_position)
 {
-  SLIC_INFO("Testing subscript access on NullSet" << " -- code is expected to assert and die.");
+  struct Element
+  {
+    Element() = delete;
+    explicit Element(const char*) { }
+  };
 
-  using SetPosition = axom::slam::DefaultPositionType;
-  axom::slam::NullSet<SetPosition> n;
+  const axom::slam::NullSet<int, Element> empty;
+  EXPECT_TRUE(empty.isValid());
+  EXPECT_TRUE(empty.empty());
+  EXPECT_EQ(0, empty.size());
+}
 
-  EXPECT_EQ(n.size(), SetPosition()) << "size of null set is defined to be zero";
+TEST(slam_set_nullset, element_access_always_fails)
+{
+  const axom::slam::NullSet<> empty;
+  const axom::slam::Set<>& base = empty;
 
-#if AXOM_SLIC_DEBUG_MACROS_ENABLED
-  // This check is only active when Slic debug macros are enabled.
-
-  // add this line to avoid a warning in the output about thread safety
-  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-  EXPECT_DEATH_IF_SUPPORTED(n[0], "") << "subscript operator on null set asserts";
-#else
-  SLIC_INFO("Skipped assertion failure check because Slic debug macros are disabled.");
-#endif
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW(base.at(0), axom::slic::SlicAbortException);
+  EXPECT_THROW(empty[0], axom::slic::SlicAbortException);
 }
 
 //----------------------------------------------------------------------
@@ -61,7 +65,7 @@ int main(int argc, char* argv[])
 {
   int result = 0;
   ::testing::InitGoogleTest(&argc, argv);
-  axom::slic::SimpleLogger logger;  // create & initialize test logger,
+  axom::slic::SimpleLogger logger;
 
   result = RUN_ALL_TESTS();
   return result;
