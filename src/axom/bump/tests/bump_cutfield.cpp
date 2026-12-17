@@ -318,17 +318,26 @@ TEST(bump_cutfield, edge_blend_implicit_offsets)
 {
   using axom::IndexType;
   using NamingView = bump::HashNaming<IndexType>::View;
-  bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true> builder;
-  axom::Array<IndexType> counts {{1, 1}}, offsets {{0, 1}};
+  using Builder = bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true>;
+  Builder builder;
+  axom::Array<Builder::GroupCount> counts {{1, 0, 1}};
+  builder.setBlendGroupSizes(counts.view(), {});
+  IndexType groups = 0, entries = 0;
+  ASSERT_TRUE(builder.computeBlendGroupSizes(groups, entries));
+  ASSERT_EQ(groups, 2);
+  ASSERT_EQ(entries, 4);
+  EXPECT_EQ(builder.blendGroupsForZone(0).numGroups(), 1);
+  EXPECT_EQ(builder.blendGroupsForZone(1).numGroups(), 0);
+  EXPECT_EQ(builder.blendGroupsForZone(2).numGroups(), 1);
+
   axom::Array<NamingView::KeyType> names(2);
   axom::Array<IndexType> ids(4);
   axom::Array<float> weights(4);
 
   // Reused metadata buffers must not override the packed edge layout.
-  builder.setBlendGroupSizes(counts.view(), {});
-  builder.setBlendGroupOffsets({}, offsets.view());
-  builder.setBlendViews(names.view(), counts.view(), offsets.view(), ids.view(), weights.view());
-  auto group = builder.blendGroupsForZone(1);
+  axom::Array<IndexType> sizes {{1, 1}}, offsets {{0, 1}};
+  builder.setBlendViews(names.view(), sizes.view(), offsets.view(), ids.view(), weights.view());
+  auto group = builder.blendGroupsForZone(2);
   group.beginGroup();
   group.add(5, 0.25f);
   group.add(9, 0.75f);
@@ -348,14 +357,19 @@ TEST(bump_cutfield, edge_blend_storage_limit)
 {
   using axom::IndexType;
   using NamingView = bump::HashNaming<IndexType>::View;
-  bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true> builder;
+  using Builder = bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true>;
+  Builder builder;
+
+  IndexType groups = -1, entries = -1;
+  builder.setBlendGroupSizes({}, {});
+  ASSERT_TRUE(builder.computeBlendGroupSizes(groups, entries));
+  EXPECT_EQ(groups, 0);
+  EXPECT_EQ(entries, 0);
 
   // Exercise the size calculation without allocating the endpoint arrays.
   const auto limit = axom::numeric_limits<IndexType>::max() / 2;
-  axom::Array<IndexType> counts {{limit - 1, 1}};
+  axom::Array<Builder::GroupCount> counts {{limit - 1, 1}};
   builder.setBlendGroupSizes(counts.view(), {});
-  IndexType groups = 0;
-  IndexType entries = 0;
   ASSERT_TRUE(builder.computeBlendGroupSizes(groups, entries));
   EXPECT_EQ(groups, limit);
   EXPECT_EQ(entries, 2 * limit);
