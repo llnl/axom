@@ -939,7 +939,6 @@ public:
                                                              uIndices,
                                                              &uniqueIndexOfGroup,
                                                              allocatorID);
-        builder.setUniqueIndexOfGroup(uniqueIndexOfGroup.view());
       }
       else
       {
@@ -949,7 +948,7 @@ public:
                                                               uIndices,
                                                               allocatorID);
       }
-      builder.setUniqueNames(uNames.view(), uIndices.view());
+      builder.setUniqueNames(uNames.view(), uIndices.view(), uniqueIndexOfGroup.view());
 
 #if defined(AXOM_REDUCE_BLEND_GROUPS)
       // Filter the unique names/indices to remove single node blend groups.

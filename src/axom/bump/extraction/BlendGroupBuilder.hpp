@@ -169,27 +169,19 @@ public:
   }
 
   /*!
-   * \brief Set the unique names and ids views. These are used in mapping blend groups to unique blend groups.
+   * \brief Set the unique blend group names and their index mappings.
    *
    * \param uniqueNames A view containing unique, sorted blend group names.
    * \param uniqueIndices A view containing the original blend group index for each unique name.
+   * \param uniqueIndexOfGroup Optional index of each blend group in \a uniqueNames.
+   *        Omitting this view clears any previous mapping and restores binary search.
    */
   void setUniqueNames(const axom::ArrayView<KeyType>& uniqueNames,
-                      const axom::ArrayView<IndexType>& uniqueIndices)
+                      const axom::ArrayView<IndexType>& uniqueIndices,
+                      const axom::ArrayView<IndexType>& uniqueIndexOfGroup = {})
   {
     m_state.m_blendUniqueNamesView = uniqueNames;
     m_state.m_blendUniqueIndicesView = uniqueIndices;
-  }
-
-  /*!
-   * \brief Set the unique name index of every blend group, so lookups skip the binary search.
-   *
-   * \param uniqueIndexOfGroup View with one entry per blend group, indexing the unique names.
-   * \note The view must match the current unique names.
-   *       filterUnique() changes the unique names, so it discards this view.
-   */
-  void setUniqueIndexOfGroup(const axom::ArrayView<IndexType>& uniqueIndexOfGroup)
-  {
     m_state.m_uniqueIndexOfGroupView = uniqueIndexOfGroup;
   }
 
@@ -465,7 +457,7 @@ public:
    * \param[out] newUniqueIndices An array that will contain the data for the
    *                              new unique indices, if we need to make it.
    *
-   * \note If names are removed, the view from setUniqueIndexOfGroup() is discarded
+   * \note If names are removed, the per-group index mapping is discarded
    *       and uniqueBlendGroupIndex() searches the new unique names instead.
    */
   void filterUnique(axom::Array<KeyType>& newUniqueNames,
@@ -515,11 +507,7 @@ public:
           }
         });
 
-        // Replace the unique names/indices.
-        // Any per-group unique indices refer to the old names, so drop them.
-        m_state.m_blendUniqueNamesView = newUniqueNamesView;
-        m_state.m_blendUniqueIndicesView = newUniqueIndicesView;
-        m_state.m_uniqueIndexOfGroupView = {};
+        setUniqueNames(newUniqueNamesView, newUniqueIndicesView);
       }
     }
   }
