@@ -8,9 +8,7 @@
 
 #include "axom/core.hpp"
 
-namespace axom
-{
-namespace bump
+namespace axom::bump
 {
 /*!
  * \brief This class contains views of blend data. BlendData contains the recipe
@@ -28,6 +26,7 @@ namespace bump
  *        and the blend groups. Each blend group has m_blendGroupSizesView[i] elements,
  *        starts at m_blendGroupStartView[i] and uses values from the m_blendIdsView,
  *        m_blendCoeffView members to blend the data values.
+ *        For packed edge pairs, the sizes and starts are implicit and both views are empty.
  *
  * Example:
  * \verbatim
@@ -62,6 +61,16 @@ struct BlendData
   IndexView m_blendGroupStartView {};  //!< Starting offset for a blend group in ids.
   IndexView m_blendIdsView {};         //!< Ids that make up blend groups.
   CoeffView m_blendCoeffView {};       //!< Weights that make up blend groups.
+
+  AXOM_HOST_DEVICE IndexType groupSize(IndexType i) const
+  {
+    return m_blendGroupSizesView.empty() ? 2 : m_blendGroupSizesView[i];
+  }
+
+  AXOM_HOST_DEVICE IndexType groupStart(IndexType i) const
+  {
+    return m_blendGroupStartView.empty() ? 2 * i : m_blendGroupStartView[i];
+  }
 };
 
 /*!
@@ -74,8 +83,8 @@ struct BlendData
 AXOM_HOST_DEVICE
 inline axom::IndexType numberOfValues(const BlendData& blend)
 {
-  return blend.m_blendGroupSizesView.size();
+  return blend.m_blendGroupSizesView.empty() ? blend.m_blendIdsView.size() / 2
+                                             : blend.m_blendGroupSizesView.size();
 }
 
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump
