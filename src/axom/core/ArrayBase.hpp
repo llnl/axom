@@ -1306,7 +1306,7 @@ public:
   }
 
 private:
-  bool m_executeOnGPU; // user preference for where ops should be executed
+  bool m_executeOnGPU;  // user preference for where ops should be executed
 };
 
 template <typename T, int SliceDim, typename BaseArray>
