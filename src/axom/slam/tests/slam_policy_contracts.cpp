@@ -16,6 +16,8 @@
 
 #include "gtest/gtest.h"
 
+#include <type_traits>
+
 namespace
 {
 namespace slam = axom::slam;
@@ -70,12 +72,20 @@ struct Indirection
   double* values {nullptr};
 };
 
-// Require the named position used by OrderedSetIndirectionPolicyFor.
+// Binding and indexing use named arguments. Validation uses the results
+// of size(), offset() and stride() and the named verbosity flag.
 struct LvalueIndirection : Indirection
 {
-  using Indirection::Indirection;
+  LvalueIndirection() = default;
+  explicit LvalueIndirection(double*& data) : Indirection(data) { }
+  LvalueIndirection(double*& data, Position& n) : Indirection(data), extent(n) { }
   double& indirection(Position& pos) { return values[pos]; }
   const double& indirection(Position& pos) const { return values[pos]; }
+  bool isValid(Position&& size, Position&& offset, Position&& stride, bool& verbose) const
+  {
+    return Indirection::isValid(size, offset, stride, verbose) && (extent < 0 || size <= extent);
+  }
+  Position extent {-1};
 };
 
 // Only the const overload returns a reference to the external buffer.
@@ -91,12 +101,13 @@ struct Subset
 {
   using ParentSetType = Range;
   Subset() = default;
-  explicit Subset(ParentSetType* parent) : parent(parent) { }
+  explicit Subset(ParentSetType*& parent) : parent(parent) { }
   const ParentSetType* parentSet() const { return parent; }
   bool isSubset() const { return parent != nullptr; }
 
   template <typename Iterator>
-  bool isValid(Iterator begin, Iterator end, bool) const
+    requires(!std::is_lvalue_reference_v<Iterator>)
+  bool isValid(Iterator&& begin, Iterator&& end, bool&) const
   {
     for(; begin != end; ++begin)
     {
@@ -108,6 +119,13 @@ struct Subset
     return true;
   }
   ParentSetType* parent {nullptr};
+};
+
+struct LvalueSize : Size
+{
+  LvalueSize() = default;
+  explicit LvalueSize(Position& n) : Size(n) { }
+  bool isValid(bool& verbose) const { return Size::isValid(verbose); }
 };
 
 struct ImmutableSize : Size
@@ -127,6 +145,23 @@ struct MissingValidation : Indirection
 {
   using Indirection::Indirection;
   void isValid(Position, Position, Position, bool) const;
+};
+struct LvalueOnlyValidation : Indirection
+{
+  using Indirection::Indirection;
+  bool isValid(Position&, Position&, Position&, bool) const;
+};
+struct RvalueOnlyBinding : Indirection
+{
+  using Indirection::Indirection;
+  RvalueOnlyBinding() = default;
+  RvalueOnlyBinding(double*, Position&&);
+};
+struct LvalueOnlySubset : Subset
+{
+  using Subset::Subset;
+  template <typename Iterator>
+  bool isValid(Iterator&, Iterator&, bool) const;
 };
 struct MissingSubsetParent : Subset
 {
@@ -162,10 +197,14 @@ static_assert(!CanFormOrderedSet<MissingEmpty>);
 static_assert(!CanFormOrderedSet<Size, policies::RuntimeOffset<short>>);
 static_assert(!CanFormOrderedSet<Size, Offset, policies::RuntimeStride<short>>);
 static_assert(!CanFormOrderedSet<Size, Offset, Stride, MissingValidation>);
+static_assert(!CanFormOrderedSet<Size, Offset, Stride, LvalueOnlyValidation>);
+static_assert(!slam::detail::ValidatesSubset<LvalueOnlySubset, Range>);
 static_assert(!CanFormOrderedSet<Size, Offset, Stride, Indirection, MissingSubsetParent>);
 
 using IndirectSet = slam::OrderedSet<Position, double, ImmutableSize, Offset, Stride, Indirection>;
 static_assert(!CanBindSizedData<IndirectSet>);
+using RvalueBindingSet = slam::OrderedSet<Position, double, Size, Offset, Stride, RvalueOnlyBinding>;
+static_assert(!CanBindSizedData<RvalueBindingSet>);
 
 using RawSet = slam::CArrayIndirectionSet<Position, double>;
 static_assert(CanBindSizedData<RawSet>);
@@ -195,10 +234,25 @@ TEST(slam_policy_contracts, indirection_receives_position_lvalue)
   Set set(Set::SetBuilder().size(2).offset(1).stride(2).data(values));
   const Set& const_set = set;
 
+  ASSERT_TRUE(set.isValid());
   EXPECT_EQ(&values[3], &set[1]);
   EXPECT_EQ(&values[3], &const_set[1]);
   EXPECT_EQ(&values[3], &set.begin()[1]);
   EXPECT_EQ(&values[3], &const_set.begin()[1]);
+}
+
+TEST(slam_policy_contracts, builder_and_validation_argument_categories)
+{
+  using Set = slam::OrderedSet<Position, double, LvalueSize, Offset, Stride, LvalueIndirection>;
+  static_assert(CanBindSizedData<Set>);
+  double values[] {1., 2., 3., 4.};
+  Set set(Set::SetBuilder().range(0, 4).stride(2).data(values, 4));
+  ASSERT_TRUE(set.isValid());
+  EXPECT_EQ(2, set.size());
+  EXPECT_EQ(&values[2], &set[1]);
+
+  Set invalid(Set::SetBuilder().size(3).data(values, 2));
+  EXPECT_FALSE(invalid.isValid());
 }
 
 TEST(slam_policy_contracts, const_iterator_uses_const_indirection)

@@ -266,7 +266,7 @@ public:
       // Need to recompute size if range() function was used
       if(m_hasRange)
       {
-        m_size = SizePolicyType(recomputeSize());
+        updateRangeSize();
       }
 
       return *this;
@@ -279,7 +279,7 @@ public:
     }
 
     AXOM_HOST_DEVICE SetBuilder& data(DataType bufPtr, PositionType bufferSize)
-      requires std::constructible_from<IndirectionPolicyType, DataType, PositionType>
+      requires std::constructible_from<IndirectionPolicyType, DataType&, PositionType&>
     {
       m_data = IndirectionPolicyType(bufPtr, bufferSize);
       return *this;
@@ -302,11 +302,18 @@ public:
       m_rangeUpper = upper;
 
       // set size, account for a stride that has not yet been set
-      m_size = SizePolicyType(recomputeSize());
+      updateRangeSize();
       return *this;
     }
 
   private:
+    // Pass a named position to the size policy just as size(sz) does.
+    void updateRangeSize()
+    {
+      PositionType count = recomputeSize();
+      m_size = SizePolicyType(count);
+    }
+
     /// Recomputes the size based on upper and lower range as well as stride
     PositionType recomputeSize() const
     {
@@ -529,7 +536,7 @@ template <typename PosType,
 bool OrderedSet<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy, InterfacePolicy>::
   isValid(bool verboseOutput) const
 {
-  static_assert(detail::ValidatesSubset<SubsettingPolicyType, const_iterator>,
+  static_assert(detail::ValidatesSubset<SubsettingPolicyType, OrderedSet>,
                 "OrderedSet subset validation must accept the set's const iterators");
   bool bValid = SizePolicyType::isValid(verboseOutput) &&
     OffsetPolicyType::isValid(verboseOutput) && StridePolicyType::isValid(verboseOutput) &&

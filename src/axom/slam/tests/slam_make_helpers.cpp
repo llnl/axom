@@ -34,6 +34,8 @@ using Pos = slam::DefaultPositionType;
 struct Handle
 {
   explicit Handle(int value) : id(value) { }
+  Handle(const Handle&) = delete;
+  Handle(Handle&&) = delete;
   int id;
 };
 
@@ -110,9 +112,21 @@ TEST(slam_make_helpers, make_range_set_explicit_position_type)
 TEST(slam_make_helpers, range_elements_are_constructed_from_positions)
 {
   const auto ids = slam::make_range_set<int, Handle>(-2, 1u);
+  static_assert(slam::IterableSetLike<decltype(ids)>);
+  static_assert(!slam::detail::YieldsValue<const Handle&, Handle>);
   ASSERT_EQ(3, ids.size());
   EXPECT_EQ(-2, ids.at(0).id);
   EXPECT_EQ(0, ids[2].id);
+  EXPECT_EQ(-1, ids.begin()[1].id);
+
+  // Each iteration initializes the element directly from a position.
+  int next = 0;
+  for(auto handle : slam::make_range_set<int, Handle>(3))
+  {
+    EXPECT_EQ(next, handle.id);
+    ++next;
+  }
+  EXPECT_EQ(3, next);
   EXPECT_TRUE((slam::make_range_set<int, Handle>(0u).empty()));
   EXPECT_TRUE(slam::make_range_set(4, 4u).empty());
 }
