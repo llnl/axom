@@ -49,11 +49,7 @@
 // NOTE: This is not compatible with AXOM_EXTRACTOR_DEGENERATES.
 //#define AXOM_EXTRACTOR_ADD_CASE_FIELD
 
-namespace axom
-{
-namespace bump
-{
-namespace extraction
+namespace axom::bump::extraction
 {
 namespace detail
 {
@@ -649,7 +645,8 @@ public:
   using BitSet = detail::BitSet;
   using KeyType = typename NamingPolicy::KeyType;
   using ConnectivityType = typename TopologyView::ConnectivityType;
-  using BlendGroupBuilderType = BlendGroupBuilder<ExecSpace, typename NamingPolicy::View>;
+  using BlendGroupBuilderType =
+    BlendGroupBuilder<ExecSpace, typename NamingPolicy::View, UsesOnlyEdgePoints>;
   using SelectedZones = typename axom::bump::SelectedZones<ExecSpace>;
   using ZoneType = typename TopologyView::ShapeType;
 
@@ -833,23 +830,18 @@ public:
     fragmentData.m_fragmentOffsetsView = fragmentOffsets.view();
     fragmentData.m_fragmentSizeOffsetsView = fragmentSizeOffsets.view();
 
-    axom::Array<IndexType> blendGroups(axom::ArrayOptions::Uninitialized(),
-                                       nzones,
-                                       nzones,
-                                       allocatorID);  // Number of blend groups in a zone.
-    axom::Array<IndexType> blendGroupsLen(axom::ArrayOptions::Uninitialized(),
-                                          nzones,
-                                          nzones,
-                                          allocatorID);  // Length of the blend groups in a zone.
-    axom::Array<IndexType> blendOffset(axom::ArrayOptions::Uninitialized(),
-                                       nzones,
-                                       nzones,
-                                       allocatorID);  // Start of zone's blend group indices
-    axom::Array<IndexType> blendGroupOffsets(
-      axom::ArrayOptions::Uninitialized(),
-      nzones,
-      nzones,
-      allocatorID);  // Start of zone's blend group offsets in definitions.
+    const auto makeIndexArray = [allocatorID](IndexType size) {
+      return axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(), size, size, allocatorID);
+    };
+    auto blendGroups = makeIndexArray(nzones);
+    auto blendGroupOffsets = makeIndexArray(nzones);
+    // For edge pairs the data length and offset are twice the group count and offset.
+    axom::Array<IndexType> blendGroupsLen, blendOffset;
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      blendGroupsLen = makeIndexArray(nzones);
+      blendOffset = makeIndexArray(nzones);
+    }
     AXOM_ANNOTATE_END("allocation");
 
     // Make sure the naming policy knows the number of nodes.
@@ -868,7 +860,11 @@ public:
 
     // Further initialize the blend group builder.
     IndexType blendGroupsSize = 0, blendGroupLenSize = 0;
-    builder.computeBlendGroupSizes(blendGroupsSize, blendGroupLenSize);
+    if(!builder.computeBlendGroupSizes(blendGroupsSize, blendGroupLenSize))
+    {
+      SLIC_ERROR("Edge blend storage exceeds the IndexType range.");
+      return;
+    }
     builder.setBlendGroupOffsets(blendOffset.view(), blendGroupOffsets.view());
     builder.computeBlendGroupOffsets();
 
@@ -878,18 +874,13 @@ public:
                                     blendGroupsSize,
                                     blendGroupsSize,
                                     allocatorID);
-    axom::Array<IndexType> blendGroupSizes(axom::ArrayOptions::Uninitialized(),
-                                           blendGroupsSize,
-                                           blendGroupsSize,
-                                           allocatorID);
-    axom::Array<IndexType> blendGroupStart(axom::ArrayOptions::Uninitialized(),
-                                           blendGroupsSize,
-                                           blendGroupsSize,
-                                           allocatorID);
-    axom::Array<IndexType> blendIds(axom::ArrayOptions::Uninitialized(),
-                                    blendGroupLenSize,
-                                    blendGroupLenSize,
-                                    allocatorID);
+    axom::Array<IndexType> blendGroupSizes, blendGroupStart;
+    if constexpr(!UsesOnlyEdgePoints)
+    {
+      blendGroupSizes = makeIndexArray(blendGroupsSize);
+      blendGroupStart = makeIndexArray(blendGroupsSize);
+    }
+    auto blendIds = makeIndexArray(blendGroupLenSize);
     axom::Array<float> blendCoeff(axom::ArrayOptions::Uninitialized(),
                                   blendGroupLenSize,
                                   blendGroupLenSize,
@@ -1175,6 +1166,7 @@ private:
       // Force capture outside the if constexpr branches.
       (void)selection;
       (void)nodeData;
+      (void)blendGroupsLenView;
       const auto zoneIndex = selectedZonesView[szIndex];
       const auto zone = deviceTopologyView.zone(zoneIndex);
 
@@ -1294,7 +1286,10 @@ private:
 
       // Set blend group sizes for this zone.
       blendGroupsView[szIndex] = thisBlendGroups;
-      blendGroupsLenView[szIndex] = thisBlendGroupLen;
+      if constexpr(!UsesOnlyEdgePoints)
+      {
+        blendGroupsLenView[szIndex] = thisBlendGroupLen;
+      }
     });  // for_selected_zones
 
 #if defined(AXOM_DEBUG_EXTRACTOR)
@@ -2377,6 +2372,4 @@ private:
   int m_allocator_id {};
 };
 
-}  // end namespace extraction
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump::extraction

@@ -314,6 +314,26 @@ TEST(bump_cutfield, cut_tables_use_only_edge_points)
   }
 }
 
+TEST(bump_cutfield, edge_blend_storage_limit)
+{
+  using axom::IndexType;
+  using NamingView = bump::HashNaming<IndexType>::View;
+  bump::extraction::BlendGroupBuilder<seq_exec, NamingView, true> builder;
+
+  // Exercise the size calculation without allocating the endpoint arrays.
+  const auto limit = axom::numeric_limits<IndexType>::max() / 2;
+  axom::Array<IndexType> counts {{limit - 1, 1}};
+  builder.setBlendGroupSizes(counts.view(), {});
+  IndexType groups = 0;
+  IndexType entries = 0;
+  ASSERT_TRUE(builder.computeBlendGroupSizes(groups, entries));
+  EXPECT_EQ(groups, limit);
+  EXPECT_EQ(entries, 2 * limit);
+
+  counts[1] = 2;
+  EXPECT_FALSE(builder.computeBlendGroupSizes(groups, entries));
+}
+
 TEST(bump_cutfield, strided_structured_2d_mismatched_field_layout_seq)
 {
   axom::slic::ScopedAbortToThrow abort_guard;
