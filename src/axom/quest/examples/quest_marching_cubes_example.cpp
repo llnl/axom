@@ -55,7 +55,9 @@
 #include <map>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace quest = axom::quest;
@@ -720,82 +722,53 @@ std::string stringOrPlaceholder(const conduit::Node& field, const std::string& c
   return node.dtype().is_string() ? node.as_string() : "<invalid>";
 }
 
-struct FieldSummary
+/// Metadata for one field. Inspecting it does not read the field values.
+struct FieldInfo
 {
-  int presentDomains {0};
-  int numericDomains {0};
-  int hasNan {0};
-  ScalarRange valueRange;
-  std::set<std::string> topologies;
-  std::set<std::string> types;
-  std::set<std::string> centerings;
-  std::set<std::string> indexingErrors;
-
-  /// Collect field metadata without reading the values during contour validation.
-  const conduit::Node* addField(const conduit::Node& domain, const std::string& fieldName)
-  {
-    if(!domain.has_child("fields") || !domain.fetch_existing("fields").has_child(fieldName))
-    {
-      return nullptr;
-    }
-
-    ++presentDomains;
-    const conduit::Node& field = domain.fetch_existing("fields").child(fieldName);
-    const auto topology = stringOrPlaceholder(field, "topology");
-    const auto association = stringOrPlaceholder(field, "association");
-    topologies.insert(topology);
-    centerings.insert(association);
-    if(!field.has_child("values"))
-    {
-      types.insert("<missing>");
-      return nullptr;
-    }
-
-    const auto& values = field.fetch_existing("values");
-    types.insert(values.dtype().name());
-    if(params.useBumpBackend && topology == params.topologyName && association == "vertex" &&
-       values.dtype().is_float64() && domain.has_path("topologies/" + topology))
-    {
-      const auto error = axom::bump::utilities::vertexFieldIndexingError(
-        domain.fetch_existing("topologies/" + topology),
-        field,
-        fieldName);
-      if(!error.empty())
-      {
-        indexingErrors.insert(error);
-      }
-    }
-    return &values;
-  }
-
-  std::vector<std::string> contourIssues(int domainCount) const
-  {
-    if(presentDomains == 0)
-    {
-      return {"field is missing"};
-    }
-    std::vector<std::string> reasons;
-    if(presentDomains != domainCount)
-    {
-      reasons.push_back(
-        axom::fmt::format("missing on {} of {} domains", domainCount - presentDomains, domainCount));
-    }
-    if(types.size() != 1 || *types.begin() != "float64")
-    {
-      reasons.push_back("type must be float64");
-    }
-    if(centerings.size() != 1 || *centerings.begin() != "vertex")
-    {
-      reasons.push_back("centering must be vertex");
-    }
-    if(topologies.size() != 1 || *topologies.begin() != params.topologyName)
-    {
-      reasons.push_back(axom::fmt::format("topology must be '{}'", params.topologyName));
-    }
-    reasons.insert(reasons.end(), indexingErrors.begin(), indexingErrors.end());
-    return reasons;
-  }
+  std::string centering;
+  std::string topology;
+  const conduit::Node* values {nullptr};
+  std::vector<std::string> issues;
 };
+
+std::optional<FieldInfo> inspectField(const conduit::Node& domain, const std::string& fieldName)
+{
+  if(!domain.has_child("fields") || !domain.fetch_existing("fields").has_child(fieldName))
+  {
+    return std::nullopt;
+  }
+
+  const auto& field = domain.fetch_existing("fields").child(fieldName);
+  FieldInfo info;
+  info.topology = stringOrPlaceholder(field, "topology");
+  info.centering = stringOrPlaceholder(field, "association");
+  info.values = field.has_child("values") ? &field.fetch_existing("values") : nullptr;
+
+  if(!info.values || !info.values->dtype().is_float64())
+  {
+    info.issues.push_back("type must be float64");
+  }
+  if(info.centering != "vertex")
+  {
+    info.issues.push_back("centering must be vertex");
+  }
+  if(info.topology != params.topologyName)
+  {
+    info.issues.push_back(axom::fmt::format("topology must be '{}'", params.topologyName));
+  }
+  if(params.useBumpBackend && info.issues.empty() && domain.has_path("topologies/" + info.topology))
+  {
+    const auto error = axom::bump::utilities::vertexFieldIndexingError(
+      domain.fetch_existing("topologies/" + info.topology),
+      field,
+      fieldName);
+    if(!error.empty())
+    {
+      info.issues.push_back(error);
+    }
+  }
+  return info;
+}
 
 /*!
  * \brief Checks \a fieldName in each local domain and warns about invalid domains.
@@ -808,9 +781,8 @@ bool validateContourField(const BlueprintStructuredMesh& mesh, const std::string
   bool localValid = true;
   for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
   {
-    FieldSummary field;
-    field.addField(mesh.domain(domainIdx), fieldName);
-    auto reasons = field.contourIssues(1);
+    auto field = inspectField(mesh.domain(domainIdx), fieldName);
+    auto reasons = field ? std::move(field->issues) : std::vector<std::string> {"field is missing"};
     const auto issue = contourDomainIssue(mesh, domainIdx);
     if(!issue.empty())
     {
@@ -835,12 +807,36 @@ bool validateContourField(const BlueprintStructuredMesh& mesh, const std::string
   return globalValid;
 }
 
+struct FieldSummary
+{
+  int presentDomains {0};
+  int numericDomains {0};
+  int hasNan {0};
+  ScalarRange valueRange;
+  std::set<std::string> topologies;
+  std::set<std::string> types;
+  std::set<std::string> centerings;
+  std::set<std::string> issues;
+};
+
 FieldSummary summarizeLocalField(const BlueprintStructuredMesh& mesh, const std::string& fieldName)
 {
   FieldSummary summary;
   for(axom::IndexType domainIdx = 0; domainIdx < mesh.domainCount(); ++domainIdx)
   {
-    const auto* values = summary.addField(mesh.domain(domainIdx), fieldName);
+    const auto field = inspectField(mesh.domain(domainIdx), fieldName);
+    if(!field)
+    {
+      continue;
+    }
+
+    ++summary.presentDomains;
+    summary.topologies.insert(field->topology);
+    summary.centerings.insert(field->centering);
+    summary.types.insert(field->values ? field->values->dtype().name() : "<missing>");
+    summary.issues.insert(field->issues.begin(), field->issues.end());
+
+    const auto* values = field->values;
     if(values == nullptr || !values->dtype().is_number())
     {
       continue;
@@ -899,16 +895,18 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
   {
     const FieldSummary local = summarizeLocalField(mesh, fieldName);
     FieldSummary global;
-    global.presentDomains = allReduce(local.presentDomains, ReductionOperation::Sum);
     global.numericDomains = allReduce(local.numericDomains, ReductionOperation::Sum);
+    if(global.numericDomains == 0)
+    {
+      continue;
+    }
+
+    global.presentDomains = allReduce(local.presentDomains, ReductionOperation::Sum);
     global.hasNan = allReduce(local.hasNan, ReductionOperation::Max);
     global.topologies = allUnion(local.topologies);
     global.types = allUnion(local.types);
     global.centerings = allUnion(local.centerings);
-    if(params.useBumpBackend)
-    {
-      global.indexingErrors = allUnion(local.indexingErrors);
-    }
+    global.issues = allUnion(local.issues);
 
     const int hasRange = allReduce(local.valueRange.isValid() ? 1 : 0, ReductionOperation::Max);
     if(hasRange != 0)
@@ -917,11 +915,6 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
         ScalarRange::PointType {allReduce(local.valueRange.getMin()[0], ReductionOperation::Min)});
       global.valueRange.addPoint(
         ScalarRange::PointType {allReduce(local.valueRange.getMax()[0], ReductionOperation::Max)});
-    }
-
-    if(global.numericDomains == 0)
-    {
-      continue;
     }
 
     std::string range = "empty";
@@ -940,7 +933,14 @@ void printFieldSummary(const BlueprintStructuredMesh& mesh)
       range = "NaN only";
     }
 
-    auto reasons = global.contourIssues(globalDomainCount);
+    std::vector<std::string> reasons;
+    if(global.presentDomains != globalDomainCount)
+    {
+      reasons.push_back(axom::fmt::format("missing on {} of {} domains",
+                                          globalDomainCount - global.presentDomains,
+                                          globalDomainCount));
+    }
+    reasons.insert(reasons.end(), global.issues.begin(), global.issues.end());
     reasons.insert(reasons.end(), domainIssues.begin(), domainIssues.end());
     const std::string contourable =
       reasons.empty() ? "yes" : axom::fmt::format("no: {}", axom::fmt::join(reasons, "; "));
