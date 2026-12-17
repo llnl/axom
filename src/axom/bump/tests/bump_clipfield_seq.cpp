@@ -229,8 +229,9 @@ TEST(bump_clipfield_seq, blend_group_builder)
   }
 
   // The first blend group is named 6, which is at index 6 in the unique names.
-  builder.setUniqueNames(blendUniqueNames.view(), blendUniqueIndices.view());
-  builder.setUniqueIndexOfGroup(uniqueIndexOfGroup.view());
+  builder.setUniqueNames(blendUniqueNames.view(),
+                         blendUniqueIndices.view(),
+                         uniqueIndexOfGroup.view());
   EXPECT_EQ(builder.blendGroupsForZone(0).uniqueBlendGroupIndex(), 6);
 
   // Filtering removes the single node blend groups, which leaves unique names {6, 7, 8, 9}.
