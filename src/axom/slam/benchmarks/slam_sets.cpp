@@ -4,10 +4,13 @@
 //
 // SPDX-License-Identifier: (BSD-3-Clause)
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
 
 #include <iostream>
+#include <vector>
 
 #include "benchmark/benchmark.h"
 #include "axom/slic.hpp"
@@ -122,6 +125,11 @@ void CustomArgs(benchmark::internal::Benchmark* b)
   b->Arg(S1);
   b->Arg(S2);
   b->Arg(S3);
+}
+
+void GatherArgs(benchmark::internal::Benchmark* benchmark)
+{
+  benchmark->Args({S0, 1})->Args({S1, 1})->Args({S1, -1})->Args({S1, 7});
 }
 }  // namespace
 //------------------------------------------------------------------------------
@@ -241,6 +249,53 @@ void positionSet_runtimeTimeSize_iter(benchmark::State& state)
   state.SetItemsProcessed(state.iterations() * set.size());
 }
 BENCHMARK(positionSet_runtimeTimeSize_iter)->Apply(CustomArgs);
+
+template <typename PositionType, bool UseIterator>
+void positionSet_gather(benchmark::State& state)
+{
+  using Set = slam::OrderedSet<PositionType,
+                               PositionType,
+                               slam::policies::RuntimeSize<PositionType>,
+                               slam::policies::RuntimeOffset<PositionType>,
+                               slam::policies::RuntimeStride<PositionType>>;
+  constexpr PositionType OFFSET = 63;
+  const auto size = static_cast<PositionType>(state.range(0));
+  const auto stride = static_cast<PositionType>(state.range(1));
+  const auto last_index = OFFSET + (size - 1) * (stride < 0 ? -stride : stride);
+  Set set(size, stride < 0 ? last_index : OFFSET, stride);
+  std::vector<std::uint32_t> data(last_index + 1);
+  for(std::size_t index = 0; index < data.size(); ++index)
+  {
+    data[index] = (static_cast<std::uint32_t>(index) * 2654435761u) >> 16;
+  }
+
+  for([[maybe_unused]] auto iteration : state)
+  {
+    std::uint64_t sum = 0;
+    benchmark::DoNotOptimize(&set);
+    benchmark::DoNotOptimize(data.data());
+    if constexpr(UseIterator)
+    {
+      for(const auto index : set)
+      {
+        sum += data[index];
+      }
+    }
+    else
+    {
+      for(PositionType pos = 0; pos < set.size(); ++pos)
+      {
+        sum += data[set[pos]];
+      }
+    }
+    benchmark::DoNotOptimize(sum);
+  }
+  state.SetItemsProcessed(state.iterations() * size);
+}
+BENCHMARK_TEMPLATE(positionSet_gather, std::int32_t, false)->Apply(GatherArgs);
+BENCHMARK_TEMPLATE(positionSet_gather, std::int32_t, true)->Apply(GatherArgs);
+BENCHMARK_TEMPLATE(positionSet_gather, std::int64_t, false)->Apply(GatherArgs);
+BENCHMARK_TEMPLATE(positionSet_gather, std::int64_t, true)->Apply(GatherArgs);
 
 int main(int argc, char* argv[])
 {

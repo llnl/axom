@@ -149,13 +149,24 @@ private:
 #ifndef AXOM_DEVICE_CODE
     verifyPositionImpl(pos);
 #endif
+    const auto stride = StridePolicyType::stride();
+    const auto offset = OffsetPolicyType::offset();
+#ifndef AXOM_DEVICE_CODE
+    if(stride == 1)
+    {
+      return static_cast<PositionType>(offset + pos);
+    }
+    if(stride == -1)
+    {
+      return static_cast<PositionType>(offset - pos);
+    }
+#endif
     // Widen small positions to keep signed loop optimizations.
     // For wider positions, unsigned arithmetic lets the product wrap before adding the offset.
     using Intermediate =
       std::conditional_t<(sizeof(PositionType) <= sizeof(std::int32_t)), std::int64_t, UnsignedIndex>;
-    const auto stride = static_cast<Intermediate>(StridePolicyType::stride());
-    const auto offset = static_cast<Intermediate>(OffsetPolicyType::offset());
-    return static_cast<PositionType>(static_cast<Intermediate>(pos) * stride + offset);
+    const auto scaled_pos = static_cast<Intermediate>(pos) * static_cast<Intermediate>(stride);
+    return static_cast<PositionType>(scaled_pos + static_cast<Intermediate>(offset));
   }
 
   template <typename OtherPosType,
@@ -457,9 +468,9 @@ public:  // Functions related to iteration
 
   const_iterator begin() const { return const_iterator(*this, 0); }
 
-  iterator end() { return iterator(*this, size()); }
+  iterator end() { return iterator(*this, SizePolicyType::size()); }
 
-  const_iterator end() const { return const_iterator(*this, size()); }
+  const_iterator end() const { return const_iterator(*this, SizePolicyType::size()); }
 
   iterator_pair range() { return std::make_pair(begin(), end()); }
 

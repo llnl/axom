@@ -444,6 +444,20 @@ void checkStridedIndexLimits()
   const Range large(Builder().range(0, hi));
   EXPECT_EQ(hi, large.size());
   EXPECT_EQ(hi - 1, Iterator(hi - 1, large).index());
+
+  for(P stride : {P {1}, P {-1}})
+  {
+    const P limit = stride > 0 ? hi : lo;
+    const P offset = static_cast<P>(limit - 2 * stride);
+    Range unit_stride(Builder().size(3).offset(offset).stride(stride));
+    const Range& const_set = unit_stride;
+    EXPECT_EQ(limit, unit_stride[2]);
+    EXPECT_EQ(limit, const_set[2]);
+    EXPECT_EQ(3, unit_stride.end() - unit_stride.begin());
+    EXPECT_EQ(3, const_set.end() - const_set.begin());
+    EXPECT_EQ(limit, unit_stride.end()[-1]);
+    EXPECT_EQ(limit, const_set.end()[-1]);
+  }
 }
 }  // namespace
 
