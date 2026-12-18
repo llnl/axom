@@ -15,7 +15,8 @@
  */
 
 #include "axom/lumberjack/MPIUtility.hpp"
-#include <cstring>
+
+#include <string_view>
 
 namespace axom
 {
@@ -74,7 +75,7 @@ MPI_Request mpiNonBlockingSendMessagesWithRequest(MPI_Comm comm,
 {
   MPI_Request mpiRequest = MPI_REQUEST_NULL;
   MPI_Isend(const_cast<char*>(packedMessagesToBeSent),
-            std::strlen(packedMessagesToBeSent),
+            static_cast<int>(std::string_view {packedMessagesToBeSent}.size()),
             MPI_CHAR,
             destinationRank,
             LJ_TAG,

@@ -19,6 +19,7 @@
 #include "axom/core/MDMapping.hpp"
 #include "axom/quest/MeshViewUtil.hpp"
 #include "axom/quest/detail/MarchingCubesSingleDomain.hpp"
+#include "axom/quest/util/blueprint_utilities.hpp"
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/primal/constants.hpp"
 #include "axom/core/execution/nested_for_exec.hpp"
@@ -89,7 +90,7 @@ public:
     AXOM_ANNOTATE_SCOPE("MarchingCubesImpl::initialize");
     clearDomain();
 
-    SLIC_ASSERT(conduit::blueprint::mesh::topology::dims(
+    SLIC_ASSERT(axom::quest::util::topologyDimension(
                   dom.fetch_existing(axom::fmt::format("topologies/{}", topologyName))) == DIM);
 
     m_mvu = axom::quest::MeshViewUtil<DIM, MemorySpace>(dom, topologyName);
@@ -101,6 +102,8 @@ public:
       m_maskView = m_mvu.template getConstFieldView<int>(maskFieldName, false);
     }
   }
+
+  MarchingCubesBackend getBackend() const override { return MarchingCubesBackend::legacy; }
 
   AXOM_HOST void setDataParallelism(MarchingCubesDataParallelism dataPar) override
   {

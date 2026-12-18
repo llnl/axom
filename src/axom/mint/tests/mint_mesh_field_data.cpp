@@ -14,6 +14,7 @@
 
 // C/C++ includes
 #include <algorithm>  // for std::fill()
+#include <string_view>
 
 // namespace aliases
 namespace mint = axom::mint;
@@ -232,9 +233,9 @@ void check_blueprint(sidre::Group* field_group)
   EXPECT_FALSE(field_group->getName().empty());
 
   EXPECT_TRUE(field_group->hasChildView("association"));
-  const char* assoc = field_group->getView("association")->getString();
-  const bool isVertex = (strcmp(assoc, "vertex") == 0);
-  const bool isElement = (isVertex) ? false : (strcmp(assoc, "element") == 0);
+  const std::string_view assoc {field_group->getView("association")->getString()};
+  const bool isVertex = (assoc == "vertex");
+  const bool isElement = (isVertex) ? false : (assoc == "element");
   EXPECT_TRUE(isVertex || isElement);
 
   EXPECT_TRUE(field_group->hasChildView("volume_dependent"));

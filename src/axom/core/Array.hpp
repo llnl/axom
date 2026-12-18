@@ -291,7 +291,10 @@ public:
   Array(std::initializer_list<T> elems, int allocator_id = axom::detail::getAllocatorID<SPACE>());
 
   /*! 
-   * \brief Copy constructor for an Array instance 
+   * \brief Copy constructor for an Array instance
+   *
+   * \note The device preference is initialized from the copied allocator's
+   *  default, independently of the source array's preference.
    */
   AXOM_HOST_DEVICE Array(const Array& other);
 
@@ -348,6 +351,9 @@ public:
    * \brief Copy assignment operator for Array
    * 
    * \pre T must be TriviallyCopyable
+   *
+   * \note Retains this array's device preference while adopting the source
+   *  allocator. The operation helper is updated for that allocator.
    */
   Array& operator=(const Array& other)
   {
@@ -356,8 +362,7 @@ public:
       this->clear();
       static_cast<ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>&>(*this) = other;
       m_allocator_id = other.m_allocator_id;
-      m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
-      m_arrayOps = other.m_arrayOps;
+      m_arrayOps = OpHelper {m_allocator_id, m_arrayOps.getDevicePreference()};
       m_resize_ratio = other.m_resize_ratio;
       setCapacity(other.capacity());
       // Use fill_range to ensure that copy constructors are invoked for each element
@@ -391,7 +396,6 @@ public:
       m_capacity = other.m_capacity;
       m_resize_ratio = other.m_resize_ratio;
       m_allocator_id = other.m_allocator_id;
-      m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
       m_arrayOps = other.m_arrayOps;
 
       other.m_data = nullptr;
@@ -956,7 +960,7 @@ public:
    *  CPU and the GPU. For CUDA this is the Unified and Pinned memory spaces,
    *  while for HIP this is the Unified, Pinned, and Device memory spaces.
    */
-  void setDevicePreference(bool on_device) { m_executeOnGPU = on_device; }
+  void setDevicePreference(bool on_device) { m_arrayOps = OpHelper {m_allocator_id, on_device}; }
 
   /*!
    * \brief Returns a view of the array
@@ -1067,7 +1071,6 @@ protected:
   IndexType m_capacity = 0;
   double m_resize_ratio = DEFAULT_RESIZE_RATIO;
   int m_allocator_id = INVALID_ALLOCATOR_ID;
-  bool m_executeOnGPU = false;
   OpHelper m_arrayOps;
 };
 
@@ -1083,8 +1086,7 @@ using MCArray = Array<T, 2>;
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array()
   : m_allocator_id(axom::detail::getAllocatorID<SPACE>())
-  , m_executeOnGPU(axom::isDeviceAllocator(m_allocator_id))
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 { }
 
 //------------------------------------------------------------------------------
@@ -1093,7 +1095,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexTyp
                                            int allocator_id)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape)
   , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   initialize(detail::packProduct(shape.m_data), detail::packProduct(shape.m_data), false);
 }
@@ -1106,7 +1108,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexTyp
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape,
                                                            MDMapping<DIM> {shape, rowOrColumn, 1})
   , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   assert(rowOrColumn == axom::ArrayStrideOrder::ROW || rowOrColumn == axom::ArrayStrideOrder::COLUMN ||
          (DIM == 1 && rowOrColumn == axom::ArrayStrideOrder::BOTH));
@@ -1121,7 +1123,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexTyp
                                            int allocator_id)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape, {shape, slowestDirs, 1})
   , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   initialize(detail::packProduct(shape.m_data), detail::packProduct(shape.m_data), false);
 }
@@ -1133,7 +1135,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(Args... args)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
       StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
   , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   static_assert(sizeof...(Args) == DIM, "Array size must match number of dimensions");
   // Intel hits internal compiler error when casting as part of function call
@@ -1149,7 +1151,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, Args... 
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
       StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
   , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   static_assert(sizeof...(Args) == DIM, "Array size must match number of dimensions");
   // Intel hits internal compiler error when casting as part of function call
@@ -1163,7 +1165,7 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <IndexType SFINAE_DIM, MemorySpace SFINAE_SPACE, typename std::enable_if<SFINAE_DIM == 1>::type*>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType capacity, int allocator_id)
   : m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   // If a memory space has been explicitly set for the Array object, check that
   // the space of the user-provided allocator matches the explicit space.
@@ -1174,8 +1176,8 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType cap
                  "explicit memory space - using default for space\n";
 #endif
     m_allocator_id = axom::detail::getAllocatorID<SPACE>();
+    m_arrayOps = OpHelper {m_allocator_id};
   }
-  m_arrayOps = OpHelper {m_allocator_id, m_executeOnGPU};
   initialize(num_elements, capacity);
 }
 
@@ -1187,7 +1189,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                                            IndexType capacity,
                                            int allocator_id)
   : m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   // If a memory space has been explicitly set for the Array object, check that
   // the space of the user-provided allocator matches the explicit space.
@@ -1198,8 +1200,8 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                  "explicit memory space - using default for space\n";
 #endif
     m_allocator_id = axom::detail::getAllocatorID<SPACE>();
+    m_arrayOps = OpHelper {m_allocator_id};
   }
-  m_arrayOps = OpHelper {m_allocator_id, m_executeOnGPU};
   initialize(num_elements, capacity, false);
 }
 
@@ -1208,7 +1210,7 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <int UDIM, typename Enable>
 Array<T, DIM, SPACE, StoragePolicy>::Array(std::initializer_list<T> elems, int allocator_id)
   : m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   const IndexType num_elems = static_cast<IndexType>(elems.size());
   initialize_from_other(elems.begin(), num_elems, 1 /* stride */, MemorySpace::Dynamic, true);
@@ -1220,7 +1222,12 @@ AXOM_HOST_DEVICE Array<T, DIM, SPACE, StoragePolicy>::Array(const Array& other)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
       static_cast<const ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>&>(other))
   , m_allocator_id(other.m_allocator_id)
+#if defined(AXOM_DEVICE_CODE)
+  // Avoid host-only allocator queries before the device-side diagnostic below.
   , m_arrayOps(other.m_arrayOps)
+#else
+  , m_arrayOps(m_allocator_id)
+#endif
 {
 #if defined(AXOM_DEVICE_CODE)
   #if defined(AXOM_DEBUG)
@@ -1237,8 +1244,6 @@ AXOM_HOST_DEVICE Array<T, DIM, SPACE, StoragePolicy>::Array(const Array& other)
   #endif
 #else
   this->setCapacity(other.capacity());
-  m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
-  m_arrayOps = OpHelper {m_allocator_id, m_executeOnGPU};
   // Use fill_range to ensure that copy constructors are invoked for each
   // element.
   MemorySpace srcSpace = SPACE;
@@ -1264,8 +1269,6 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(Array&& other) noexcept
   m_capacity = other.m_capacity;
   m_resize_ratio = other.m_resize_ratio;
   m_allocator_id = other.m_allocator_id;
-  m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
-  m_arrayOps = OpHelper {m_allocator_id, m_executeOnGPU};
 
   other.m_data = nullptr;
   other.m_num_elements = 0;
@@ -1279,7 +1282,7 @@ template <typename OtherArrayType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<T, DIM, OtherArrayType>& other)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
   , m_allocator_id(static_cast<const OtherArrayType&>(other).getAllocatorID())
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   initialize_from_other(static_cast<const OtherArrayType&>(other).data(),
                         static_cast<const OtherArrayType&>(other).size(),
@@ -1294,7 +1297,7 @@ template <typename OtherArrayType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherArrayType>& other)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
   , m_allocator_id(static_cast<const OtherArrayType&>(other).getAllocatorID())
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   initialize_from_other(static_cast<const OtherArrayType&>(other).data(),
                         static_cast<const OtherArrayType&>(other).size(),
@@ -1310,7 +1313,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<T, DIM, OtherArrayTyp
                                            int allocatorId)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
   , m_allocator_id(allocatorId)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   int src_allocator = static_cast<const OtherArrayType&>(other).getAllocatorID();
 
@@ -1328,7 +1331,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherAr
                                            int allocatorId)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
   , m_allocator_id(allocatorId)
-  , m_arrayOps(m_allocator_id, m_executeOnGPU)
+  , m_arrayOps(m_allocator_id)
 {
   int src_allocator = static_cast<const OtherArrayType&>(other).getAllocatorID();
 
@@ -1690,6 +1693,7 @@ inline void Array<T, DIM, SPACE, StoragePolicy>::swap(Array<T, DIM, SPACE, Stora
   axom::utilities::swap(m_capacity, other.m_capacity);
   axom::utilities::swap(m_resize_ratio, other.m_resize_ratio);
   axom::utilities::swap(m_allocator_id, other.m_allocator_id);
+  axom::utilities::swap(m_arrayOps, other.m_arrayOps);
 }
 
 //------------------------------------------------------------------------------
@@ -1709,7 +1713,6 @@ inline void Array<T, DIM, SPACE, StoragePolicy>::initialize(IndexType num_elemen
   {
     capacity = (num_elements > MIN_DEFAULT_CAPACITY) ? num_elements : MIN_DEFAULT_CAPACITY;
   }
-  m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
   setCapacity(capacity);
   if(default_construct)
   {
@@ -1744,9 +1747,8 @@ inline void Array<T, DIM, SPACE, StoragePolicy>::initialize_from_other(
     }
 #endif
     m_allocator_id = axom::detail::getAllocatorID<SPACE>();
+    m_arrayOps = OpHelper {m_allocator_id};
   }
-  m_executeOnGPU = axom::isDeviceAllocator(m_allocator_id);
-  m_arrayOps = OpHelper {m_allocator_id, m_executeOnGPU};
   this->setCapacity(num_elements);
   // Use strided copy when necessary, otherwise use efficient contiguous copy
   if(src_stride == 1)

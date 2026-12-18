@@ -67,6 +67,7 @@ set( quest_headers
     interface/inout.hpp
     interface/signed_distance.hpp
 
+    util/blueprint_utilities.hpp
     util/mesh_helpers.hpp
     MeshViewUtil.hpp
     )
@@ -139,11 +140,22 @@ endif()
 if(CONDUIT_FOUND)
     set(quest_marching_cubes_sources)
 
+    if(AXOM_ENABLE_BUMP)
+        list(APPEND quest_headers GregoryMesh.hpp)
+        list(APPEND quest_sources GregoryMesh.cpp)
+    endif()
+
     blt_list_append(
         TO       quest_headers
         ELEMENTS MarchingCubes.hpp
                  detail/MarchingCubesSingleDomain.hpp
                  detail/MarchingCubesImpl.hpp)
+
+    blt_list_append(
+        TO       quest_headers
+        IF       AXOM_ENABLE_BUMP
+        ELEMENTS detail/MarchingCubesBumpAdaptor.hpp
+                 detail/MarchingCubesBumpImpl.hpp)
 
     # To keep device compile times manageable, we instantiate each MC impl in its own translation unit
     blt_list_append(

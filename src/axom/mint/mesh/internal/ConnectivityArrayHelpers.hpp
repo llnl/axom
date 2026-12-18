@@ -19,9 +19,9 @@
   #include "axom/sidre.hpp"
 #endif
 
-#include <cmath>   /* for std::ceil */
-#include <string>  /* for std:string */
-#include <cstring> /* for std::srcmp */
+#include <cmath>       /* for std::ceil */
+#include <string>      /* for std::string */
+#include <string_view> /* for std::string_view */
 
 namespace axom
 {
@@ -72,7 +72,7 @@ inline CellType initializeFromGroup(sidre::Group* group,
                                 << " does not conform to mesh blueprint. Child view 'type' "
                                 << "does not hold a string.");
   SLIC_ERROR_IF(
-    std::strcmp(type_view->getString(), "unstructured") != 0,
+    std::string_view {type_view->getString()} != "unstructured",
     "Incorrect type found. Expected 'unstructured' but got '" << type_view->getString() << "'.");
 
   SLIC_ERROR_IF(!group->hasGroup("elements"),
@@ -168,7 +168,7 @@ inline CellType initializeFromGroup(sidre::Group* group, detail::ArrayWrapper<In
                                 << " does not conform to mesh blueprint. Child view 'type' "
                                 << "does not hold a string.");
   SLIC_ERROR_IF(
-    std::strcmp(type_view->getString(), "unstructured") != 0,
+    std::string_view {type_view->getString()} != "unstructured",
     "Incorrect type found. Expected 'unstructured' but got '" << type_view->getString() << "'.");
 
   SLIC_ERROR_IF(!group->hasGroup("elements"),

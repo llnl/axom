@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
 #include <conduit/conduit.hpp>
@@ -78,6 +79,8 @@ public:
     n_values.set_allocator(conduitAllocatorId);
     n_values.set(conduit::DataType::float64(m_adaptor.numberOfZones()));
     auto valuesView = bump::utilities::make_array_view<double>(n_values);
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(valuesView),
+                  "Values are not compatible with execution space.");
 
     // Use the Adaptor on device to compute area or volume.
     const Adaptor deviceAdaptor(m_adaptor);

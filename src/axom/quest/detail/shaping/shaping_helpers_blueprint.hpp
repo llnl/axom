@@ -11,6 +11,7 @@
 #if defined(AXOM_USE_CONDUIT)
 
   #include "axom/fmt.hpp"
+  #include "axom/quest/util/blueprint_utilities.hpp"
 
   #if defined(AXOM_USE_BUMP)
     #include "axom/bump/views/dispatch_coordset.hpp"
@@ -168,7 +169,7 @@ struct BlueprintState
   /// Return the Blueprint topology type for the active topology.
   std::string topologyType() const
   {
-    return getBlueprintTopologyNode().fetch_existing("type").as_string();
+    return axom::quest::util::topologyType(getBlueprintTopologyNode());
   }
 
   /// Return the Blueprint cell shape for the active topology.
@@ -180,7 +181,7 @@ struct BlueprintState
   /// Return the coordset name referenced by the active Blueprint topology.
   std::string coordsetName() const
   {
-    return getBlueprintTopologyNode().fetch_existing("coordset").as_string();
+    return axom::quest::util::topologyCoordset(getBlueprintTopologyNode());
   }
 
   /// Return the coordset referenced by the active Blueprint topology.

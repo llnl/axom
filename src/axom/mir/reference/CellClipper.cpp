@@ -136,7 +136,7 @@ axom::float64 CellClipper::computeTValueOnEdge(axom::float64 vfMatOneVertexOne,
   if(ret > 1.0 || ret < 0.0)
   {
     // This shouldn't happen...
-    printf("    OUT OF BOUNDS T VALUE: %f\n", ret);
+    SLIC_WARNING("OUT OF BOUNDS T VALUE: " << ret);
 
     // Clamp the t value
     ret = fmin(1.0, ret);
@@ -165,7 +165,7 @@ const std::vector<std::vector<int>>& CellClipper::getClipTable(const mir::Shape 
   case mir::Shape::Hexahedron:
     return hexahedronClipTableVec;
   default:
-    printf("No clipping table for this shape type.\n");
+    SLIC_WARNING("No clipping table for this shape type.");
     return triangleClipTableVec;
   }
 }

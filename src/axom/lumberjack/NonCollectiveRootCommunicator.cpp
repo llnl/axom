@@ -17,6 +17,7 @@
 #include <iostream>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 #include "axom/lumberjack/NonCollectiveRootCommunicator.hpp"
@@ -93,7 +94,7 @@ void NonCollectiveRootCommunicator::push(const char* packedMessagesToBeSent,
   {
     if(isPackedMessagesEmpty(packedMessagesToBeSent) == false)
     {
-      const int messageSize = static_cast<int>(std::strlen(packedMessagesToBeSent));
+      const int messageSize = static_cast<int>(std::string_view {packedMessagesToBeSent}.size());
       PendingSend pendingSend;
       pendingSend.request = MPI_REQUEST_NULL;
       pendingSend.buffer.reset(new char[messageSize + 1]);

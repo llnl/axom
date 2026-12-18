@@ -16,6 +16,8 @@
 
 #include "mpi.h"
 
+#include <filesystem>
+
 //------------------------------------------------------------------------------
 // HELPER METHODS
 //------------------------------------------------------------------------------
@@ -115,7 +117,7 @@ TEST(quest_pro_e_reader_parallel, read_file)
   // // STEP 4: remove temporary Pro/E file
   if(rank == 0)
   {
-    std::remove(filename.c_str());
+    std::filesystem::remove(filename);
   }
 }
 
@@ -176,7 +178,7 @@ TEST(quest_pro_e_reader_parallel, read_file_bbox)
   // // STEP 4: remove temporary Pro/E file
   if(rank == 0)
   {
-    std::remove(filename.c_str());
+    std::filesystem::remove(filename);
   }
 }
 
@@ -237,7 +239,7 @@ TEST(quest_pro_e_reader_parallel, read_file_bbox_incl)
   // // STEP 4: remove temporary Pro/E file
   if(rank == 0)
   {
-    std::remove(filename.c_str());
+    std::filesystem::remove(filename);
   }
 }
 

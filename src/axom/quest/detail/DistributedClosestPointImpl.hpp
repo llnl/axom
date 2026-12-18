@@ -309,6 +309,9 @@ public:
   //! @brief Sets the number of extra copies allowed per object-owning rank.
   void setMaxReplicationFactor(int count) { m_maxReplicationFactor = count; }
 
+  //! @brief Enables sorting of query points before BVH query.
+  void setSortQueryPoints(bool on) { m_enableSorting = on; }
+
   /*!
     @brief Set which output data fields to generate.
   */
@@ -540,6 +543,7 @@ protected:
   bool m_dynamicDistanceFiltering = true;
   bool m_replicateObjectDomains = true;
   int m_maxReplicationFactor = -1;
+  bool m_enableSorting = false;
 
   bool m_outputRank = true;
   bool m_outputIndex = true;
@@ -581,6 +585,7 @@ public:
   using PointType = primal::Point<double, DIM>;
   using BoxType = primal::BoundingBox<double, DIM>;
   using PointArray = axom::Array<PointType>;
+  using IndexArray = axom::Array<axom::IndexType>;
   using BoxArray = axom::Array<BoxType>;
   using BVHTreeType = spin::BVH<DIM, ExecSpace>;
 
@@ -1231,6 +1236,8 @@ public:
   {
     using axom::primal::squared_distance;
 
+    bool enableSorting = m_enableSorting;
+
     // Note: There is some additional computation the first time this function
     // is called for a query node, even if the local object mesh is empty
     const bool hasObjectPoints = m_objectPtCoords.size() > 0;
@@ -1311,13 +1318,18 @@ public:
         /// Create an ArrayView in ExecSpace that is compatible with queryPts
         PointArray execPoints(queryPts, m_allocatorID);
         auto query_pts = execPoints.view();
-        auto query_order = mortonSortQueryPoints(query_pts);
-        auto query_order_view = query_order.view();
         const double sqDistThreshold = m_sqDistanceThreshold;
         auto it = m_bvh->getTraverser();
         const int rank = (m_replicatedObjRank == -1) ? m_rank : m_replicatedObjRank;
         auto ptCoordsView = m_objectPtCoords.view();
         auto ptDomainIdsView = m_objectPtDomainIds.view();
+
+        IndexArray query_order;
+        if(enableSorting)
+        {
+          query_order = mortonSortQueryPoints(query_pts);
+        }
+        auto query_order_view = query_order.view();
 
         /// Update the query by finding the closest points in the local mesh
         if(m_dynamicDistanceFiltering)
@@ -1328,7 +1340,11 @@ public:
           AXOM_ANNOTATE_SCOPE("ComputeClosestPointsDynamic");
           axom::ReduceMax<ExecSpace, double> maxSqDistance(currentMaxSqDistance);
           axom::for_all<ExecSpace>(qPtCount, [=] AXOM_HOST_DEVICE(std::int32_t sorted_idx) {
-            const auto idx = query_order_view[sorted_idx];
+            IndexType idx = sorted_idx;
+            if(enableSorting)
+            {
+              idx = query_order_view[sorted_idx];
+            }
             PointType qpt = query_pts[idx];
 
             MinCandidate curr_min {};
@@ -1384,7 +1400,11 @@ public:
         {
           AXOM_ANNOTATE_SCOPE("ComputeClosestPoints");
           axom::for_all<ExecSpace>(qPtCount, [=] AXOM_HOST_DEVICE(std::int32_t sorted_idx) {
-            const auto idx = query_order_view[sorted_idx];
+            IndexType idx = sorted_idx;
+            if(enableSorting)
+            {
+              idx = query_order_view[sorted_idx];
+            }
             PointType qpt = query_pts[idx];
 
             MinCandidate curr_min {};

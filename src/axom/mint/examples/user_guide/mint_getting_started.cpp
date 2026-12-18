@@ -22,6 +22,9 @@
 
 // sphinx_tutorial_walkthrough_includes_end
 
+#include <string>
+#include <string_view>
+
 // namespace aliases
 namespace mint = axom::mint;
 namespace numerics = axom::numerics;
@@ -167,14 +170,15 @@ void parse_args(int argc, char** argv)
 
   for(int i = 1; i < argc; ++i)
   {
-    if(strcmp(argv[i], "--unstructured") == 0)
+    const std::string_view arg {argv[i]};
+    if(arg == "--unstructured")
     {
       Arguments.useUnstructured = true;
     }
 
-    else if(strcmp(argv[i], "--resolution") == 0)
+    else if(arg == "--resolution")
     {
-      Arguments.res = std::atoi(argv[++i]);
+      Arguments.res = std::stoi(argv[++i]);
     }
 
   }  // END for all arguments

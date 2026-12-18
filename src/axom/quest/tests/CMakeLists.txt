@@ -67,6 +67,16 @@ endforeach()
 # Tests that use Conduit when available
 #------------------------------------------------------------------------------
 
+if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
+    axom_add_executable(
+        NAME       quest_gregory_mesh_test
+        SOURCES    quest_gregory_mesh.cpp
+        OUTPUT_DIR ${TEST_OUTPUT_DIRECTORY}
+        DEPENDS_ON ${quest_tests_depends} conduit::conduit
+        FOLDER     axom/quest/tests)
+    axom_add_test(NAME quest_gregory_mesh COMMAND quest_gregory_mesh_test)
+endif()
+
 if(CONDUIT_FOUND AND AXOM_DATA_DIR)
     axom_add_executable(
             NAME        quest_mesh_view_util_test
@@ -307,6 +317,12 @@ if(AXOM_ENABLE_KLEE AND AXOM_ENABLE_SIDRE AND CONDUIT_FOUND AND RAJA_FOUND AND A
         endif()
 
         foreach(_testgeom ${_testgeoms})
+          set(_geometry_args)
+          if(_testgeom STREQUAL "sphere")
+            # Avoid grid symmetry so the analytic sphere path sees irregular boundary tetrahedra.
+            set(_geometry_args --center 0.137 -0.211 0.083)
+          endif()
+
           set(_testname "quest_mesh_clipper_${_meshType}_${_policy}_${_testgeom}")
           axom_add_test(
             NAME ${_testname}
@@ -318,6 +334,7 @@ if(AXOM_ENABLE_KLEE AND AXOM_ENABLE_SIDRE AND CONDUIT_FOUND AND RAJA_FOUND AND A
                         --refinements 5
                         --scale .99 .99 .99
                         --dir 8 4 2
+                        ${_geometry_args}
                         --meshType ${_meshType}
                         inline_mesh --min -2 -2 -2 --max 2 2 2 --resolution 16 16 16
             NUM_MPI_TASKS ${_nranks}
@@ -326,6 +343,45 @@ if(AXOM_ENABLE_KLEE AND AXOM_ENABLE_SIDRE AND CONDUIT_FOUND AND RAJA_FOUND AND A
       endforeach()
     endforeach()
 
+endif()
+
+#------------------------------------------------------------------------------
+# MarchingCubes Bump backend and cross-backend tests.
+#------------------------------------------------------------------------------
+if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
+    set(quest_mc_bump_depends ${quest_tests_depends} conduit::conduit)
+    blt_list_append(TO quest_mc_bump_depends IF RAJA_FOUND ELEMENTS RAJA)
+    blt_list_append(TO quest_mc_bump_depends IF AXOM_ENABLE_MPI ELEMENTS conduit::conduit_mpi)
+
+    set(quest_mc_bump_mpi_tasks)
+    if(AXOM_ENABLE_MPI)
+        set(quest_mc_bump_mpi_tasks 1)
+    endif()
+
+    set(quest_mc_bump_processors 1)
+    if(AXOM_ENABLE_OPENMP)
+        set(quest_mc_bump_processors ${AXOM_TEST_NUM_OMP_THREADS})
+    endif()
+
+    foreach(_suite quest_marching_cubes_bump
+                   quest_marching_cubes_equivalence)
+        axom_add_executable(
+            NAME        ${_suite}_test
+            HEADERS     quest_marching_cubes_testing_helpers.hpp
+            SOURCES     ${_suite}.cpp
+            OUTPUT_DIR  ${TEST_OUTPUT_DIRECTORY}
+            DEPENDS_ON  ${quest_mc_bump_depends}
+            FOLDER      axom/quest/tests
+            )
+
+        axom_add_test(
+            NAME    ${_suite}
+            COMMAND ${_suite}_test
+            NUM_MPI_TASKS ${quest_mc_bump_mpi_tasks}
+            NUM_OMP_THREADS ${AXOM_TEST_NUM_OMP_THREADS}
+            )
+        set_tests_properties(${_suite} PROPERTIES PROCESSORS ${quest_mc_bump_processors})
+    endforeach()
 endif()
 
 #------------------------------------------------------------------------------

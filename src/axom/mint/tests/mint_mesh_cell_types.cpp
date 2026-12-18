@@ -12,7 +12,7 @@
 #include "gtest/gtest.h"
 
 // C/C++ includes
-#include <cstring>
+#include <string_view>
 
 // namespace aliases
 namespace mint = axom::mint;
@@ -178,8 +178,8 @@ TEST(mint_mesh_cell_types, check_cell_types)
                   << "num_nodes=" << mint::cell_info[i].num_nodes);
 
     EXPECT_EQ(cell_id, i);
-    EXPECT_TRUE(strlen(mint::cell_info[i].name) > 0);
-    EXPECT_TRUE(strlen(mint::cell_info[i].blueprint_name) > 0);
+    EXPECT_FALSE(std::string_view {mint::cell_info[i].name}.empty());
+    EXPECT_FALSE(std::string_view {mint::cell_info[i].blueprint_name}.empty());
     EXPECT_TRUE(mint::cell_info[i].vtk_type > 0);
     EXPECT_EQ(mint::cell_info[i].num_nodes, num_nodes[i]);
     EXPECT_EQ(mint::cell_info[i].num_faces, num_faces[i]);

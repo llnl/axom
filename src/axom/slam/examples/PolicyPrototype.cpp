@@ -6,7 +6,7 @@
 
 //#include<string>
 //#include<iostream>
-#include <cstdlib>
+#include <string>
 
 namespace slamTemplateEx
 {
@@ -179,10 +179,10 @@ int main(int argc, char* argv[])
   int numElts = 10;
   int rangeBeginElt = 42;
 
-  if(argc == 2)
+  if(argc == 3)
   {
-    numElts = std::atoi(argv[0]);
-    rangeBeginElt = std::atoi(argv[1]);
+    numElts = std::stoi(argv[1]);
+    rangeBeginElt = std::stoi(argv[2]);
   }
 
   // allocate and initialize the indirection array elements

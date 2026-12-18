@@ -8,9 +8,11 @@
 
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/bump/views/dispatch_unstructured_topology.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/MakeUnstructured.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
@@ -28,6 +30,14 @@ namespace bump
 {
 namespace details
 {
+
+template <typename ExecSpace, typename ViewType>
+inline void checkCompatibleMemory(ViewType nodesView)
+{
+  SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(nodesView),
+                "Nodes are not compatible with execution space.");
+}
+
 /*!
  * \brief Implementation for building the node to zone relation.
  */
@@ -54,6 +64,7 @@ struct BuildRelationImpl
   {
     AXOM_ANNOTATE_SCOPE("FillZonesAndOffsets");
     SLIC_ASSERT(nodesView.size() == zonesView.size());
+    checkCompatibleMemory<ExecSpace>(nodesView);
 
     using value_type = typename ViewType::value_type;
     using MaskType = typename axom::bump::utilities::mask_traits<ExecSpace, axom::IndexType>::type;
@@ -139,6 +150,7 @@ struct BuildRelationImpl<axom::SEQ_EXEC, ViewType>
     AXOM_ANNOTATE_SCOPE("FillZonesAndOffsets");
 
     SLIC_ASSERT(nodesView.size() == zonesView.size());
+    checkCompatibleMemory<ExecSpace>(nodesView);
     using value_type = typename ViewType::value_type;
 
     // NOTE: Make it more "native" for a little more performance.
@@ -282,7 +294,8 @@ public:
    */
   void execute(const conduit::Node& topo, const conduit::Node& coordset, conduit::Node& relation)
   {
-    const std::string type = topo.fetch_existing("type").as_string();
+    namespace utils = axom::bump::utilities;
+    const std::string type = utilities::topologyType(topo);
 
     const auto conduitAllocatorID =
       axom::sidre::ConduitMemory::axomAllocIdToConduit(getAllocatorID());
@@ -296,14 +309,14 @@ public:
 
     if(type == "unstructured")
     {
-      conduit::blueprint::mesh::utils::ShapeType shape(topo);
+      const auto shape = utils::topologyShapeType(topo);
       const conduit::Node& n_connectivity = topo["elements/connectivity"];
-      const std::string shapeType = topo["elements/shape"].as_string();
+      const std::string shapeType = utilities::unstructuredTopologyShape(topo);
       const auto intTypeId = n_connectivity.dtype().id();
       const auto connSize = n_connectivity.dtype().number_of_elements();
 
       // Use the coordset to get the number of nodes. Conduit should be able to do this using only metadata.
-      const auto nnodes = conduit::blueprint::mesh::utils::coordset::length(coordset);
+      const auto nnodes = utils::coordsetLength(coordset);
 
       if(shape.is_polyhedral())
       {

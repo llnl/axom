@@ -60,6 +60,19 @@ NonCollectiveRootCommunicator
 
 .. note:: This Communicator logs messages non-collectively, which is useful for error-handling.  Note that it will not scale as well as the recommended BinaryTreeCommunicator.
 
+This communicator provides best-effort error logging when a job is about to
+abort and other ranks may be unavailable. For example, an arbitrary rank may
+detect a runtime error and try to send its diagnostic to root for output to a
+file. Other ranks may still be working, be stuck, or have failed, so they cannot
+be relied on to enter the same logging call. A collective push could hang
+waiting for those ranks. Non-collective pushes allow the reporting rank to
+attempt delivery independently, and non-blocking sends allow it to proceed
+toward abort even if root cannot receive the message.
+
+Initialize the communicator on all ranks before entering code that may report
+errors. Non-collective behavior applies to message pushes; setup and normal
+cleanup still require participation across ranks.
+
 This Communicator has all nodes directly connecting to the root node which
 is rank 0.  The root node is the only node allowed to output messages.
 Each single push, the child nodes send their currently held messages
@@ -68,7 +81,27 @@ individual ranks rather than collectively by all ranks.  The root rank
 receives messages sent from other ranks with this communicator when it
 calls push.
 
+A reporting rank can call ``pushMessagesOnce()`` independently of other ranks,
+but returning from that call does not confirm that root received its messages.
+Root receives available messages when it calls a push. If root can continue
+servicing messages, additional pushes may receive later arrivals. There is no
+requirement to poll indefinitely during error handling.
+
+With this communicator, ``pushMessagesFully()`` has the same delivery
+limitations as ``pushMessagesOnce()``. Neither a full push nor an MPI barrier
+guarantees that all messages are ready for output on root.
+
+For normal logging where all ranks can participate and a complete flush is
+required, use BinaryTreeCommunicator or RootCommunicator.
+
 .. warning::
 
    This communicator sends messages non-collectively.  Therefore, the user is
    responsible for ensuring all sent messages have been received by the root rank.
+
+   Messages may not be received or output before the job aborts, even with
+   repeated pushes. Do not rely on this communicator for guaranteed diagnostics
+   when root or other ranks are unavailable. Complete delivery requires
+   application-level coordination; the communicator provides no confirmation
+   that every sent message has reached root. Calling ``finalize()`` does not
+   flush pending messages or guarantee their delivery.

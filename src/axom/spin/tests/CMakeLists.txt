@@ -10,7 +10,9 @@
 set(spin_tests
     spin_bvh_ordering.cpp
     spin_bvh_stack.cpp
+    spin_hilbert_fsm.cpp
     spin_hilbert_index.cpp
+    spin_hilbert_tables.cpp
     spin_implicit_grid.cpp
     spin_morton.cpp
     spin_octree.cpp
@@ -38,6 +40,7 @@ foreach ( test ${spin_tests} )
     axom_add_executable(
       NAME       ${test_name}_test
       SOURCES    ${test}
+      HEADERS    hilbert_reference.hpp
       OUTPUT_DIR ${TEST_OUTPUT_DIRECTORY}
       DEPENDS_ON ${spin_tests_depends}
       FOLDER     axom/spin/tests
@@ -65,6 +68,21 @@ if (AXOM_ENABLE_MINT)
       NAME            spin_bvh
       COMMAND         spin_bvh_test
       NUM_OMP_THREADS ${_num_threads}
+      )
+
+endif()
+
+#------------------------------------------------------------------------------
+# Check that the checked-in Hilbert tables match their generator script.
+# spin_hilbert_tables verifies every entry against the scalar reference;
+# this test catches a script change that was not followed by regeneration.
+#------------------------------------------------------------------------------
+if (EXISTS "${Python_EXECUTABLE}")
+
+    axom_add_test(
+      NAME    spin_hilbert_tables_generated
+      COMMAND ${Python_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/axom/spin/internal/generate_hilbert_tables.py --check
       )
 
 endif()

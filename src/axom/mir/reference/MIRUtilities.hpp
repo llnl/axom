@@ -14,6 +14,8 @@
  * 
  */
 
+#include "axom/slic.hpp"
+
 #include "axom/mir/reference/ZooClippingTables.hpp"
 
 //--------------------------------------------------------------------------------
@@ -57,7 +59,7 @@ inline int numVerts(mir::Shape shape)
     numVertices = 8;
     break;
   default:
-    printf("Invalid shape. Cannot determine numVerts().\n");
+    SLIC_WARNING("Invalid shape. Cannot determine numVerts().");
   }
   return numVertices;
 }
@@ -96,7 +98,7 @@ inline int maxPossibleNumVerts(mir::Shape shape)
     numVertices = 20 + 1;  // add one for the central vertex
     break;
   default:
-    printf("Invalid shape. Cannot determine maxPossibleNumVerts().\n");
+    SLIC_WARNING("Invalid shape. Cannot determine maxPossibleNumVerts().");
   }
   return numVertices;
 }
@@ -473,7 +475,7 @@ inline int getEdgeEndpoint(const mir::Shape shapeType,
     }
     break;
   default:
-    printf("Edge endpoint case not implemented.\n");
+    SLIC_WARNING("Edge endpoint case not implemented.");
     return -1;
     break;
   }
@@ -615,9 +617,7 @@ inline mir::Shape determineElementShapeType(const Shape parentShapeType, const i
       break;
     default:
       newShapeType = mir::Shape::Triangle;
-      printf(
-        "2D Case: Invalid number of vertices in "
-        "determineElementShapeType().\n");
+      SLIC_WARNING("2D Case: Invalid number of vertices in determineElementShapeType().");
       break;
     }
   }
@@ -640,9 +640,7 @@ inline mir::Shape determineElementShapeType(const Shape parentShapeType, const i
       break;
     default:
       newShapeType = mir::Shape::Tetrahedron;
-      printf(
-        "3D Case: Invalid number of vertices in "
-        "determineElementShapeType().\n");
+      SLIC_WARNING("3D Case: Invalid number of vertices in determineElementShapeType().");
       break;
     }
   }

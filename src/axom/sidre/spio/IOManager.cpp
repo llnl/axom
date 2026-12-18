@@ -24,6 +24,8 @@
 #include "conduit_relay.hpp"
 #include "conduit_relay_mpi.hpp"
 
+#include <algorithm>
+
 #ifdef AXOM_USE_HDF5
   #include "conduit_relay_io_hdf5.hpp"
   #include "hdf5.h"
@@ -49,19 +51,16 @@ std::string broadcastString(const std::string& str, MPI_Comm comm, int rank)
   MPI_Bcast(&buf_size, 1, MPI_INT, 0, comm);
 
   // Allocate a buffer, copy and broadcast
-  char* buf = new char[buf_size];
+  std::string buffer(buf_size, '\0');
   if(rank == 0)
   {
-    strcpy(buf, str.c_str());
+    std::copy_n(str.c_str(), buf_size, buffer.data());
   }
-  MPI_Bcast(buf, buf_size, MPI_CHAR, 0, comm);
+  MPI_Bcast(buffer.data(), buf_size, MPI_CHAR, 0, comm);
 
-  // Create a string, delete the buffer and return
-  std::string res(buf);
-  delete[] buf;
-  buf = nullptr;
-
-  return res;
+  // The broadcast includes the terminating null, so rebuild the string
+  // without counting that extra character in the returned size.
+  return std::string(buffer.c_str());
 }
 
 #ifdef AXOM_USE_HDF5
@@ -232,7 +231,7 @@ void IOManager::write(sidre::Group* datagroup,
     std::string group_name = "datagroup";
     if(m_comm_size != num_files)
     {
-      group_name = fmt::sprintf("datagroup_%07d", m_my_rank);
+      group_name = fmt::format("datagroup_{:07d}", m_my_rank);
     }
     h5_group_id = H5Gcreate(h5_file_id, group_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     SLIC_ASSERT(h5_group_id >= 0);
@@ -248,7 +247,7 @@ void IOManager::write(sidre::Group* datagroup,
   else
   {
     int set_id = m_baton->wait();
-    std::string file_name = fmt::sprintf("%s_%07d", file_base, set_id);
+    std::string file_name = fmt::format("{}_{:07d}", file_base, set_id);
 
     std::string obase = file_name + "." + protocol;
     datagroup->save(obase, protocol);
@@ -393,7 +392,7 @@ void IOManager::loadExternalData(sidre::Group* datagroup, const std::string& roo
       std::string group_name = "datagroup";
       if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
       {
-        group_name = fmt::sprintf("datagroup_%07d", m_my_rank);
+        group_name = fmt::format("datagroup_{:07d}", m_my_rank);
       }
 
       hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
@@ -419,13 +418,13 @@ void IOManager::loadExternalData(sidre::Group* datagroup, const std::string& roo
       std::string group_name = "datagroup";
       if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
       {
-        group_name = fmt::sprintf("datagroup_%07d", input_rank);
+        group_name = fmt::format("datagroup_{:07d}", input_rank);
       }
 
       hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
       SLIC_ASSERT(h5_group_id >= 0);
 
-      std::string input_name = fmt::sprintf("rank_%07d/sidre_input", input_rank);
+      std::string input_name = fmt::format("rank_{:07d}/sidre_input", input_rank);
       Group* one_rank_input = datagroup->getGroup(input_name);
 
       one_rank_input->loadExternalData(h5_group_id);
@@ -521,7 +520,7 @@ void IOManager::loadExternalData(sidre::Group* parent_group,
         std::string group_name = "datagroup";
         if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
         {
-          group_name = fmt::sprintf("datagroup_%07d", m_my_rank);
+          group_name = fmt::format("datagroup_{:07d}", m_my_rank);
         }
 
         hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
@@ -547,13 +546,13 @@ void IOManager::loadExternalData(sidre::Group* parent_group,
         std::string group_name = "datagroup";
         if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
         {
-          group_name = fmt::sprintf("datagroup_%07d", input_rank);
+          group_name = fmt::format("datagroup_{:07d}", input_rank);
         }
 
         hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
         SLIC_ASSERT(h5_group_id >= 0);
 
-        std::string input_name = fmt::sprintf("rank_%07d", input_rank);
+        std::string input_name = fmt::format("rank_{:07d}", input_rank);
 
         input_name = input_name + delimiter + "sidre_input" + delimiter + subpath;
 
@@ -837,7 +836,7 @@ void IOManager::readSidreHDF5(sidre::Group* datagroup,
       std::string group_name = "datagroup";
       if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
       {
-        group_name = fmt::sprintf("datagroup_%07d", m_my_rank);
+        group_name = fmt::format("datagroup_{:07d}", m_my_rank);
       }
       hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
       SLIC_ASSERT(h5_group_id >= 0);
@@ -864,12 +863,12 @@ void IOManager::readSidreHDF5(sidre::Group* datagroup,
       std::string group_name = "datagroup";
       if(H5Lexists(h5_file_id, group_name.c_str(), 0) <= 0)
       {
-        group_name = fmt::sprintf("datagroup_%07d", m_my_rank);
+        group_name = fmt::format("datagroup_{:07d}", m_my_rank);
       }
       hid_t h5_group_id = H5Gopen(h5_file_id, group_name.c_str(), 0);
       SLIC_ASSERT(h5_group_id >= 0);
 
-      std::string input_name = fmt::sprintf("rank_%07d/sidre_input", input_rank);
+      std::string input_name = fmt::format("rank_{:07d}/sidre_input", input_rank);
       Group* one_rank_input = datagroup->createGroup(input_name);
 
       one_rank_input->load(h5_group_id, "sidre_hdf5", preserve_contents);

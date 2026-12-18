@@ -23,6 +23,7 @@
 #include "axom/bump/ZoneListBuilder.hpp"
 #include "axom/bump/views/MaterialView.hpp"
 #include "axom/bump/views/StructuredTopologyView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include "axom/primal/operators/compute_bounding_box.hpp"
 #include "axom/primal/operators/clip.hpp"
@@ -106,6 +107,7 @@ protected:
   using Builder =
     detail::TopologyBuilder<ExecSpace, CoordsetView, TopologyView, MatsetView, ClipResultType, NDIMS>;
   using BuilderView = typename Builder::View;
+  using BuilderLayoutType = detail::BuilderLayout<ExecSpace, NDIMS>;
 
 public:
   /*!
@@ -183,6 +185,12 @@ protected:
     AXOM_ANNOTATE_SCOPE("ElviraAlgorithm");
     SLIC_ERROR_IF(m_topologyView.numberOfZones() != m_matsetView.numberOfZones(),
                   "The mesh and the material do not have the same number of zones.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_matsetView),
+                  "Matset is not compatible with execution space.");
 
     // Copy the options to make sure they are in the right memory space.
     const ELVIRAOptions opts(n_options);
@@ -197,6 +205,8 @@ protected:
                                                  "selectedZones",
                                                  getAllocatorID());
     const auto selectedZonesView = selectedZones.view();
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(selectedZonesView),
+                  "Selected zones are not compatible with execution space.");
     // _bump_utilities_selectedzones_end
 
     // Partition the selected zones into clean, mixed lists.
@@ -546,7 +556,7 @@ protected:
     double point_tolerance = DEFAULT_TOLERANCE;
     if(n_options.has_child("tolerance") && n_options["tolerance"].dtype().is_number())
     {
-      tolerance = axom::utilities::abs(n_options["tolerance"].to_double());
+      tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["tolerance"]));
       if(tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -555,7 +565,7 @@ protected:
     }
     if(n_options.has_child("point_tolerance") && n_options["point_tolerance"].dtype().is_number())
     {
-      point_tolerance = axom::utilities::abs(n_options["point_tolerance"].to_double());
+      point_tolerance = axom::utilities::abs(utils::hostReadDouble(n_options["point_tolerance"]));
       if(point_tolerance < axom::numeric_limits<CoordType>::epsilon())
       {
         point_tolerance = axom::numeric_limits<CoordType>::epsilon();
@@ -565,7 +575,7 @@ protected:
     int max_iterations = DEFAULT_MAX_ITERATIONS;
     if(n_options.has_child("max_iterations") && n_options["max_iterations"].dtype().is_number())
     {
-      max_iterations = axom::utilities::abs(n_options["max_iterations"].to_int());
+      max_iterations = axom::utilities::abs(utils::hostReadInt(n_options["max_iterations"]));
       max_iterations = axom::utilities::clampVal(max_iterations, 1, 100);
     }
 
@@ -684,24 +694,40 @@ protected:
     AXOM_ANNOTATE_BEGIN("stencil");
     const auto numFragmentsStencil = numFragments * StencilSize;
 
-    axom::Array<double> fragmentVFStencil(numFragmentsStencil, numFragmentsStencil, getAllocatorID());
+    axom::Array<double> fragmentVFStencil(axom::ArrayOptions::Uninitialized {},
+                                          numFragmentsStencil,
+                                          numFragmentsStencil,
+                                          getAllocatorID());
     auto fragmentVFStencilView = fragmentVFStencil.view();
 
     // Sorted material ids / vfs for each zone.
-    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
-    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(numFragments,
-                                                                  numFragments,
-                                                                  getAllocatorID());
+    axom::Array<typename MatsetView::IndexType> sortedMaterialIds(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
+    axom::Array<typename MatsetView::FloatType> sortedMaterialVfs(
+      axom::ArrayOptions::Uninitialized {},
+      numFragments,
+      numFragments,
+      getAllocatorID());
     auto sortedMaterialIdsView = sortedMaterialIds.view();
     auto sortedMaterialVfsView = sortedMaterialVfs.view();
 
     // Coordinate stencil data for each zone.
     const auto nzonesStencil = nzones * StencilSize;
-    axom::Array<double> xcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> ycStencil(nzonesStencil, nzonesStencil, getAllocatorID());
-    axom::Array<double> zcStencil(nzonesStencil, nzonesStencil, getAllocatorID());
+    axom::Array<double> xcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> ycStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
+    axom::Array<double> zcStencil(axom::ArrayOptions::Uninitialized {},
+                                  nzonesStencil,
+                                  nzonesStencil,
+                                  getAllocatorID());
     auto xcStencilView = xcStencil.view();
     auto ycStencilView = ycStencil.view();
     auto zcStencilView = zcStencil.view();
@@ -869,9 +895,14 @@ protected:
     zcStencil.clear();
 
     // Make the builder that will set up the Blueprint output.
+    BuilderLayoutType builderLayout;
+    builderLayout.populate(matCountView, nzones, getAllocatorID());
+    reportErrors(__LINE__);
+
     Builder build;
     build.allocate(numFragments,
                    maxCuts,
+                   builderLayout,
                    n_newCoordset,
                    n_newTopo,
                    n_newFields,
@@ -1045,7 +1076,9 @@ protected:
         planeOffset = P.getOffset();
 
         // Emit clippedShape as material matId
-        buildView.addShape(zoneIndex, fragmentIndex, clippedShape, matId, pt, planeOffset, normalPtr);
+        const auto fragmentLocation =
+          detail::makeFragmentLocation<NDIMS>(szIndex, zoneIndex, fragmentIndex, m);
+        buildView.addShape(fragmentLocation, clippedShape, matId, pt, planeOffset, normalPtr);
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
         // Examine clippedShape's bounding box. It should NEVER be larger than the
@@ -1092,7 +1125,9 @@ protected:
       {
         lastNormal[d] = -normal[d];
       }
-      buildView.addShape(zoneIndex, fragmentIndex, remaining, matId, pt, -planeOffset, lastNormal);
+      const auto fragmentLocation =
+        detail::makeFragmentLocation<NDIMS>(szIndex, zoneIndex, fragmentIndex, matCount - 1);
+      buildView.addShape(fragmentLocation, remaining, matId, pt, -planeOffset, lastNormal);
 
 #if defined(AXOM_ELVIRA_DEBUG_MAKE_FRAGMENTS) && !defined(AXOM_DEVICE_CODE)
       // Examine remaining's bounding box. It should NEVER be larger than the

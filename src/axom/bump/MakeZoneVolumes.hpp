@@ -10,6 +10,7 @@
 #include "axom/slic.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/PrimalAdaptor.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
 
@@ -80,6 +81,12 @@ public:
                conduit::Node& n_outputField) const
   {
     namespace utils = axom::bump::utilities;
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_topologyView),
+                  "Topology is not compatible with execution space.");
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(m_coordsetView),
+                  "Coordset is not compatible with execution space.");
+
     const auto conduitAllocatorId =
       axom::sidre::ConduitMemory::axomAllocIdToConduit(getAllocatorID());
 

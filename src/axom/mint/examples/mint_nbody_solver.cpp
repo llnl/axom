@@ -23,9 +23,10 @@ namespace mint = axom::mint;
 namespace utilities = axom::utilities;
 
 // C/C++ includes
-#include <cstring>  // for strcmp()
 #include <fstream>  // for std::ofstream
 #include <sstream>  // for std::ostringstream
+#include <string>
+#include <string_view>
 
 /*!
  * \brief Holds program arguments
@@ -190,23 +191,24 @@ void parse_arguments(int argc, char** argv)
 
   for(int i = 1; i < argc; ++i)
   {
-    if(strcmp(argv[i], "--dt") == 0)
+    const std::string_view arg {argv[i]};
+    if(arg == "--dt")
     {
-      Arguments.dt = atof(argv[++i]);
+      Arguments.dt = std::stod(argv[++i]);
     }
-    else if(strcmp(argv[i], "--ncycles") == 0)
+    else if(arg == "--ncycles")
     {
-      Arguments.ncycles = atoi(argv[++i]);
+      Arguments.ncycles = std::stoi(argv[++i]);
     }
-    else if(strcmp(argv[i], "--nparts") == 0)
+    else if(arg == "--nparts")
     {
-      Arguments.numParticles = atoi(argv[++i]);
+      Arguments.numParticles = std::stoi(argv[++i]);
     }
-    else if(strcmp(argv[i], "--dump") == 0)
+    else if(arg == "--dump")
     {
-      Arguments.dumpFrequency = atoi(argv[++i]);
+      Arguments.dumpFrequency = std::stoi(argv[++i]);
     }
-    else if(strcmp(argv[i], "--help") == 0)
+    else if(arg == "--help")
     {
       showHelp();
       exit(0);
