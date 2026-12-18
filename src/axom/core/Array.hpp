@@ -970,6 +970,16 @@ public:
   /// @}
 
 protected:
+  struct CtorArgs
+  {
+    axom::StackArray<axom::IndexType, DIM> shape;
+    IndexType capacity {0};
+    bool default_init {true};
+    int allocator_id {axom::detail::getAllocatorID<SPACE>()};
+  };
+  template <typename... Args>
+  Array(CtorArgs args, Args... base_args);
+
   /*!
    * \brief Initialize an Array instance with the given number of elements.
    *
@@ -1090,26 +1100,23 @@ Array<T, DIM, SPACE, StoragePolicy>::Array()
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            int allocator_id)
-  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape)
-  , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id)
-{
-  initialize(detail::packProduct(shape.m_data), detail::packProduct(shape.m_data), false);
-}
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            axom::ArrayStrideOrder rowOrColumn,
                                            int allocator_id)
-  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape,
-                                                           MDMapping<DIM> {shape, rowOrColumn, 1})
-  , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id)
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id},
+          MDMapping<DIM> {shape, rowOrColumn, 1})
 {
-  assert(rowOrColumn == axom::ArrayStrideOrder::ROW || rowOrColumn == axom::ArrayStrideOrder::COLUMN ||
-         (DIM == 1 && rowOrColumn == axom::ArrayStrideOrder::BOTH));
-  initialize(detail::packProduct(shape.m_data), detail::packProduct(shape.m_data), false);
+  if constexpr (DIM > 1)
+  {
+    // An actual stride ordering needs to be specified in the multi-dimensional case.
+    // We can ignore it for 1D.
+    assert(rowOrColumn == axom::ArrayStrideOrder::ROW || rowOrColumn == axom::ArrayStrideOrder::COLUMN);
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -1118,65 +1125,31 @@ template <typename DirType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            const axom::StackArray<DirType, DIM>& slowestDirs,
                                            int allocator_id)
-  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(shape, {shape, slowestDirs, 1})
-  , m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id)
-{
-  initialize(detail::packProduct(shape.m_data), detail::packProduct(shape.m_data), false);
-}
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id}, MDMapping<DIM>{shape, slowestDirs, 1})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(Args... args)
   requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
-  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
-      StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
-  , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
-  , m_arrayOps(m_allocator_id)
-{
-  // Intel hits internal compiler error when casting as part of function call
-  const IndexType tmp_args[] = {static_cast<IndexType>(args)...};
-  assert(detail::allNonNegative(tmp_args));
-  initialize(detail::packProduct(tmp_args), 0);
-}
+  : Array(CtorArgs {.shape = {{static_cast<IndexType>(args)...}}})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, Args... args)
   requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
-  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(
-      StackArray<IndexType, DIM> {{static_cast<IndexType>(args)...}})
-  , m_allocator_id(axom::detail::getAllocatorID<SPACE>())
-  , m_arrayOps(m_allocator_id)
-{
-  // Intel hits internal compiler error when casting as part of function call
-  const IndexType tmp_args[] = {static_cast<IndexType>(args)...};
-  assert(detail::allNonNegative(tmp_args));
-  initialize(detail::packProduct(tmp_args), 0, false);
-}
+  : Array(CtorArgs {.shape = {{static_cast<IndexType>(args)...}}, .default_init = false})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType capacity, int allocator_id)
   requires(DIM == 1)
-  : m_allocator_id(allocator_id)
-  , m_arrayOps(m_allocator_id)
-{
-  // If a memory space has been explicitly set for the Array object, check that
-  // the space of the user-provided allocator matches the explicit space.
-  if(SPACE != MemorySpace::Dynamic && SPACE != axom::detail::getAllocatorSpace(m_allocator_id))
-  {
-#ifdef AXOM_DEBUG
-    std::cerr << "Incorrect allocator ID was provided for an Array object with "
-                 "explicit memory space - using default for space\n";
-#endif
-    m_allocator_id = axom::detail::getAllocatorID<SPACE>();
-    m_arrayOps = OpHelper {m_allocator_id};
-  }
-  initialize(num_elements, capacity);
-}
+  : Array(CtorArgs {.shape = {num_elements}, .capacity = capacity, .allocator_id = allocator_id})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
@@ -1185,9 +1158,25 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                                            IndexType capacity,
                                            int allocator_id)
   requires(DIM == 1)
-  : m_allocator_id(allocator_id)
+  : Array(CtorArgs {.shape = {num_elements},
+                    .capacity = capacity,
+                    .default_init = false,
+                    .allocator_id = allocator_id})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+template <typename... Args>
+Array<T, DIM, SPACE, StoragePolicy>::Array(CtorArgs args, Args... base_args)
+  : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(args.shape, base_args...)
+  , m_allocator_id(args.allocator_id)
   , m_arrayOps(m_allocator_id)
 {
+  if constexpr(DIM > 1)
+  {
+    // If two dimensions are negative, their product could be positive, despite invalid dimensions.
+    assert(detail::allNonNegative(args.shape.m_data));
+  }
   // If a memory space has been explicitly set for the Array object, check that
   // the space of the user-provided allocator matches the explicit space.
   if(SPACE != MemorySpace::Dynamic && SPACE != axom::detail::getAllocatorSpace(m_allocator_id))
@@ -1199,7 +1188,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
     m_allocator_id = axom::detail::getAllocatorID<SPACE>();
     m_arrayOps = OpHelper {m_allocator_id};
   }
-  initialize(num_elements, capacity, false);
+  initialize(detail::packProduct(args.shape.m_data), args.capacity, args.default_init);
 }
 
 //------------------------------------------------------------------------------
