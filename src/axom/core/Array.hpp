@@ -195,6 +195,86 @@ public:
    * \brief Constructs a 1D Array instance with the given number of elements.
    *
    * \param [in] num_elements the number of elements the Array holds.
+   * \param [in] allocator the allocator to use (optional)
+   *
+   * \note Some overloads have an `ArrayOptions::Uninitialized` first parameter.
+   * These are intended for cases where the array data should not be initialized
+   * when memory is allocated, e.g. if the code is known to initialize the data
+   *
+   * \pre num_elements >= 0
+   *
+   * \post capacity() >= size()
+   * \post size() == num_elements
+   * \post getResizeRatio() == DEFAULT_RESIZE_RATIO
+   */
+  Array(IndexType num_elements)
+    requires(DIM == 1);
+
+  /// \overload
+  Array(ArrayOptions::Uninitialized, IndexType num_elements)
+    requires(DIM == 1);
+
+  /// \overload
+  Array(IndexType num_elements, axom::Allocator allocator)
+    requires(DIM == 1);
+
+  /// \overload
+  Array(ArrayOptions::Uninitialized, IndexType num_elements, axom::Allocator allocator)
+    requires(DIM == 1);
+
+  /*!
+   * \brief Constructs a mulit-dimensional Array instance with the given number of elements.
+   *
+   * \param [in] shape the number of elements in each dimension
+   * \param [in] allocator the allocator to use (optional)
+   *
+   * \pre shape[i] >= 0 for i in 0..DIM-1
+   *
+   * \post size() == packProduct(shape)
+   * \post capacity() >= size()
+   * \post getResizeRatio() == DEFAULT_RESIZE_RATIO
+   */
+  Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+        axom::Allocator allocator = axom::Allocator {detail::getAllocatorID<SPACE>()});
+
+  /*!
+   * \brief Construct Array with row- or column-major data ordering.
+   *
+   * \param [in] shape the number of elements in each dimension
+   * \param [in] rowOrColumn data ordering for the dimensions
+   * \param [in] allocator the allocator to use (optional)
+   *
+   * \pre shape[i] >= 0 for i in 0..DIM-1
+   * \pre rowOrColumn must be either ArrayStrideOrder::ROW or
+   * ArrayStrideOrder::COLUMN (or, if DIM is 1, ArrayStrideOrder::BOTH).
+   */
+  Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+        axom::ArrayStrideOrder rowOrColumn,
+        axom::Allocator allocator = axom::Allocator {detail::getAllocatorID<SPACE>()});
+
+  /*!
+   * \brief Construct Array with data ordering specifications.
+   *
+   * Example of 3D Array where j is slowest and i is fastest:
+   *     Array<3, int> ar(
+   *       shape,
+   *       axom::StackArray<axom::IndexType, DIM>{2, 0, 1});
+   *
+   * \param [in] shape the number of elements in each dimension
+   * \param [in] slowestDirs ordering of dimensions
+   * \param [in] allocator the allocator to use (optional)
+   *
+   * \pre slowestDirs must be a permutation of [0 ... DIM-1]
+   */
+  template <typename DirType = axom::IndexType>
+  Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+        const axom::StackArray<DirType, DIM>& slowestDirs,
+        axom::Allocator allocator = axom::Allocator {detail::getAllocatorID<SPACE>()});
+
+  /*!
+   * \brief Constructs a 1D Array instance with the given number of elements.
+   *
+   * \param [in] num_elements the number of elements the Array holds.
    * \param [in] capacity the number of elements to allocate space for.
    * \param [in] allocator_id the ID of the allocator to use (optional)
    *
@@ -215,19 +295,18 @@ public:
    * \post getResizeRatio() == DEFAULT_RESIZE_RATIO
    */
   Array(IndexType num_elements,
-        IndexType capacity = 0,
+        IndexType capacity,
         int allocator_id = axom::detail::getAllocatorID<SPACE>())
     requires(DIM == 1);
 
   /// \overload
   Array(ArrayOptions::Uninitialized,
         IndexType num_elements,
-        IndexType capacity = 0,
+        IndexType capacity,
         int allocator_id = axom::detail::getAllocatorID<SPACE>())
     requires(DIM == 1);
 
-  Array(const axom::StackArray<axom::IndexType, DIM>& shape,
-        int allocator_id = axom::detail::getAllocatorID<SPACE>());
+  Array(const axom::StackArray<axom::IndexType, DIM>& shape, int allocator_id);
 
   /*!
     \brief Construct Array with row- or column-major data ordering.
@@ -237,7 +316,7 @@ public:
   */
   Array(const axom::StackArray<axom::IndexType, DIM>& shape,
         axom::ArrayStrideOrder rowOrColumn,
-        int allocator_id = axom::detail::getAllocatorID<SPACE>());
+        int allocator_id);
 
   /*!
     \brief Construct Array with data ordering specifications.
@@ -252,7 +331,7 @@ public:
   template <typename DirType = axom::IndexType>
   Array(const axom::StackArray<axom::IndexType, DIM>& shape,
         const axom::StackArray<DirType, DIM>& slowestDirs,
-        int allocator_id = axom::detail::getAllocatorID<SPACE>());
+        int allocator_id);
 
   /*!
    * \brief Generic constructor for an Array of arbitrary dimension
@@ -280,9 +359,14 @@ public:
    * \brief Initializer list constructor for a one-dimensional Array
    *
    * \param [in] elems The elements to initialize the array with
-   * \param [in] allocator_id the ID of the allocator to use (optional)
+   * \param [in] allocator the allocator to use (optional)
    */
-  Array(std::initializer_list<T> elems, int allocator_id = axom::detail::getAllocatorID<SPACE>())
+  Array(std::initializer_list<T> elems,
+        axom::Allocator allocator = axom::Allocator {detail::getAllocatorID<SPACE>()})
+    requires(DIM == 1);
+
+  /// \overload
+  Array(std::initializer_list<T> elems, int allocator_id)
     requires(DIM == 1);
 
   /*! 
@@ -330,6 +414,14 @@ public:
    * \note The specified allocator ID must be compatible with the memory space
    *  of the new Array.
    */
+  template <typename OtherArrayType>
+  Array(const ArrayBase<T, DIM, OtherArrayType>& other, axom::Allocator allocator);
+
+  /// \overload
+  template <typename OtherArrayType>
+  Array(const ArrayBase<const T, DIM, OtherArrayType>& other, axom::Allocator allocator);
+
+  /// \overload
   template <typename OtherArrayType>
   Array(const ArrayBase<T, DIM, OtherArrayType>& other, int allocator_id);
 
@@ -1098,6 +1190,70 @@ Array<T, DIM, SPACE, StoragePolicy>::Array()
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements)
+  requires(DIM == 1)
+  : Array(CtorArgs {.shape = {num_elements}})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, IndexType num_elements)
+  requires(DIM == 1)
+  : Array(CtorArgs {.shape = {num_elements}, .default_init = false})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, axom::Allocator allocator)
+  requires(DIM == 1)
+  : Array(CtorArgs {.shape = {num_elements}, .allocator_id = allocator.getID()})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
+                                           IndexType num_elements,
+                                           axom::Allocator allocator)
+  requires(DIM == 1)
+  : Array(CtorArgs {.shape = {num_elements}, .default_init = false, .allocator_id = allocator.getID()})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+                                           axom::Allocator allocator)
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+                                           axom::ArrayStrideOrder rowOrColumn,
+                                           axom::Allocator allocator)
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
+          MDMapping<DIM> {shape, rowOrColumn, 1})
+{
+  if constexpr(DIM > 1)
+  {
+    // An actual stride ordering needs to be specified in the multi-dimensional case.
+    // We can ignore it for 1D.
+    assert(rowOrColumn == axom::ArrayStrideOrder::ROW ||
+           rowOrColumn == axom::ArrayStrideOrder::COLUMN);
+  }
+}
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+template <typename DirType>
+Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
+                                           const axom::StackArray<DirType, DIM>& slowestDirs,
+                                           axom::Allocator allocator)
+  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
+          MDMapping<DIM> {shape, slowestDirs, 1})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            int allocator_id)
   : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id})
@@ -1191,6 +1347,17 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(CtorArgs args, Args... base_args)
     m_arrayOps = OpHelper {m_allocator_id};
   }
   initialize(detail::packProduct(args.shape.m_data), args.capacity, args.default_init);
+}
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+Array<T, DIM, SPACE, StoragePolicy>::Array(std::initializer_list<T> elems, axom::Allocator allocator)
+  requires(DIM == 1)
+  : m_allocator_id(allocator.getID())
+  , m_arrayOps(m_allocator_id)
+{
+  const IndexType num_elems = static_cast<IndexType>(elems.size());
+  initialize_from_other(elems.begin(), num_elems, 1 /* stride */, MemorySpace::Dynamic, true);
 }
 
 //------------------------------------------------------------------------------
@@ -1298,9 +1465,9 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherAr
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename OtherArrayType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<T, DIM, OtherArrayType>& other,
-                                           int allocatorId)
+                                           axom::Allocator allocator)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
-  , m_allocator_id(allocatorId)
+  , m_allocator_id(allocator.getID())
   , m_arrayOps(m_allocator_id)
 {
   int src_allocator = static_cast<const OtherArrayType&>(other).getAllocatorID();
@@ -1316,9 +1483,9 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<T, DIM, OtherArrayTyp
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename OtherArrayType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherArrayType>& other,
-                                           int allocatorId)
+                                           axom::Allocator allocator)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(other)
-  , m_allocator_id(allocatorId)
+  , m_allocator_id(allocator.getID())
   , m_arrayOps(m_allocator_id)
 {
   int src_allocator = static_cast<const OtherArrayType&>(other).getAllocatorID();
@@ -1329,6 +1496,22 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherAr
                         axom::detail::getAllocatorSpace(src_allocator),
                         true);
 }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+template <typename OtherArrayType>
+Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<T, DIM, OtherArrayType>& other,
+                                           int allocatorId)
+  : Array(other, axom::Allocator {allocatorId})
+{ }
+
+//------------------------------------------------------------------------------
+template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
+template <typename OtherArrayType>
+Array<T, DIM, SPACE, StoragePolicy>::Array(const ArrayBase<const T, DIM, OtherArrayType>& other,
+                                           int allocatorId)
+  : Array(other, axom::Allocator {allocatorId})
+{ }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
