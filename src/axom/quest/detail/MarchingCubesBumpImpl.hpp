@@ -47,6 +47,7 @@
 #include "axom/bump/views/dispatch_coordset.hpp"
 #include "axom/bump/views/dispatch_topology.hpp"
 #include "axom/bump/views/Shapes.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
@@ -360,6 +361,14 @@ private:
   {
     AXOM_ANNOTATE_SCOPE("MarchingCubesBumpImpl::attachCrossingSelectedZonesOption");
 
+    namespace bumpviews = axom::bump::views;
+    if(!bumpviews::hasCompatibleMemory<ExecSpace>(topologyView))
+    {
+      SLIC_ERROR("MarchingCubes Bump topology '"
+                 << m_topologyName << "' is not compatible with the execution space.");
+      return false;
+    }
+
     const conduit::Node& n_topo =
       m_dom->fetch_existing(axom::fmt::format("topologies/{}", m_topologyName));
     const conduit::Node& n_field =
@@ -368,6 +377,12 @@ private:
     axom::bump::utilities::validateVertexFieldIndexing(n_topo, n_field, m_fcnFieldName);
     const auto fieldView =
       axom::bump::utilities::make_array_view<double>(n_field.fetch_existing("values"));
+    if(!bumpviews::hasCompatibleMemory<ExecSpace>(fieldView))
+    {
+      SLIC_ERROR("MarchingCubes Bump function field '"
+                 << m_fcnFieldName << "' is not compatible with the execution space.");
+      return false;
+    }
 
     if(m_maskFieldName.empty())
     {
@@ -386,6 +401,12 @@ private:
       const auto maskIndexing = axom::bump::makeElementFieldIndexing(topologyView, n_mask);
       const auto maskView =
         axom::bump::utilities::make_array_view<int>(n_mask.fetch_existing("values"));
+      if(!bumpviews::hasCompatibleMemory<ExecSpace>(maskView))
+      {
+        SLIC_ERROR("MarchingCubes Bump mask field '"
+                   << m_maskFieldName << "' is not compatible with the execution space.");
+        return false;
+      }
       const int maskVal = m_maskVal;
       selectCrossingZones(
         topologyView,

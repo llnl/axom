@@ -1206,6 +1206,43 @@ TEST(quest_marching_cubes_bump, single_masked_quad)
     runAndVerify<2>(mesh, plane, 0.0, policy, "fcn", false, 1.e-6, "mask", 7);
   });
 }
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
+TEST(quest_marching_cubes_bump, reject_host_arrays_before_device_preselection)
+{
+  namespace quest = axom::quest;
+  #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+  constexpr auto policy = RuntimePolicy::cuda;
+  #else
+  constexpr auto policy = RuntimePolicy::hip;
+  #endif
+
+  conduit::Node host_mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(host_mesh, 1, plane, "fcn");
+  mctest::addCellField<2>(host_mesh, [](int, int, int) { return 7; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(host_mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+  const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+  for(const auto* path :
+      {"topologies/mesh/elements/connectivity", "fields/fcn/values", "fields/mask/values"})
+  {
+    SCOPED_TRACE(path);
+    conduit::Node mesh;
+    copyBlueprintToPolicy(mesh, host_mesh, policy, allocator_id);
+    mesh.fetch_existing(path).set_external(host_mesh.fetch_existing(path));
+
+    quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+    mc.setBackend(quest::MarchingCubesBackend::bump);
+    mc.setMesh(mesh, "mesh", "mask");
+    mc.setMaskValue(7);
+    mc.setFunctionField("fcn");
+
+    axom::slic::ScopedAbortToThrow abort_guard;
+    EXPECT_THROW(mc.computeIsocontour(2.0), axom::slic::SlicAbortException);
+  }
+}
+#endif
 TEST(quest_marching_cubes_bump, single_crossing_cell_2d)
 {
   forEachEnabledPolicy([](RuntimePolicy policy) { test_single_crossing_cell<2>(policy); });

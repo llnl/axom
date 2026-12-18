@@ -7,6 +7,8 @@
 #pragma once
 
 #include "axom/core.hpp"
+#include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include <conduit/conduit.hpp>
 
@@ -131,6 +133,12 @@ protected:
   template <typename ZonesViewType>
   void buildSelectedZones(ZonesViewType zones_view, axom::IndexType nzones)
   {
+    if(!views::hasCompatibleMemory<ExecSpace>(zones_view))
+    {
+      SLIC_ERROR("Input '" << m_selectionKey << "' is not compatible with the execution space.");
+      return;
+    }
+
     m_selectedZones = axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized(),
                                                    zones_view.size(),
                                                    zones_view.size(),
