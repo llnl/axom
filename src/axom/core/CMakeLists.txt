@@ -153,7 +153,9 @@ axom_add_library(NAME        core
                  )
 
 # Set file back to C++ due to nvcc compiler error
-set_source_files_properties(utilities/System.cpp PROPERTIES LANGUAGE CXX)
+if ("${CMAKE_CUDA_COMPILER}" MATCHES "nvcc")
+    set_source_files_properties(utilities/System.cpp PROPERTIES LANGUAGE CXX)
+endif()
 
 # Basic includes that should be inherited to all Axom targets
 target_include_directories(core PUBLIC 
