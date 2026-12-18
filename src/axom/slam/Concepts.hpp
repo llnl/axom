@@ -38,9 +38,16 @@ using position_t = typename model_t<T>::PositionType;
 template <typename T>
 using element_t = typename model_t<T>::ElementType;
 
-/// Integer arguments may be unsigned, but cannot be Boolean.
 template <typename T>
-concept PositionValueLike = std::integral<model_t<T>> && !std::same_as<model_t<T>, bool>;
+concept BooleanOrCharacter =
+  std::same_as<T, bool> || std::same_as<T, char> || std::same_as<T, wchar_t> ||
+  std::same_as<T, char8_t> || std::same_as<T, char16_t> || std::same_as<T, char32_t>;
+
+/// A statically typed integer value, which may be unsigned.
+/// These are the types std::in_range accepts, so the value can be checked against a position type.
+/// Convert enums, wrapper classes and dynamically typed values to an integer type first.
+template <typename T>
+concept PositionValueLike = std::integral<model_t<T>> && !BooleanOrCharacter<model_t<T>>;
 
 // A prvalue of the requested type initializes the result directly,
 // even when the type cannot be copied or moved. Keep references distinct from values.

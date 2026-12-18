@@ -29,6 +29,7 @@
 #include "axom/slam/Concepts.hpp"
 #include "axom/slam/RangeSet.hpp"
 #include "axom/slam/IndirectionSet.hpp"
+#include "axom/slam/detail/SizeChecks.hpp"
 
 #include <concepts>
 #include <type_traits>
@@ -38,9 +39,10 @@ namespace axom::slam
 {
 namespace detail
 {
-// Factories use the exact position type to instantiate the set's scalar policies.
+// Factories use the exact position type to instantiate the set's scalar policies
+// and to check sizes and bounds.
 template <typename T>
-concept SetFactoryPosition = PositionLike<T> && std::same_as<T, model_t<T>>;
+concept SetFactoryPosition = RangeCheckedPosition<T> && std::same_as<T, model_t<T>>;
 
 // Match NoIndirection's explicit cast, including casts to scoped enums.
 template <typename Element, typename Position>
@@ -49,10 +51,15 @@ concept RangeElementFor =
 }  // namespace detail
 
 /// \name Set construction helpers
-/// \brief Supply an unqualified signed position type as the first template argument or use DefaultPositionType.
-/// Sizes and bounds accept non-Boolean integral arguments, including unsigned counts.
-/// \pre Sizes must be nonnegative. Bounds and sizes, including the difference
-/// between the upper and lower bounds, must be representable by PosType.
+/// \brief Supply an unqualified signed integer position type as the first template argument
+/// or use DefaultPositionType. Character types cannot be position types here.
+/// Sizes and bounds are signed or unsigned integers. Boolean, character, floating-point
+/// and enumeration arguments are rejected, as are class types that convert to an integer.
+/// Convert such values to an integer type before the call.
+///
+/// Sizes must be nonnegative and an upper bound cannot be less than its lower bound.
+/// Sizes and bounds, including the number of elements between two bounds, must be
+/// representable by PosType. The helpers report a violation as an error in all build types.
 /// \{
 
 /*!
@@ -64,7 +71,8 @@ template <detail::SetFactoryPosition PosType = DefaultPositionType, typename Ele
   requires detail::RangeElementFor<ElemType, PosType>
 RangeSet<PosType, ElemType> make_range_set(detail::PositionValueLike auto size)
 {
-  return RangeSet<PosType, ElemType>(static_cast<PosType>(size));
+  return RangeSet<PosType, ElemType>(
+    detail::checkedCount<PosType>(size, "slam::make_range_set size"));
 }
 
 /*!
@@ -78,7 +86,11 @@ template <detail::SetFactoryPosition PosType = DefaultPositionType, typename Ele
 RangeSet<PosType, ElemType> make_range_set(detail::PositionValueLike auto lower,
                                            detail::PositionValueLike auto upper)
 {
-  return RangeSet<PosType, ElemType>(static_cast<PosType>(lower), static_cast<PosType>(upper));
+  using SetType = RangeSet<PosType, ElemType>;
+  const PosType first = detail::checkedPosition<PosType>(lower, "slam::make_range_set lower bound");
+  const PosType last = detail::checkedPosition<PosType>(upper, "slam::make_range_set upper bound");
+  const PosType count = detail::checkedRangeSize<PosType>(first, last, "slam::make_range_set");
+  return SetType(typename SetType::SetBuilder().size(count).offset(first));
 }
 
 /*!
@@ -94,7 +106,9 @@ template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
 ArrayViewIndirectionSet<PosType, T> make_indirection_set(axom::ArrayView<T> view)
 {
   using SetType = ArrayViewIndirectionSet<PosType, T>;
-  return SetType(typename SetType::SetBuilder().size(static_cast<PosType>(view.size())).data(view));
+  const PosType count =
+    detail::checkedCount<PosType>(view.size(), "slam::make_indirection_set view size");
+  return SetType(typename SetType::SetBuilder().size(count).data(view));
 }
 
 /*!
@@ -111,7 +125,9 @@ template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
 VectorIndirectionSet<PosType, T> make_indirection_set(std::vector<T>& vec)
 {
   using SetType = VectorIndirectionSet<PosType, T>;
-  return SetType(typename SetType::SetBuilder().size(static_cast<PosType>(vec.size())).data(&vec));
+  const PosType count =
+    detail::checkedCount<PosType>(vec.size(), "slam::make_indirection_set vector size");
+  return SetType(typename SetType::SetBuilder().size(count).data(&vec));
 }
 
 /*!
@@ -153,7 +169,8 @@ template <detail::SetFactoryPosition PosType = DefaultPositionType, typename T>
 CArrayIndirectionSet<PosType, T> make_indirection_set(T* data, detail::PositionValueLike auto size)
 {
   using SetType = CArrayIndirectionSet<PosType, T>;
-  return SetType(typename SetType::SetBuilder().size(static_cast<PosType>(size)).data(data));
+  const PosType count = detail::checkedCount<PosType>(size, "slam::make_indirection_set size");
+  return SetType(typename SetType::SetBuilder().size(count).data(data));
 }
 
 /// \}
