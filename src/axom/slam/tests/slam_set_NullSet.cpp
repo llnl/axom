@@ -55,7 +55,7 @@ TEST(slam_set_nullset, element_access_always_fails)
   const axom::slam::Set<>& base = empty;
 
   axom::slic::ScopedAbortToThrow abort_guard;
-  EXPECT_THROW(base.at(0), axom::slic::SlicAbortException);
+  EXPECT_THROW(static_cast<void>(base.at(0)), axom::slic::SlicAbortException);
   EXPECT_THROW(empty[0], axom::slic::SlicAbortException);
 }
 
