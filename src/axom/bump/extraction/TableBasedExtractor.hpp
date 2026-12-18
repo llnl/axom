@@ -1698,16 +1698,14 @@ private:
 #endif
     {
       AXOM_ANNOTATE_SCOPE("build");
-      const auto origSize = nodeData.m_originalIdsView.size();
 
       const TopologyView deviceTopologyView(m_topologyView);
       const auto selectedZonesView = selectedZones.view();
       axom::for_all<ExecSpace>(selectedZonesView.size(), [=] AXOM_HOST_DEVICE(axom::IndexType szIndex) {
-        // Force capture outside the if constexpr branches.
-        (void)nodeData;
         // If there are no fragments, return from lambda.
         if(fragmentData.m_fragmentsView[szIndex] == 0) return;
 
+        const auto origSize = nodeData.m_originalIdsView.size();
         const auto zoneIndex = selectedZonesView[szIndex];
         const auto zone = deviceTopologyView.zone(zoneIndex);
 
