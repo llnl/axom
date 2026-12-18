@@ -139,6 +139,11 @@ public:
                                                ArrayStrideOrder arrayStrideOrder,
                                                T fastestStrideLength = 1)
   {
+    if constexpr(DIM == 1)
+    {
+      // array stride order is always both
+      arrayStrideOrder = ArrayStrideOrder::BOTH;
+    }
     assert(arrayStrideOrder == ArrayStrideOrder::COLUMN || arrayStrideOrder == ArrayStrideOrder::ROW ||
            (DIM == 1 && arrayStrideOrder == ArrayStrideOrder::BOTH));
     assert(fastestStrideLength > 0);
