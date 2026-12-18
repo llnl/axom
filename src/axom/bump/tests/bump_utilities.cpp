@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/bump.hpp"
+#include "axom/bump/SelectedZones.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/tests/blueprint_testing_data_helpers.hpp"
 #include "axom/bump/tests/blueprint_testing_helpers.hpp"
@@ -646,6 +647,22 @@ TEST(bump_utilities, copy_single_cell_arrays)
   conduit::Node info;
   EXPECT_FALSE(mesh.diff(copied, info)) << info.to_yaml();
 }
+
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
+TEST(bump_utilities, selected_zones_reject_host_source_for_device)
+{
+  #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+  using ExecSpace = cuda_exec;
+  #else
+  using ExecSpace = hip_exec;
+  #endif
+
+  conduit::Node options;
+  options["selectedZones"].set(std::vector<axom::IndexType> {0});
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW((bump::SelectedZones<ExecSpace> {1, options}), axom::slic::SlicAbortException);
+}
+#endif
 
 TEST(bump_utilities, fill_from_node_lengths)
 {
