@@ -955,6 +955,14 @@ void test_validate_vertex_field_indexing_memory()
                                                      deviceMesh["fields/vert_vals"],
                                                      "vert_vals"));
 
+  const auto& host_dims = hostMesh.fetch_existing("topologies/mesh/elements/dims");
+  auto& mixed_dims = deviceMesh.fetch_existing("topologies/mesh/elements/dims");
+  mixed_dims["j"].set_external(host_dims.fetch_existing("j"));
+  mixed_dims["offsets"].set_external(host_dims.fetch_existing("offsets"));
+  EXPECT_NO_THROW(utils::validateVertexFieldIndexing(deviceMesh["topologies/mesh"],
+                                                     deviceMesh["fields/vert_vals"],
+                                                     "vert_vals"));
+
   // Shift the field's k-offset, then copy the bad metadata to ExecSpace memory.
   conduit::index_t* offsets = hostMesh["fields/vert_vals/offsets"].value();
   offsets[2] += 1;
