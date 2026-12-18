@@ -672,8 +672,9 @@ if(CONDUIT_FOUND AND AXOM_ENABLE_BUMP)
         unset(_mc_nranks)
 
         # The zero contour crosses both quads in the small 2D mesh.
-        add_marching_cubes_tests(bump unstructured_2D
-            "${CMAKE_CURRENT_SOURCE_DIR}/mc_uquad.root" fcn 0 1 2)
+        # TODO: Add this mesh to axom_data
+        #add_marching_cubes_tests(bump unstructured_2D
+        #    "${CMAKE_CURRENT_SOURCE_DIR}/mc_uquad.root" fcn 0 1 2)
 
         # Unstructured hex mesh
         add_marching_cubes_tests(bump unstructured_3D
