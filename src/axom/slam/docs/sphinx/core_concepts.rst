@@ -29,8 +29,9 @@ Sets model mesh entities such as vertices, zones, materials or refinement levels
 Ordered sets associate each entity with a position so Slam code can iterate
 and index efficiently.
 
-Use ``RangeSet`` for contiguous ranges. Use ``ArraySet`` or ``ArrayViewSet``
-when set elements are stored in Axom buffers.
+Use ``RangeSet`` for contiguous ranges. For elements stored in an Axom buffer,
+use ``ArrayIndirectionSet`` to bind an array object or ``ArrayViewIndirectionSet``
+to bind a view of its storage. Both sets borrow their elements.
 
 .. Future
    Discuss different indexing schemes for ProductSets

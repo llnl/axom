@@ -29,8 +29,10 @@ set(slam_headers
     Concepts.hpp
     FieldRegistry.hpp
     ModularInt.hpp
+    Ranges.hpp
     Traits.hpp
     Utilities.hpp
+    detail/SizeChecks.hpp
 
     #SRM policies
     policies/CardinalityPolicies.hpp
@@ -102,7 +104,8 @@ axom_add_library(
     FOLDER      axom/slam )
 
 axom_write_unified_header(NAME    slam
-                          HEADERS ${slam_headers} )
+                          HEADERS ${slam_headers}
+                          EXCLUDE Ranges.hpp )
 
 axom_install_component(NAME    slam
                        HEADERS ${slam_headers} )

@@ -54,6 +54,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 
 ### Removed
+- Slam removes the duplicate set aliases introduced in v0.15.0. Replace `slam::ArraySet<P, E>`
+  with `slam::ArrayIndirectionSet<P, E>` and `slam::ArrayViewSet<P, E>` with
+  `slam::ArrayViewIndirectionSet<P, E>` from `axom/slam/IndirectionSet.hpp`.
 
 ### Deprecated
 

@@ -13,6 +13,7 @@
  *
  */
 
+#include "axom/core/utilities/Abort.hpp"
 #include "axom/slic.hpp"
 #include "axom/slam/Set.hpp"
 
@@ -21,7 +22,10 @@ namespace axom::slam
 /**
  * \class NullSet
  *
- * \brief An indexed set (a tuple) of entities in a simulation
+ * \brief An empty set with no valid element positions.
+ *
+ * Element access always fails. The element type need not be default
+ * constructible or convertible from a position.
  */
 template <typename PosType = slam::DefaultPositionType, typename ElemType = slam::DefaultElementType>
 class NullSet : public Set<PosType, ElemType>
@@ -34,22 +38,23 @@ public:
 public:
   NullSet() { }
 
-  AXOM_HOST_DEVICE inline PositionType size() const { return PositionType(); }
+  AXOM_HOST_DEVICE inline PositionType size() const override { return PositionType(); }
 
-  inline ElementType at(PositionType pos) const
+  [[noreturn]] ElementType at(PositionType pos) const override
   {
     verifyPosition(pos);
-    return PositionType();
+    // SLIC can be configured to log an error and continue.
+    axom::utilities::processAbort();
   }
 
   inline ElementType operator[](PositionType pos) const { return at(pos); }
 
-  inline bool isSubset() const { return false; }
+  inline bool isSubset() const override { return false; }
   const ParentSet* parentSet() const { return this; }
 
-  bool isValid(bool AXOM_UNUSED_PARAM(verboseOutput) = false) const { return true; }
+  bool isValid(bool AXOM_UNUSED_PARAM(verboseOutput) = false) const override { return true; }
 
-  AXOM_HOST_DEVICE bool empty() const { return true; }
+  AXOM_HOST_DEVICE bool empty() const override { return true; }
 
   // TODO: Do we need to add iterator stubs here to satisfy some interface?
   //       The result will be invalid, but it may be useful to get the code
@@ -59,11 +64,9 @@ public:
   // iterator_pair range();
 
 private:
-  void verifyPosition(AXOM_MAYBE_UNUSED PositionType pos) const
+  void verifyPosition(PositionType pos) const override
   {
-    SLIC_ASSERT_MSG(false,
-                    "Subscripting on NullSet is never valid."
-                      << "\n\tAttempted to access item at index " << pos << ".");
+    SLIC_ERROR("NullSet has no elements. Cannot access position " << pos << ".");
   }
 };
 

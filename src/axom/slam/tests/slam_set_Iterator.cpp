@@ -17,6 +17,7 @@
  * b) Add your type to the MyTypes alias below
  */
 
+#include <concepts>
 #include <iterator>
 #include <vector>
 
@@ -228,15 +229,7 @@ TYPED_TEST(OrderedSetIteratorTester, const_set)
 
   const SetType set = this->getSet();
 
-  // cannot create (non-const) iterator from const Set
-  {
-    // Note: Uncommenting the following line generates a compiler error
-    //   error: no viable conversion from 'OrderedSetIterator<[...], true>'
-    //                                 to 'OrderedSetIterator<[...], false>
-    //  (where the bool param indicates whether the iterator is const or not)
-
-    // typename SetType::iterator invalid = set.begin();
-  }
+  static_assert(!std::convertible_to<decltype(set.begin()), typename SetType::iterator>);
 
   // check equality of const iterators
   {
@@ -307,8 +300,7 @@ TYPED_TEST(OrderedSetIteratorTester, equality_const_and_non_const)
     EXPECT_NE(e1, b1);
   }
 
-  // mix const and non-const iterators to non-const set
-  // TODO: Re-enable this
+  // Mix const and non-const iterators to the same set.
   {
     iterator b1 = set.begin();
     iterator e1 = set.end();
@@ -316,15 +308,15 @@ TYPED_TEST(OrderedSetIteratorTester, equality_const_and_non_const)
     const_iterator b2 = set.begin();
     const_iterator b3 = set.begin();
 
-    //EXPECT_EQ(b1, b2);
-    //EXPECT_EQ(b2, b1);
+    EXPECT_EQ(b1, b2);
+    EXPECT_EQ(b2, b1);
     EXPECT_EQ(b2, b3);
 
     EXPECT_NE(b1, e1);
     EXPECT_NE(e1, b1);
 
-    //EXPECT_NE(b2, e1);
-    //EXPECT_NE(e1, b2);
+    EXPECT_NE(b2, e1);
+    EXPECT_NE(e1, b2);
   }
 }
 
