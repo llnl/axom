@@ -105,7 +105,7 @@ std::string formatLayout(const Indexing& indexing)
 
 // Compare a vertex field's resolved layout with the structured topology's node layout.
 template <int NDIMS>
-std::string structuredVertexFieldError(const conduit::Node& n_hostDims,
+std::string structuredVertexFieldError(const conduit::Node& n_dims,
                                        const conduit::Node& n_field,
                                        const std::string& fieldName)
 {
@@ -117,10 +117,10 @@ std::string structuredVertexFieldError(const conduit::Node& n_hostDims,
   LogicalIndex nodeDims;
   for(int d = 0; d < NDIMS; d++)
   {
-    nodeDims[d] = n_hostDims.fetch_existing(axes[d]).to_index_t() + 1;
+    nodeDims[d] = hostRead<conduit::index_t>(n_dims.fetch_existing(axes[d])) + 1;
   }
   Indexing topoLayout(nodeDims);
-  if(auto error = axom::bump::detail::trySetLayoutFromNode(n_hostDims, topoLayout); !error.empty())
+  if(auto error = axom::bump::detail::trySetLayoutFromNode(n_dims, topoLayout); !error.empty())
   {
     return error;
   }
@@ -183,19 +183,15 @@ std::string vertexFieldIndexingError(const conduit::Node& n_topology,
     return {};
   }
 
-  // Copy dimensions to the host because the topology may reside in device memory.
-  conduit::Node n_host;
-  conduit::Node& n_hostDims = n_host[n_dims.path()];
-  axom::bump::utilities::copy<axom::SEQ_EXEC>(n_hostDims, n_dims);
-  if(n_hostDims.has_child("k"))
+  if(n_dims.has_child("k"))
   {
-    return structuredVertexFieldError<3>(n_hostDims, n_field, fieldName);
+    return structuredVertexFieldError<3>(n_dims, n_field, fieldName);
   }
-  if(n_hostDims.has_child("j"))
+  if(n_dims.has_child("j"))
   {
-    return structuredVertexFieldError<2>(n_hostDims, n_field, fieldName);
+    return structuredVertexFieldError<2>(n_dims, n_field, fieldName);
   }
-  return structuredVertexFieldError<1>(n_hostDims, n_field, fieldName);
+  return structuredVertexFieldError<1>(n_dims, n_field, fieldName);
 }
 
 void validateVertexFieldIndexing(const conduit::Node& n_topology,
