@@ -150,6 +150,7 @@ public:
                     "MarchingCubes mask field is missing a values node.");
       SLIC_ERROR_IF(!n_mask.fetch_existing("values").dtype().is_int32(),
                     "MarchingCubes mask field values must be int32.");
+      validateFieldTopology(m_maskFieldName, "mask field");
     }
 
     const conduit::Node& n_topo =
@@ -167,6 +168,7 @@ public:
     {
       validateFieldIsFloat64(axom::fmt::format("fields/{}/values", m_fcnFieldName),
                              "function field");
+      validateFieldTopology(m_fcnFieldName, "function field");
     }
     if(topoType == "unstructured")
     {
@@ -200,6 +202,7 @@ public:
     {
       validateFieldIsFloat64(axom::fmt::format("fields/{}/values", m_fcnFieldName),
                              "function field");
+      validateFieldTopology(m_fcnFieldName, "function field");
     }
   }
 
@@ -221,6 +224,33 @@ public:
                                     what,
                                     path,
                                     n.dtype().name()));
+  }
+
+  /*!
+   * @brief Validate that an existing field references the contoured topology.
+   * @param[in] fieldName Name of the field within the cached input domain.
+   * @param[in] what Description of the field used in error messages.
+   *
+   * Crossing selection uses the contoured topology, and CutField resolves the topology
+   * from the function field, so both must name the same topology.
+   */
+  void validateFieldTopology(const std::string& fieldName, const char* what) const
+  {
+    const std::string path = axom::fmt::format("fields/{}", fieldName);
+    if(m_dom == nullptr || !m_dom->has_path(path))
+    {
+      return;  // The caller checks for missing fields.
+    }
+    const conduit::Node& n_field = m_dom->fetch_existing(path);
+    const std::string topology =
+      n_field.has_child("topology") ? axom::quest::util::fieldTopology(n_field) : std::string();
+    SLIC_ERROR_IF(topology != m_topologyName,
+                  axom::fmt::format("MarchingCubes {} '{}' references topology '{}', "
+                                    "but the contoured topology is '{}'.",
+                                    what,
+                                    fieldName,
+                                    topology,
+                                    m_topologyName));
   }
 
   void setContourValue(double contourVal) override { m_contourVal = contourVal; }
@@ -361,11 +391,8 @@ private:
   {
     AXOM_ANNOTATE_SCOPE("MarchingCubesBumpImpl::attachCrossingSelectedZonesOption");
 
-    namespace bumpviews = axom::bump::views;
-    if(!bumpviews::hasCompatibleMemory<ExecSpace>(topologyView))
+    if(!isAccessible(topologyView, "topology", m_topologyName))
     {
-      SLIC_ERROR("MarchingCubes Bump topology '"
-                 << m_topologyName << "' is not compatible with the execution space.");
       return false;
     }
 
@@ -377,10 +404,8 @@ private:
     axom::bump::utilities::validateVertexFieldIndexing(n_topo, n_field, m_fcnFieldName);
     const auto fieldView =
       axom::bump::utilities::make_array_view<double>(n_field.fetch_existing("values"));
-    if(!bumpviews::hasCompatibleMemory<ExecSpace>(fieldView))
+    if(!isAccessible(fieldView, "function field", m_fcnFieldName))
     {
-      SLIC_ERROR("MarchingCubes Bump function field '"
-                 << m_fcnFieldName << "' is not compatible with the execution space.");
       return false;
     }
 
@@ -401,10 +426,8 @@ private:
       const auto maskIndexing = axom::bump::makeElementFieldIndexing(topologyView, n_mask);
       const auto maskView =
         axom::bump::utilities::make_array_view<int>(n_mask.fetch_existing("values"));
-      if(!bumpviews::hasCompatibleMemory<ExecSpace>(maskView))
+      if(!isAccessible(maskView, "mask field", m_maskFieldName))
       {
-        SLIC_ERROR("MarchingCubes Bump mask field '"
-                   << m_maskFieldName << "' is not compatible with the execution space.");
         return false;
       }
       const int maskVal = m_maskVal;
@@ -424,6 +447,25 @@ private:
       n_options["selectedZones"].set_external(crossingZones.data(), crossingZones.size());
     }
     return !crossingZones.empty();
+  }
+
+  /*!
+   * @brief Report an error if \a view is not accessible from \c ExecSpace.
+   *
+   * Crossing selection reads these views before CutField checks its inputs.
+   *
+   * @return True if \c ExecSpace can access the view's memory.
+   */
+  template <typename ViewType>
+  static bool isAccessible(const ViewType& view, const char* what, const std::string& name)
+  {
+    const bool accessible = axom::bump::views::hasCompatibleMemory<ExecSpace>(view);
+    SLIC_ERROR_IF(!accessible,
+                  axom::fmt::format("MarchingCubes Bump {} '{}' is not compatible with the "
+                                    "execution space.",
+                                    what,
+                                    name));
+    return accessible;
   }
 
   /*!
