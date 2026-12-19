@@ -1206,6 +1206,42 @@ TEST(quest_marching_cubes_bump, single_masked_quad)
     runAndVerify<2>(mesh, plane, 0.0, policy, "fcn", false, 1.e-6, "mask", 7);
   });
 }
+TEST(quest_marching_cubes_bump, reject_fields_on_another_topology)
+{
+  namespace quest = axom::quest;
+
+  // Add a second topology on a shifted coordset so a field can name it.
+  conduit::Node host_mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(host_mesh, 2, plane, "fcn");
+  mctest::addCellField<2>(host_mesh, [](int, int, int) { return 7; }, "mask");
+  host_mesh["coordsets/other_coords"].set(host_mesh["coordsets/coords"]);
+  host_mesh["topologies/other"].set(host_mesh["topologies/mesh"]);
+  host_mesh["topologies/other/coordset"] = "other_coords";
+
+  forEachEnabledPolicy([&](RuntimePolicy policy) {
+    const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+    for(const auto* field : {"fcn", "mask"})
+    {
+      SCOPED_TRACE(field);
+      conduit::Node moved = host_mesh;
+      moved[axom::fmt::format("fields/{}/topology", field)] = "other";
+      // Device policies also check that the reference is read from device memory.
+      conduit::Node mesh;
+      copyBlueprintToPolicy(mesh, moved, policy, allocator_id);
+
+      quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+      mc.setBackend(quest::MarchingCubesBackend::bump);
+      axom::slic::ScopedAbortToThrow abort_guard;
+      EXPECT_THROW(
+        {
+          mc.setMesh(mesh, "mesh", "mask");
+          mc.setFunctionField("fcn");
+        },
+        axom::slic::SlicAbortException);
+    }
+  });
+}
 #if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
 TEST(quest_marching_cubes_bump, reject_host_arrays_before_device_preselection)
 {

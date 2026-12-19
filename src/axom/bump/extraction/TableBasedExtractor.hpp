@@ -838,7 +838,12 @@ public:
     const auto makeIndexArray = [allocatorID](IndexType size) {
       return axom::Array<IndexType>(axom::ArrayOptions::Uninitialized(), size, size, allocatorID);
     };
-    auto blendGroups = makeIndexArray(nzones);
+    // Edge-only builders scan these counts in place with a wider type.
+    using GroupCount = typename BlendGroupBuilderType::GroupCount;
+    axom::Array<GroupCount> blendGroups(axom::ArrayOptions::Uninitialized(),
+                                        nzones,
+                                        nzones,
+                                        allocatorID);
     auto blendGroupOffsets = makeIndexArray(nzones);
     // For edge pairs the data length and offset are twice the group count and offset.
     axom::Array<IndexType> blendGroupsLen, blendOffset;
