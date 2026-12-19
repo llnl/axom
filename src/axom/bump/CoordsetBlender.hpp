@@ -19,9 +19,7 @@
 
 #include <conduit/conduit.hpp>
 
-namespace axom
-{
-namespace bump
+namespace axom::bump
 {
 /*!
  * \accelerated
@@ -114,8 +112,8 @@ public:
     axom::for_all<ExecSpace>(blendSize, [=] AXOM_HOST_DEVICE(axom::IndexType bgid) {
       // Get the blend group index we want.
       const auto selectedIndex = SelectionPolicy::selectedIndex(deviceBlend, bgid);
-      const auto start = deviceBlend.m_blendGroupStartView[selectedIndex];
-      const auto nValues = deviceBlend.m_blendGroupSizesView[selectedIndex];
+      const auto start = deviceBlend.groupStart(selectedIndex);
+      const auto nValues = deviceBlend.groupSize(selectedIndex);
       const auto destIndex = bgid + origSize;
 
       VectorType blended {};
@@ -126,7 +124,7 @@ public:
       }
       else
       {
-        const auto end = start + deviceBlend.m_blendGroupSizesView[selectedIndex];
+        const auto end = start + nValues;
         // Blend points for this blend group.
         for(IndexType i = start; i < end; i++)
         {
@@ -145,5 +143,4 @@ public:
   }
 };
 
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump

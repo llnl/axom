@@ -11,25 +11,27 @@
 #include "axom/bump/utilities/utilities.hpp"
 #include "axom/bump/BlendData.hpp"
 
-namespace axom
-{
-namespace bump
-{
-namespace extraction
+#include <cstdint>
+#include <type_traits>
+
+namespace axom::bump::extraction
 {
 /*!
  * \brief This class encapsulates the logic for building blend groups.
  *
  * \tparam ExecSpace The execution space where the algorithm will run.
  * \tparam NamingPolicyView The type of a view that can access functionality in the naming policy that is used to make nodeids.
+ * \tparam EdgeOnly Each blend group consists of exactly two edge endpoints.
  *
  * \note The class only contains views to data so it can be copied into lambdas.
  */
-template <typename ExecSpace, typename NamingPolicyView>
+template <typename ExecSpace, typename NamingPolicyView, bool EdgeOnly = false>
 class BlendGroupBuilder
 {
 public:
   using KeyType = typename NamingPolicyView::KeyType;
+  // Edge counts are scanned in place before the packed storage size is checked.
+  using GroupCount = std::conditional_t<EdgeOnly, std::int64_t, IndexType>;
 
   BlendGroupBuilder() : m_state(), m_allocator_id(axom::execution_space<ExecSpace>::allocatorID())
   { }
@@ -63,7 +65,7 @@ public:
     IndexType m_nzones {};
     NamingPolicyView m_namingView {};
 
-    axom::ArrayView<IndexType> m_blendGroupsView {};        // Number of blend groups in each zone.
+    axom::ArrayView<GroupCount> m_blendGroupsView {};       // Counts per zone, then cumulative ends for edge pairs.
     axom::ArrayView<IndexType> m_blendGroupsLenView {};     // total size of blend group data for each zone.
     axom::ArrayView<IndexType> m_blendOffsetView {};        // The offset of each zone's blend groups.
     axom::ArrayView<IndexType> m_blendGroupOffsetsView {};  // Start of each zone's blend group data.
@@ -76,7 +78,18 @@ public:
 
     axom::ArrayView<KeyType>   m_blendUniqueNamesView {};   // Unique names of blend groups.
     axom::ArrayView<IndexType> m_blendUniqueIndicesView {}; // Indices of the unique names in blend group definitions.
+    axom::ArrayView<IndexType> m_uniqueIndexOfGroupView {}; // Optional: unique name index of each blend group.
     // clang-format on
+
+    AXOM_HOST_DEVICE
+    IndexType groupOffset(IndexType zoneIndex) const
+    {
+      if constexpr(EdgeOnly)
+      {
+        return zoneIndex == 0 ? 0 : static_cast<IndexType>(m_blendGroupsView[zoneIndex - 1]);
+      }
+      return m_blendGroupOffsetsView[zoneIndex];
+    }
   };
 
   /*!
@@ -99,7 +112,7 @@ public:
    * \param blendGroupsView The view that holds the number of blend groups for each zone.
    * \param blendGroupsLenView The view that holds the size of the blend group data for each zone.
    */
-  void setBlendGroupSizes(const axom::ArrayView<IndexType>& blendGroupsView,
+  void setBlendGroupSizes(const axom::ArrayView<GroupCount>& blendGroupsView,
                           const axom::ArrayView<IndexType>& blendGroupsLenView)
   {
     m_state.m_nzones = blendGroupsView.size();
@@ -109,23 +122,45 @@ public:
 
   /*!
    * \brief Compute the total sizes of blend group storage.
+   * \note For edge pairs this also replaces the per-zone counts with cumulative ends.
+   *       Call once after filling the counts.
    *
    * \param[out] bgSum The total number of blend groups for all zones.
    * \param[out] bgLenSum The total size of blend group data for all zones.
+   * \return False if the packed edge storage would exceed the IndexType range.
    */
-  void computeBlendGroupSizes(IndexType& bgSum, IndexType& bgLenSum)
+  bool computeBlendGroupSizes(IndexType& bgSum, IndexType& bgLenSum)
   {
     AXOM_ANNOTATE_SCOPE("computeBlendGroupSizes");
-    axom::ReduceSum<ExecSpace, IndexType> blendGroups_sum(0);
-    axom::ReduceSum<ExecSpace, IndexType> blendGroupLen_sum(0);
-    const auto localBlendGroupsView = m_state.m_blendGroupsView;
-    const auto localBlendGroupsLenView = m_state.m_blendGroupsLenView;
-    axom::for_all<ExecSpace>(m_state.m_nzones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      blendGroups_sum += localBlendGroupsView[zoneIndex];
-      blendGroupLen_sum += localBlendGroupsLenView[zoneIndex];
-    });
-    bgSum = blendGroups_sum.get();
-    bgLenSum = blendGroupLen_sum.get();
+    auto localBlendGroupsView = m_state.m_blendGroupsView;
+    if constexpr(EdgeOnly)
+    {
+      GroupCount count = 0;
+      if(!localBlendGroupsView.empty())
+      {
+        axom::inclusive_scan_inplace<ExecSpace>(localBlendGroupsView);
+        axom::copy(&count, localBlendGroupsView.data() + m_state.m_nzones - 1, sizeof(count));
+      }
+      if(count > axom::numeric_limits<IndexType>::max() / 2)
+      {
+        return false;
+      }
+      bgSum = static_cast<IndexType>(count);
+      bgLenSum = 2 * bgSum;
+    }
+    else
+    {
+      axom::ReduceSum<ExecSpace, IndexType> blendGroups_sum(0);
+      axom::ReduceSum<ExecSpace, IndexType> blendGroupLen_sum(0);
+      const auto localBlendGroupsLenView = m_state.m_blendGroupsLenView;
+      axom::for_all<ExecSpace>(m_state.m_nzones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+        blendGroups_sum += localBlendGroupsView[zoneIndex];
+        blendGroupLen_sum += localBlendGroupsLenView[zoneIndex];
+      });
+      bgSum = blendGroups_sum.get();
+      bgLenSum = blendGroupLen_sum.get();
+    }
+    return true;
   }
 
   /*!
@@ -142,17 +177,24 @@ public:
   }
 
   /*!
-   * brief Compute the blend group offsets that make it easier to store data.
+   * \brief Compute offsets for variable-size groups.
+   *
+   * \note Edge pairs already have cumulative ends from computeBlendGroupSizes().
    */
   void computeBlendGroupOffsets()
   {
     AXOM_ANNOTATE_SCOPE("computeBlendGroupOffsets");
-    axom::exclusive_scan<ExecSpace>(m_state.m_blendGroupsLenView, m_state.m_blendOffsetView);
-    axom::exclusive_scan<ExecSpace>(m_state.m_blendGroupsView, m_state.m_blendGroupOffsetsView);
+    if constexpr(!EdgeOnly)
+    {
+      axom::exclusive_scan<ExecSpace>(m_state.m_blendGroupsLenView, m_state.m_blendOffsetView);
+      axom::exclusive_scan<ExecSpace>(m_state.m_blendGroupsView, m_state.m_blendGroupOffsetsView);
+    }
   }
 
   /*!
    * \brief Set the views that we'll use for blend groups.
+   * \note Edge-only builders ignore the size and start views.
+   *       Each group occupies two consecutive entries in the id and weight arrays.
    */
   void setBlendViews(const axom::ArrayView<KeyType>& blendNames,
                      const axom::ArrayView<IndexType>& blendGroupSizes,
@@ -161,23 +203,36 @@ public:
                      const axom::ArrayView<float>& blendCoeff)
   {
     m_state.m_blendNamesView = blendNames;
-    m_state.m_blendGroupSizesView = blendGroupSizes;
-    m_state.m_blendGroupStartView = blendGroupStart;
     m_state.m_blendIdsView = blendIds;
     m_state.m_blendCoeffView = blendCoeff;
+    if constexpr(EdgeOnly)
+    {
+      SLIC_ASSERT(blendIds.size() == blendCoeff.size());
+      SLIC_ASSERT(blendIds.size() % 2 == 0 && blendIds.size() / 2 == blendNames.size());
+      SLIC_ASSERT(blendIds.minStride() == 1 && blendCoeff.minStride() == 1);
+    }
+    else
+    {
+      m_state.m_blendGroupSizesView = blendGroupSizes;
+      m_state.m_blendGroupStartView = blendGroupStart;
+    }
   }
 
   /*!
-   * \brief Set the unique names and ids views. These are used in mapping blend groups to unique blend groups.
+   * \brief Set the unique blend group names and their index mappings.
    *
    * \param uniqueNames A view containing unique, sorted blend group names.
    * \param uniqueIndices A view containing the original blend group index for each unique name.
+   * \param uniqueIndexOfGroup Optional index of each blend group in \a uniqueNames.
+   *        Omitting this view clears any previous mapping and restores binary search.
    */
   void setUniqueNames(const axom::ArrayView<KeyType>& uniqueNames,
-                      const axom::ArrayView<IndexType>& uniqueIndices)
+                      const axom::ArrayView<IndexType>& uniqueIndices,
+                      const axom::ArrayView<IndexType>& uniqueIndexOfGroup = {})
   {
     m_state.m_blendUniqueNamesView = uniqueNames;
     m_state.m_blendUniqueIndicesView = uniqueIndices;
+    m_state.m_uniqueIndexOfGroupView = uniqueIndexOfGroup;
   }
 
   /*!
@@ -197,10 +252,22 @@ public:
      * \return The number of blend groups for this zone.
      */
     AXOM_HOST_DEVICE
-    inline IndexType numGroups() const { return m_state->m_blendGroupsView[m_zoneIndex]; }
+    inline IndexType numGroups() const
+    {
+      const auto count = m_state->m_blendGroupsView[m_zoneIndex];
+      if constexpr(EdgeOnly)
+      {
+        return static_cast<IndexType>(count) - m_state->groupOffset(m_zoneIndex);
+      }
+      else
+      {
+        return count;
+      }
+    }
 
     /*!
      * \brief Set the number of blend groups and total size of the blend groups for a zone.
+     * \pre Counts have not yet been scanned.
      *
      * \param zoneIndex The index of the zone we're initializing.
      * \param nBlendGroups The number of blend groups in this zone.
@@ -210,14 +277,17 @@ public:
     inline void setNumGroups(IndexType nBlendGroups, IndexType blendGroupsSize)
     {
       m_state->m_blendGroupsView[m_zoneIndex] = nBlendGroups;
-      m_state->m_blendGroupsLenView[m_zoneIndex] = blendGroupsSize;
+      if constexpr(!EdgeOnly)
+      {
+        m_state->m_blendGroupsLenView[m_zoneIndex] = blendGroupsSize;
+      }
     }
 
     /*!
      * \brief Start creating a new blend group within the allocated space for this zone.
      */
     AXOM_HOST_DEVICE
-    inline void beginGroup() { m_currentDataOffset = m_startOffset; }
+    inline void beginGroup() { m_numIds = 0; }
 
     /*!
      * \brief Add a new blend point in the current blend group.
@@ -228,9 +298,11 @@ public:
     AXOM_HOST_DEVICE
     inline void add(IndexType id, float weight)
     {
-      m_state->m_blendIdsView[m_currentDataOffset] = id;
-      m_state->m_blendCoeffView[m_currentDataOffset] = weight;
-      m_currentDataOffset++;
+      SLIC_ASSERT(!EdgeOnly || m_numIds < 2);
+      const auto offset = m_startOffset + m_numIds;
+      m_state->m_blendIdsView[offset] = id;
+      m_state->m_blendCoeffView[offset] = weight;
+      ++m_numIds;
     }
 
     /*!
@@ -239,17 +311,19 @@ public:
     AXOM_HOST_DEVICE
     inline void endGroup()
     {
-      IndexType numIds = m_currentDataOffset - m_startOffset;
-
-      // Store where this blendGroup starts in the blendIds,blendCoeff.
-      m_state->m_blendGroupStartView[m_blendGroupId] = m_startOffset;
-
-      // Save the size for this blend group.
-      m_state->m_blendGroupSizesView[m_blendGroupId] = numIds;
+      if constexpr(EdgeOnly)
+      {
+        SLIC_ASSERT(m_numIds == 2);
+      }
+      else
+      {
+        m_state->m_blendGroupStartView[m_blendGroupId] = m_startOffset;
+        m_state->m_blendGroupSizesView[m_blendGroupId] = m_numIds;
+      }
 
       // Store "name" of blend group.
       KeyType blendName =
-        m_state->m_namingView.makeName(m_state->m_blendIdsView.data() + m_startOffset, numIds);
+        m_state->m_namingView.makeName(m_state->m_blendIdsView.data() + m_startOffset, m_numIds);
 
       m_state->m_blendNamesView[m_blendGroupId] = blendName;
 #if defined(AXOM_DEBUG) && !defined(AXOM_DEVICE_CODE)
@@ -261,8 +335,8 @@ public:
         print(std::cout);
       }
 #endif
+      m_startOffset += m_numIds;
       m_blendGroupId++;
-      m_startOffset = m_currentDataOffset;
     }
 
     /*!
@@ -273,12 +347,11 @@ public:
     AXOM_HOST_DEVICE
     inline float weightSum() const
     {
-      const auto numIds = m_state->m_blendGroupSizesView[m_blendGroupId];
-      const auto start = m_state->m_blendGroupStartView[m_blendGroupId];
+      const auto numIds = size();
       float w = 0.f;
       for(IndexType i = 0; i < numIds; i++)
       {
-        w += m_state->m_blendCoeffView[start + i];
+        w += weight(i);
       }
       return w;
     }
@@ -289,18 +362,9 @@ public:
      * \return The size of the current blend group.
      */
     AXOM_HOST_DEVICE
-    inline IndexType size() const { return m_state->m_blendGroupSizesView[m_blendGroupId]; }
-
-    /*!
-     * \brief Return the index'th weight in the blend group.
-     * \note The blendGroup must have finished construction.
-     * \return The index'th weight.
-     */
-    AXOM_HOST_DEVICE
-    inline float weight(int index) const
+    inline IndexType size() const
     {
-      const auto start = m_state->m_blendGroupStartView[m_blendGroupId];
-      return m_state->m_blendCoeffView[start + index];
+      return EdgeOnly ? 2 : m_state->m_blendGroupSizesView[m_blendGroupId];
     }
 
     /*!
@@ -309,11 +373,15 @@ public:
      * \return The index'th weight.
      */
     AXOM_HOST_DEVICE
-    inline IndexType id(int index) const
-    {
-      const auto start = m_state->m_blendGroupStartView[m_blendGroupId];
-      return m_state->m_blendIdsView[start + index];
-    }
+    inline float weight(int index) const { return m_state->m_blendCoeffView[start() + index]; }
+
+    /*!
+     * \brief Return the index'th weight in the blend group.
+     * \note The blendGroup must have finished construction.
+     * \return The index'th weight.
+     */
+    AXOM_HOST_DEVICE
+    inline IndexType id(int index) const { return m_state->m_blendIdsView[start() + index]; }
 
     /*!
      * \brief Return the name of the current blend group.
@@ -329,6 +397,10 @@ public:
     AXOM_HOST_DEVICE
     inline IndexType uniqueBlendGroupIndex() const
     {
+      if(!m_state->m_uniqueIndexOfGroupView.empty())
+      {
+        return m_state->m_uniqueIndexOfGroupView[m_blendGroupId];
+      }
       return axom::utilities::binary_search(m_state->m_blendUniqueNamesView, name());
     }
 
@@ -351,8 +423,8 @@ public:
      */
     void print(std::ostream& os) const
     {
-      const auto n = m_state->m_blendGroupSizesView[m_blendGroupId];
-      const auto offset = m_state->m_blendGroupStartView[m_blendGroupId];
+      const auto n = size();
+      const auto offset = start();
       os << "-\n";
       os << " zoneIndex: " << m_zoneIndex << std::endl;
       os << " blendGroupId: " << m_blendGroupId << std::endl;
@@ -388,9 +460,7 @@ public:
      */
     axom::ArrayView<IndexType> ids() const
     {
-      const auto n = m_state->m_blendGroupSizesView[m_blendGroupId];
-      const auto offset = m_state->m_blendGroupStartView[m_blendGroupId];
-      return axom::ArrayView<IndexType>(m_state->m_blendIdsView.data() + offset, n);
+      return axom::ArrayView<IndexType>(m_state->m_blendIdsView.data() + start(), size());
     }
 
     /*!
@@ -400,19 +470,22 @@ public:
      */
     axom::ArrayView<float> weights() const
     {
-      const auto n = m_state->m_blendGroupSizesView[m_blendGroupId];
-      const auto offset = m_state->m_blendGroupStartView[m_blendGroupId];
-      return axom::ArrayView<float>(m_state->m_blendCoeffsView.data() + offset, n);
+      return axom::ArrayView<float>(m_state->m_blendCoeffView.data() + start(), size());
     }
 
   private:
     friend class BlendGroupBuilder;
 
+    AXOM_HOST_DEVICE IndexType start() const
+    {
+      return EdgeOnly ? 2 * m_blendGroupId : m_state->m_blendGroupStartView[m_blendGroupId];
+    }
+
     IndexType m_zoneIndex;     // The zone that owns this set of blend groups.
     IndexType m_blendGroupId;  // The global blend group index within this current zone.
     IndexType m_startOffset;   // The data offset for the first ids/weights in this blend group.
-    IndexType m_currentDataOffset;  // The current data offset.
-    State* m_state;                 // Pointer to the main state.
+    IndexType m_numIds {0};    // Number of entries written to the current group.
+    State* m_state;            // Pointer to the main state.
   };
 
   /*!
@@ -432,25 +505,33 @@ public:
     groups.m_zoneIndex = zoneIndex;
 
     // Global blend group id for the first blend group in this zone.
-    groups.m_blendGroupId = m_state.m_blendGroupOffsetsView[zoneIndex];
-    // Global start
-    groups.m_startOffset = groups.m_currentDataOffset = m_state.m_blendOffsetView[zoneIndex];
+    groups.m_blendGroupId = m_state.groupOffset(zoneIndex);
+    groups.m_startOffset =
+      EdgeOnly ? 2 * groups.m_blendGroupId : m_state.m_blendOffsetView[zoneIndex];
 
     groups.m_state = const_cast<State*>(&m_state);
     return groups;
   }
 
   /*!
-   * \brief Filter out single node blend groups from the unique.
+   * \brief Filter out single node blend groups from the unique names.
    *
-   * \param blend The BlendData that describes the blend groups.
-   * \param[out] newSelectedIndices An array that will contain the data for the
-   *                                new selected indices, if we need to make it.
+   * \param[out] newUniqueNames An array that will contain the data for the
+   *                            new unique names, if we need to make it.
+   * \param[out] newUniqueIndices An array that will contain the data for the
+   *                              new unique indices, if we need to make it.
+   *
+   * \note If names are removed, the per-group index mapping is discarded
+   *       and uniqueBlendGroupIndex() searches the new unique names instead.
    */
   void filterUnique(axom::Array<KeyType>& newUniqueNames,
                     axom::Array<axom::IndexType>& newUniqueIndices)
   {
     AXOM_ANNOTATE_SCOPE("filterUnique");
+    if constexpr(EdgeOnly)
+    {
+      return;
+    }
     const auto nIndices = m_state.m_blendUniqueIndicesView.size();
 
     if(nIndices > 0)
@@ -494,9 +575,7 @@ public:
           }
         });
 
-        // Replace the unique names/indices.
-        m_state.m_blendUniqueNamesView = newUniqueNamesView;
-        m_state.m_blendUniqueIndicesView = newUniqueIndicesView;
+        setUniqueNames(newUniqueNamesView, newUniqueIndicesView);
       }
     }
   }
@@ -525,6 +604,4 @@ private:
   int m_allocator_id;
 };
 
-}  // end namespace extraction
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump::extraction

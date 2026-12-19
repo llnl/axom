@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 #include "axom/bump.hpp"
+#include "axom/bump/SelectedZones.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/tests/blueprint_testing_data_helpers.hpp"
 #include "axom/bump/tests/blueprint_testing_helpers.hpp"
@@ -626,6 +627,43 @@ TEST(bump_utilities, copy_cuda) { test_copy_braid<cuda_exec>::test(); }
 TEST(bump_utilities, copy_hip) { test_copy_braid<hip_exec>::test(); }
 #endif
 
+TEST(bump_utilities, copy_single_cell_arrays)
+{
+  conduit::Node mesh, copied;
+  axom::blueprint::testing::data::make_one_hex(mesh);
+  mesh["state/domain_id"] = 3;
+  mesh["fields/mask/topology"] = "topo";
+  mesh["fields/mask/association"] = "element";
+  mesh["fields/mask/values"].set(std::vector<int> {7});
+
+  // The registered Axom allocator is distinct from Conduit's default even on the host.
+  utils::copy<seq_exec>(copied, mesh);
+  const auto destAllocator =
+    axom::sidre::ConduitMemory::axomAllocIdToConduit(axom::execution_space<seq_exec>::allocatorID());
+  EXPECT_EQ(copied["fields/mask/values"].allocator(), destAllocator);
+  EXPECT_EQ(copied["topologies/topo/elements/sizes"].allocator(), destAllocator);
+  EXPECT_EQ(copied["topologies/topo/elements/offsets"].allocator(), destAllocator);
+  EXPECT_EQ(copied["state/domain_id"].allocator(), destAllocator);
+  conduit::Node info;
+  EXPECT_FALSE(mesh.diff(copied, info)) << info.to_yaml();
+}
+
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
+TEST(bump_utilities, selected_zones_reject_host_source_for_device)
+{
+  #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+  using ExecSpace = cuda_exec;
+  #else
+  using ExecSpace = hip_exec;
+  #endif
+
+  conduit::Node options;
+  options["selectedZones"].set(std::vector<axom::IndexType> {0});
+  axom::slic::ScopedAbortToThrow abort_guard;
+  EXPECT_THROW((bump::SelectedZones<ExecSpace> {1, options}), axom::slic::SlicAbortException);
+}
+#endif
+
 TEST(bump_utilities, fill_from_node_lengths)
 {
   axom::slic::ScopedAbortToThrow abort_guard;
@@ -747,6 +785,9 @@ TEST(bump_utilities, validate_vertex_field_indexing_strided_matching)
   ASSERT_TRUE(mesh.has_path("topologies/mesh/elements/dims/offsets"));
   ASSERT_TRUE(mesh.has_path("fields/vert_vals/offsets"));
 
+  EXPECT_TRUE(
+    utils::vertexFieldIndexingError(mesh["topologies/mesh"], mesh["fields/vert_vals"], "vert_vals")
+      .empty());
   EXPECT_NO_FATAL_FAILURE(utils::validateVertexFieldIndexing(mesh["topologies/mesh"],
                                                              mesh["fields/vert_vals"],
                                                              "vert_vals"));
@@ -772,6 +813,10 @@ TEST(bump_utilities, validate_vertex_field_indexing_rejects_mismatch)
     }
     perturbed["fields/vert_vals/offsets"].set(shifted);
 
+    const auto error = utils::vertexFieldIndexingError(perturbed["topologies/mesh"],
+                                                       perturbed["fields/vert_vals"],
+                                                       "vert_vals");
+    EXPECT_NE(error.find("layouts must match"), std::string::npos);
     EXPECT_THROW(utils::validateVertexFieldIndexing(perturbed["topologies/mesh"],
                                                     perturbed["fields/vert_vals"],
                                                     "vert_vals"),
@@ -783,6 +828,10 @@ TEST(bump_utilities, validate_vertex_field_indexing_rejects_mismatch)
     conduit::Node offsets_only;
     offsets_only.set(mesh);
     offsets_only["fields/vert_vals"].remove("strides");
+    const auto error = utils::vertexFieldIndexingError(offsets_only["topologies/mesh"],
+                                                       offsets_only["fields/vert_vals"],
+                                                       "vert_vals");
+    EXPECT_NE(error.find("offsets but no strides"), std::string::npos);
     EXPECT_THROW(utils::validateVertexFieldIndexing(offsets_only["topologies/mesh"],
                                                     offsets_only["fields/vert_vals"],
                                                     "vert_vals"),
@@ -902,6 +951,14 @@ void test_validate_vertex_field_indexing_memory()
   conduit::Node hostMesh, deviceMesh;
   axom::blueprint::testing::data::strided_structured<3>(hostMesh);
   utils::copy<ExecSpace>(deviceMesh, hostMesh);
+  EXPECT_NO_THROW(utils::validateVertexFieldIndexing(deviceMesh["topologies/mesh"],
+                                                     deviceMesh["fields/vert_vals"],
+                                                     "vert_vals"));
+
+  const auto& host_dims = hostMesh.fetch_existing("topologies/mesh/elements/dims");
+  auto& mixed_dims = deviceMesh.fetch_existing("topologies/mesh/elements/dims");
+  mixed_dims["j"].set_external(host_dims.fetch_existing("j"));
+  mixed_dims["offsets"].set_external(host_dims.fetch_existing("offsets"));
   EXPECT_NO_THROW(utils::validateVertexFieldIndexing(deviceMesh["topologies/mesh"],
                                                      deviceMesh["fields/vert_vals"],
                                                      "vert_vals"));

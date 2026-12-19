@@ -878,7 +878,7 @@ void test_accumulated_fields(RuntimePolicy policy)
  *
  * Values just above the isovalue in double can round to the isovalue in float.
  * Structured and unstructured forms of the same mesh must still select the
- * same crossing cells.
+ * same crossing cells and use the same rounded values to interpolate edges.
  */
 void test_float_ulp_band_falsification(RuntimePolicy policy)
 {
@@ -895,9 +895,12 @@ void test_float_ulp_band_falsification(RuntimePolicy policy)
   const conduit::index_t N = mesh["fields/" + fieldName + "/values"].dtype().number_of_elements();
   const int nn = n + 1;
   auto nodeAt = [&](int i, int j, int k) { return i + j * nn + k * nn * nn; };
+  const double floatEpsilon = std::numeric_limits<float>::epsilon();
+  const double above = contourVal + 2.25 * floatEpsilon;
+  const double below = contourVal - 2.125 * floatEpsilon;
   for(conduit::index_t i = 0; i < N; ++i)
   {
-    fv[i] = contourVal + 1.0;
+    fv[i] = above;
   }
   // Add a separate contour so equal empty results cannot pass the test.
   for(int k = 3; k <= n; ++k)
@@ -906,7 +909,7 @@ void test_float_ulp_band_falsification(RuntimePolicy policy)
     {
       for(int i = 0; i < nn; ++i)
       {
-        fv[nodeAt(i, j, k)] = contourVal - 1.0;
+        fv[nodeAt(i, j, k)] = below;
       }
     }
   }

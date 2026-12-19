@@ -245,7 +245,6 @@ void triangulateBlueprintMesh(conduit::Node& n_output, int allocatorID)
   }
   else
   {
-    namespace bputils = axom::bump::utilities;
     namespace bpviews = axom::bump::views;
 
     if(!n_output.has_child("topologies"))
@@ -279,13 +278,7 @@ void triangulateBlueprintMesh(conduit::Node& n_output, int allocatorID)
                                                     allocatorID);
     };
 
-#if defined(_WIN32)
-    triangulateViews(bputils::make_array_view<axom::IndexType>(n_sizes),
-                     bputils::make_array_view<axom::IndexType>(n_offsets),
-                     bputils::make_array_view<axom::IndexType>(n_conn));
-#else
     bpviews::indexNodeToArrayViewSame(n_sizes, n_offsets, n_conn, std::move(triangulateViews));
-#endif
   }
 }
 
@@ -414,7 +407,6 @@ void adaptCutFieldOutput(const conduit::Node& n_output,
                          axom::IndexType thisDomainFacetCount,
                          int objectAllocatorID)
 {
-  namespace bputils = axom::bump::utilities;
   namespace bpviews = axom::bump::views;
 
   if(thisDomainFacetCount == 0)
@@ -458,14 +450,7 @@ void adaptCutFieldOutput(const conduit::Node& n_output,
                                              objectAllocatorID);
   };
 
-#if defined(_WIN32)
-  adaptViews(bputils::make_array_view<axom::IndexType>(n_sizes),
-             bputils::make_array_view<axom::IndexType>(n_offsets),
-             bputils::make_array_view<axom::IndexType>(n_conn),
-             bputils::make_array_view<axom::IndexType>(n_orig));
-#else
   bpviews::indexNodeToArrayViewSame(n_sizes, n_offsets, n_conn, n_orig, std::move(adaptViews));
-#endif
 }
 
 }  // namespace axom::quest::detail::marching_cubes

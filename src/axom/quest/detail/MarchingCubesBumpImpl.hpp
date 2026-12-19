@@ -14,8 +14,8 @@
  * Execution spaces include sequential, OpenMP, CUDA and HIP.
  *
  * scanCrossings() runs CutField and caches its Blueprint output.
- * computeFacets() copies that output into the MarchingCubes fixed-stride arrays,
- * and fan-triangulating polygons in 3D.
+ * computeFacets() copies that output into the fixed-stride MarchingCubes arrays.
+ * In 3D it splits polygons into triangle fans.
  */
 
 #pragma once
@@ -29,6 +29,8 @@
   #error "MarchingCubesBumpImpl.hpp requires bump"
 #endif
 
+#include "axom/core/Array.hpp"
+#include "axom/core/ArrayView.hpp"
 #include "axom/core/execution/execution_space.hpp"
 #include "axom/core/execution/for_all.hpp"
 #include "axom/core/execution/reductions.hpp"
@@ -45,6 +47,7 @@
 #include "axom/bump/views/dispatch_coordset.hpp"
 #include "axom/bump/views/dispatch_topology.hpp"
 #include "axom/bump/views/Shapes.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
@@ -53,8 +56,12 @@
 #include "conduit_blueprint.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace axom::quest::detail::marching_cubes
@@ -72,6 +79,27 @@ axom::IndexType computeTriangulatedFacetCountView(SizesView sizes)
 }
 
 /*!
+ * @brief Corner ids of the x-min and x-max sides of a quad or hex,
+ *        listed so that \c xMin[i] of one zone is \c xMax[i] of its x-min neighbor.
+ */
+template <typename ShapeTraits>
+struct PackedZoneSides;
+
+template <>
+struct PackedZoneSides<axom::bump::views::QuadTraits>
+{
+  static constexpr int xMin[] = {0, 3};
+  static constexpr int xMax[] = {1, 2};
+};
+
+template <>
+struct PackedZoneSides<axom::bump::views::HexTraits>
+{
+  static constexpr int xMin[] = {0, 3, 4, 7};
+  static constexpr int xMax[] = {1, 2, 5, 6};
+};
+
+/*!
  * @brief Bump-backed single-domain marching cubes implementation.
  *
  * @tparam DIM Spatial dimension, 2 or 3.
@@ -82,11 +110,16 @@ axom::IndexType computeTriangulatedFacetCountView(SizesView sizes)
 template <int DIM, typename ExecSpace>
 class MarchingCubesBumpImpl : public MarchingCubesSingleDomain::ImplBase
 {
+  using ShapeTraits =
+    std::conditional_t<DIM == 3, axom::bump::views::HexTraits, axom::bump::views::QuadTraits>;
+  using Sides = PackedZoneSides<ShapeTraits>;
+  static constexpr int NumCorners = ShapeTraits::numberOfNodes();
+
 public:
   static constexpr int SelectedDimensions = axom::bump::views::select_dimensions(DIM);
-  static constexpr int ShapeTypes = (DIM == 3)
-    ? axom::bump::views::select_shapes(axom::bump::views::Hex_ShapeID)
-    : axom::bump::views::select_shapes(axom::bump::views::Quad_ShapeID);
+  static constexpr int ShapeTypes = axom::bump::views::select_shapes(ShapeTraits::id());
+
+  static constexpr bool IsSeq = std::is_same_v<ExecSpace, axom::SEQ_EXEC>;
 
   MarchingCubesBumpImpl(int allocatorID) : m_allocatorID(allocatorID) { }
 
@@ -117,6 +150,7 @@ public:
                     "MarchingCubes mask field is missing a values node.");
       SLIC_ERROR_IF(!n_mask.fetch_existing("values").dtype().is_int32(),
                     "MarchingCubes mask field values must be int32.");
+      validateFieldTopology(m_maskFieldName, "mask field");
     }
 
     const conduit::Node& n_topo =
@@ -134,6 +168,7 @@ public:
     {
       validateFieldIsFloat64(axom::fmt::format("fields/{}/values", m_fcnFieldName),
                              "function field");
+      validateFieldTopology(m_fcnFieldName, "function field");
     }
     if(topoType == "unstructured")
     {
@@ -167,6 +202,7 @@ public:
     {
       validateFieldIsFloat64(axom::fmt::format("fields/{}/values", m_fcnFieldName),
                              "function field");
+      validateFieldTopology(m_fcnFieldName, "function field");
     }
   }
 
@@ -188,6 +224,33 @@ public:
                                     what,
                                     path,
                                     n.dtype().name()));
+  }
+
+  /*!
+   * @brief Validate that an existing field references the contoured topology.
+   * @param[in] fieldName Name of the field within the cached input domain.
+   * @param[in] what Description of the field used in error messages.
+   *
+   * Crossing selection uses the contoured topology, and CutField resolves the topology
+   * from the function field, so both must name the same topology.
+   */
+  void validateFieldTopology(const std::string& fieldName, const char* what) const
+  {
+    const std::string path = axom::fmt::format("fields/{}", fieldName);
+    if(m_dom == nullptr || !m_dom->has_path(path))
+    {
+      return;  // The caller checks for missing fields.
+    }
+    const conduit::Node& n_field = m_dom->fetch_existing(path);
+    const std::string topology =
+      n_field.has_child("topology") ? axom::quest::util::fieldTopology(n_field) : std::string();
+    SLIC_ERROR_IF(topology != m_topologyName,
+                  axom::fmt::format("MarchingCubes {} '{}' references topology '{}', "
+                                    "but the contoured topology is '{}'.",
+                                    what,
+                                    fieldName,
+                                    topology,
+                                    m_topologyName));
   }
 
   void setContourValue(double contourVal) override { m_contourVal = contourVal; }
@@ -299,92 +362,62 @@ private:
     return std::nextafter(value, -std::numeric_limits<FieldType>::infinity());
   }
 
-  template <typename SelectionPredicate>
-  void buildSelectedZones(axom::IndexType nZones,
-                          SelectionPredicate isSelected,
-                          conduit::Node& n_options,
-                          axom::Array<axom::IndexType>& selectedZones) const
-  {
-    axom::Array<axom::IndexType> maskFlags(nZones, nZones, m_allocatorID);
-    auto maskFlagsView = maskFlags.view();
-
-    axom::ReduceSum<ExecSpace, axom::IndexType> selectedCountReduce(0);
-    axom::for_all<ExecSpace>(nZones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      const axom::IndexType selected = isSelected(zoneIndex) ? 1 : 0;
-      maskFlagsView[zoneIndex] = selected;
-      selectedCountReduce += selected;
-    });
-
-    const axom::IndexType selectedCount = selectedCountReduce.get();
-    selectedZones = axom::Array<axom::IndexType>(selectedCount, selectedCount, m_allocatorID);
-    if(selectedCount == 0)
-    {
-      return;
-    }
-
-    axom::Array<axom::IndexType> selectedOffsets(nZones, nZones, m_allocatorID);
-    auto selectedOffsetsView = selectedOffsets.view();
-    axom::exclusive_scan<ExecSpace>(maskFlagsView, selectedOffsetsView);
-
-    auto selectedZonesView = selectedZones.view();
-    axom::for_all<ExecSpace>(nZones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      if(maskFlagsView[zoneIndex] != 0)
-      {
-        selectedZonesView[selectedOffsetsView[zoneIndex]] = zoneIndex;
-      }
-    });
-
-    n_options["selectedZones"].set_external(selectedZones.data(), selectedZones.size());
-  }
+  //--------------------------------------------------------------------------
+  // Crossing-zone selection
+  //
+  // Pass CutField the crossing zone ids in ascending order.
+  // Match FieldIntersector by casting each corner value to IsoFieldType before testing
+  // whether it is strictly above isoForBump. A zone crosses if only some corners are above it.
+  //--------------------------------------------------------------------------
 
   /*!
    * @brief Select cells that cross the isovalue and match the optional mask.
    *
+   * @tparam IsoFieldType Scalar type used by Bump's field intersector.
    * @tparam TopologyView Bump topology view type.
-   * @tparam CoordsetView Bump coordset view type.
    *
    * @param[in] topologyView View of the input topology.
-   * @param[in] coordsetView View of the input coordinates.
-   * @param[in] n_topo Input Blueprint topology node.
-   * @param[in] n_coords Input Blueprint coordset node.
-   * @param[in] n_fields Input Blueprint fields node.
+   * @param[in] isoForBump Threshold from isoValueForBump().
    * @param[in,out] n_options CutField options to receive the external \c selectedZones array.
    * @param[out] crossingZones Selected zone ids. Keep this storage alive while CutField
    *             uses \a n_options.
    * @return True if at least one cell crosses the isovalue and matches the mask.
-   *
-   * Use FieldIntersector to match the extractor's corner classification.
    */
-  template <typename TopologyView, typename CoordsetView>
+  template <typename IsoFieldType, typename TopologyView>
   bool attachCrossingSelectedZonesOption(const TopologyView& topologyView,
-                                         const CoordsetView& coordsetView,
-                                         const conduit::Node& n_topo,
-                                         const conduit::Node& n_coords,
-                                         const conduit::Node& n_fields,
+                                         IsoFieldType isoForBump,
                                          conduit::Node& n_options,
                                          axom::Array<axom::IndexType>& crossingZones) const
   {
     AXOM_ANNOTATE_SCOPE("MarchingCubesBumpImpl::attachCrossingSelectedZonesOption");
-    namespace bumpx = axom::bump::extraction;
 
-    bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView> intersector;
-    intersector.setAllocatorID(m_allocatorID);
-    intersector.initialize(topologyView, coordsetView, n_options, n_topo, n_coords, n_fields);
-    const auto intersectorView = intersector.view();
+    if(!isAccessible(topologyView, "topology", m_topologyName))
+    {
+      return false;
+    }
 
-    const TopologyView deviceTopologyView(topologyView);
-    const auto isCrossing = [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-      const auto zone = deviceTopologyView.zone(zoneIndex);
-      const auto ids = zone.getIds();
-      const auto caseNumber = intersectorView.determineTableCase(zoneIndex, ids);
-      const auto allPositive = (axom::IndexType {1} << ids.size()) - axom::IndexType {1};
-      return caseNumber != 0 && caseNumber != allPositive;
-    };
+    const conduit::Node& n_topo =
+      m_dom->fetch_existing(axom::fmt::format("topologies/{}", m_topologyName));
+    const conduit::Node& n_field =
+      m_dom->fetch_existing(axom::fmt::format("fields/{}", m_fcnFieldName));
+    // Topology node ids index the field values directly, so reject mismatched padded layouts.
+    axom::bump::utilities::validateVertexFieldIndexing(n_topo, n_field, m_fcnFieldName);
+    const auto fieldView =
+      axom::bump::utilities::make_array_view<double>(n_field.fetch_existing("values"));
+    if(!isAccessible(fieldView, "function field", m_fcnFieldName))
+    {
+      return false;
+    }
 
-    const axom::IndexType nZones = topologyView.numberOfZones();
     if(m_maskFieldName.empty())
     {
-      buildSelectedZones(nZones, isCrossing, n_options, crossingZones);
+      selectCrossingZones(
+        topologyView,
+        n_topo,
+        fieldView,
+        isoForBump,
+        [] AXOM_HOST_DEVICE(axom::IndexType) { return true; },
+        crossingZones);
     }
     else
     {
@@ -393,16 +426,411 @@ private:
       const auto maskIndexing = axom::bump::makeElementFieldIndexing(topologyView, n_mask);
       const auto maskView =
         axom::bump::utilities::make_array_view<int>(n_mask.fetch_existing("values"));
+      if(!isAccessible(maskView, "mask field", m_maskFieldName))
+      {
+        return false;
+      }
       const int maskVal = m_maskVal;
-      buildSelectedZones(
-        nZones,
+      selectCrossingZones(
+        topologyView,
+        n_topo,
+        fieldView,
+        isoForBump,
         [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
-          return maskView[maskIndexing[zoneIndex]] == maskVal && isCrossing(zoneIndex);
+          return maskView[maskIndexing[zoneIndex]] == maskVal;
         },
-        n_options,
         crossingZones);
     }
+
+    if(!crossingZones.empty())
+    {
+      n_options["selectedZones"].set_external(crossingZones.data(), crossingZones.size());
+    }
     return !crossingZones.empty();
+  }
+
+  /*!
+   * @brief Report an error if \a view is not accessible from \c ExecSpace.
+   *
+   * Crossing selection reads these views before CutField checks its inputs.
+   *
+   * @return True if \c ExecSpace can access the view's memory.
+   */
+  template <typename ViewType>
+  static bool isAccessible(const ViewType& view, const char* what, const std::string& name)
+  {
+    const bool accessible = axom::bump::views::hasCompatibleMemory<ExecSpace>(view);
+    SLIC_ERROR_IF(!accessible,
+                  axom::fmt::format("MarchingCubes Bump {} '{}' is not compatible with the "
+                                    "execution space.",
+                                    what,
+                                    name));
+    return accessible;
+  }
+
+  /*!
+   * @brief Fill \a crossingZones with the ids of zones that pass \a useZone and cross the isovalue.
+   *
+   * SEQ caches node signs for structured grids, reads packed quad and hex corners directly,
+   * and uses the topology view for other unstructured meshes.
+   * Other policies flag crossing zones and compact the flags with a parallel scan.
+   */
+  template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
+  void selectCrossingZones(const TopologyView& topologyView,
+                           const conduit::Node& n_topo,
+                           FieldView fieldView,
+                           IsoFieldType isoForBump,
+                           ZonePredicate useZone,
+                           axom::Array<axom::IndexType>& crossingZones) const
+  {
+    if constexpr(!IsSeq)
+    {
+      selectCrossingZonesParallel(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+    else if constexpr(requires { topologyView.logicalDimensions(); })
+    {
+      selectStructuredCrossingZonesSeq(topologyView, fieldView, isoForBump, useZone, crossingZones);
+    }
+    else
+    {
+      using ConnectivityType = typename TopologyView::ConnectivityType;
+      const axom::IndexType nZones = topologyView.numberOfZones();
+      if(const auto* nodeIds = packedConnectivity<ConnectivityType>(n_topo, fieldView))
+      {
+        selectPackedCrossingZonesSeq(nZones, nodeIds, fieldView.data(), isoForBump, useZone, crossingZones);
+        return;
+      }
+      appendCrossingZonesSeq(
+        nZones,
+        useZone,
+        [&](axom::IndexType zoneIndex) {
+          return zoneCrossesIsovalue(topologyView, fieldView, isoForBump, zoneIndex);
+        },
+        crossingZones);
+    }
+  }
+
+  //! @brief Return true if a zone has some, but not all, corners above the isovalue.
+  template <typename IsoFieldType, typename TopologyView, typename FieldView>
+  AXOM_HOST_DEVICE static bool zoneCrossesIsovalue(const TopologyView& topologyView,
+                                                   FieldView fieldView,
+                                                   IsoFieldType isoForBump,
+                                                   axom::IndexType zoneIndex)
+  {
+    const auto zone = topologyView.zone(zoneIndex);
+    const auto ids = zone.getIds();
+    axom::IndexType nAbove = 0;
+    for(axom::IndexType corner = 0; corner < ids.size(); ++corner)
+    {
+      nAbove += static_cast<IsoFieldType>(fieldView[ids[corner]]) > isoForBump;
+    }
+    return nAbove != 0 && nAbove != ids.size();
+  }
+
+  /*!
+   * @brief Select crossing zones on any topology with a parallel execution space.
+   *
+   * Write a 0/1 flag per zone and scan the flags in place. The last entry is the count,
+   * and a crossing zone's entry is its output position plus one.
+   */
+  template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
+  void selectCrossingZonesParallel(const TopologyView& topologyView,
+                                   FieldView fieldView,
+                                   IsoFieldType isoForBump,
+                                   ZonePredicate useZone,
+                                   axom::Array<axom::IndexType>& crossingZones) const
+  {
+    const axom::IndexType nZones = topologyView.numberOfZones();
+    axom::Array<axom::IndexType> flags(axom::ArrayOptions::Uninitialized(),
+                                       nZones,
+                                       nZones,
+                                       m_allocatorID);
+    auto flagsView = flags.view();
+
+    const TopologyView deviceTopologyView(topologyView);
+    axom::for_all<ExecSpace>(nZones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+      flagsView[zoneIndex] = useZone(zoneIndex) &&
+        zoneCrossesIsovalue(deviceTopologyView, fieldView, isoForBump, zoneIndex);
+    });
+    axom::inclusive_scan_inplace<ExecSpace>(flagsView);
+
+    axom::IndexType nCrossing = 0;
+    if(nZones > 0)
+    {
+      axom::copy(&nCrossing, flagsView.data() + nZones - 1, sizeof(nCrossing));
+    }
+
+    crossingZones = axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized(),
+                                                 nCrossing,
+                                                 nCrossing,
+                                                 m_allocatorID);
+    auto crossingZonesView = crossingZones.view();
+    axom::for_all<ExecSpace>(nZones, [=] AXOM_HOST_DEVICE(axom::IndexType zoneIndex) {
+      const auto end = flagsView[zoneIndex];
+      if(end != (zoneIndex == 0 ? 0 : flagsView[zoneIndex - 1]))
+      {
+        crossingZonesView[end - 1] = zoneIndex;
+      }
+    });
+  }
+
+  /// @brief Append zones that pass both predicates without a flag array or scan.
+  template <typename ZonePredicate, typename Classifier>
+  void appendCrossingZonesSeq(axom::IndexType nZones,
+                              ZonePredicate useZone,
+                              Classifier crosses,
+                              axom::Array<axom::IndexType>& crossingZones) const
+  {
+    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+    for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+    {
+      if(useZone(zoneIndex) && crosses(zoneIndex))
+      {
+        crossingZones.push_back(zoneIndex);
+      }
+    }
+  }
+
+  /*!
+   * @brief Select crossing zones on a structured topology with SEQ_EXEC.
+   *
+   * Walk the zones in logical order, keeping two rows of node signs in 2D
+   * or two planes in 3D. Each field value is read and compared once.
+   */
+  template <typename IsoFieldType, typename TopologyView, typename FieldView, typename ZonePredicate>
+  void selectStructuredCrossingZonesSeq(const TopologyView& topologyView,
+                                        FieldView fieldView,
+                                        IsoFieldType isoForBump,
+                                        ZonePredicate useZone,
+                                        axom::Array<axom::IndexType>& crossingZones) const
+  {
+    const auto& zoneDims = topologyView.logicalDimensions();
+
+    // Array computes the shape product in IndexType. Allow for two slices and
+    // the extra node along each axis before expanding the zone dimensions.
+    constexpr auto maxSliceSize = std::numeric_limits<axom::IndexType>::max() / 2;
+    if(zoneDims[0] >= maxSliceSize || (DIM == 3 && zoneDims[1] >= maxSliceSize / (zoneDims[0] + 1)))
+    {
+      SLIC_ERROR("MarchingCubes sign buffer exceeds the axom::IndexType range.");
+      return;
+    }
+
+    // Advance along the last logical axis, respecting offsets and strides in the field.
+    const auto nodeIndexing = topologyView.indexing().expand();
+    const axom::IndexType nodeBase = nodeIndexing.localToGlobal(0);
+    const axom::IndexType rowStride = nodeIndexing.jStride();
+    axom::IndexType sliceStride = rowStride;
+    if constexpr(DIM == 3)
+    {
+      sliceStride = nodeIndexing.kStride();
+    }
+
+    const axom::IndexType ni = zoneDims[0] + 1;
+    const axom::IndexType nodeRows = (DIM == 3) ? zoneDims[1] + 1 : 1;
+    const axom::IndexType zoneRows = (DIM == 3) ? zoneDims[1] : 1;
+
+    axom::Array<std::uint8_t, 3> signs({{2, nodeRows, ni}}, m_allocatorID);
+    using SignSlice = axom::ArrayView<std::uint8_t, 2>;
+    SignSlice lo = signs[0];
+    SignSlice hi = signs[1];
+
+    auto fillSlice = [&](SignSlice& slice, axom::IndexType s) {
+      for(axom::IndexType j = 0; j < nodeRows; ++j)
+      {
+        const axom::IndexType row = nodeBase + j * rowStride + s * sliceStride;
+        auto* signRow = slice[j].data();
+        for(axom::IndexType i = 0; i < ni; ++i)
+        {
+          signRow[i] = (static_cast<IsoFieldType>(fieldView[row + i]) > isoForBump) ? 1 : 0;
+        }
+      }
+    };
+
+    crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+
+    fillSlice(lo, 0);
+    axom::IndexType zoneIndex = 0;
+    for(axom::IndexType s = 0; s < zoneDims[DIM - 1]; ++s)
+    {
+      fillSlice(hi, s + 1);
+      for(axom::IndexType j = 0; j < zoneRows; ++j)
+      {
+        // The sign rows are contiguous even when the input field is strided.
+        const auto* loRow = lo[j].data();
+        const auto* hiRow = hi[j].data();
+        for(axom::IndexType i = 0; i < zoneDims[0]; ++i, ++zoneIndex)
+        {
+          if(!useZone(zoneIndex))
+          {
+            continue;
+          }
+          const auto countAbove = [i](const std::uint8_t* row) { return row[i] + row[i + 1]; };
+          int nAbove = countAbove(loRow) + countAbove(hiRow);
+          if constexpr(DIM == 3)
+          {
+            nAbove += countAbove(loRow + ni) + countAbove(hiRow + ni);
+          }
+          if(nAbove != 0 && nAbove != NumCorners)
+          {
+            crossingZones.push_back(zoneIndex);
+          }
+        }
+      }
+      std::swap(lo, hi);
+    }
+  }
+
+  /*!
+   * @brief Return packed quad or hex connectivity, or nullptr to use the topology view.
+   *
+   * The packed path requires unit-stride field values and connectivity, with the node ids
+   * of zone i starting at i * NumCorners. The topology view reads offsets only when sizes are
+   * also present, so check the offsets in that case. Quads and hexes have fixed sizes.
+   */
+  template <typename ConnectivityType, typename FieldView>
+  static const ConnectivityType* packedConnectivity(const conduit::Node& n_topo,
+                                                    const FieldView& fieldView)
+  {
+    namespace utils = axom::bump::utilities;
+    const conduit::Node& n_elems = n_topo.fetch_existing("elements");
+    const auto connectivity =
+      utils::make_array_view<ConnectivityType>(n_elems.fetch_existing("connectivity"));
+    if(fieldView.minStride() != 1 || connectivity.minStride() != 1)
+    {
+      return nullptr;
+    }
+    if(n_elems.has_child("sizes") && n_elems.has_child("offsets"))
+    {
+      const auto offsets =
+        utils::make_array_view<ConnectivityType>(n_elems.fetch_existing("offsets"));
+      for(axom::IndexType zoneIndex = 0; zoneIndex < offsets.size(); ++zoneIndex)
+      {
+        const auto expectedOffset = static_cast<std::size_t>(zoneIndex) * NumCorners;
+        if(static_cast<std::size_t>(offsets[zoneIndex]) != expectedOffset)
+        {
+          return nullptr;
+        }
+      }
+    }
+    return connectivity.data();
+  }
+
+  //! @brief Check whether the current zone's x-min side matches the previous zone's x-max side.
+  template <typename ConnectivityType>
+  static bool sharesSideWithPrevious(const ConnectivityType* previous, const ConnectivityType* current)
+  {
+    if(previous == nullptr)
+    {
+      return false;
+    }
+    bool shared = true;
+    for(int i = 0; i < static_cast<int>(std::size(Sides::xMin)); ++i)
+    {
+      shared = shared && current[Sides::xMin[i]] == previous[Sides::xMax[i]];
+    }
+    return shared;
+  }
+
+  /*!
+   * @brief Select crossing zones on a packed unstructured quad or hex mesh with SEQ_EXEC.
+   *
+   * @param[in] nZones Number of zones.
+   * @param[in] nodeIds Packed connectivity, a fixed number of node ids per zone.
+   * @param[in] values Unit-stride nodal field values.
+   *
+   * When the side node ids match, reuse the previous zone's x-max count for the current x-min side.
+   * This saves half of the field loads and comparisons. Check the ids before each reuse so the
+   * result does not depend on mesh order.
+   *
+   * Use side reuse only if matches reach 75% of the mask-eligible zones in the first 64 zones.
+   * Otherwise, classify all corners directly.
+   *
+   * @note Keep sampling and the side-reuse loop together.
+   *       Clang did not inline the stateful classifier in the shared append loop, which erased most of the speedup.
+   *       Moving sampling into a helper changed register allocation and made selection about 6% slower.
+   */
+  template <typename ConnectivityType, typename IsoFieldType, typename ZonePredicate>
+  void selectPackedCrossingZonesSeq(axom::IndexType nZones,
+                                    const ConnectivityType* nodeIds,
+                                    const double* values,
+                                    IsoFieldType isoForBump,
+                                    ZonePredicate useZone,
+                                    axom::Array<axom::IndexType>& crossingZones) const
+  {
+    constexpr int nSideCorners = static_cast<int>(std::size(Sides::xMin));
+    static_assert(2 * nSideCorners == NumCorners, "x-min and x-max sides must cover every corner");
+
+    const auto zoneCorners = [nodeIds](axom::IndexType zoneIndex) {
+      return nodeIds + static_cast<std::size_t>(zoneIndex) * NumCorners;
+    };
+    const auto sampleSize = axom::utilities::min(nZones, axom::IndexType {64});
+    const ConnectivityType* previous = nullptr;
+    int eligible = 0;
+    int matches = 0;
+    for(axom::IndexType zoneIndex = 0; zoneIndex < sampleSize; ++zoneIndex)
+    {
+      if(useZone(zoneIndex))
+      {
+        const auto* corners = zoneCorners(zoneIndex);
+        matches += sharesSideWithPrevious(previous, corners);
+        previous = corners;
+        ++eligible;
+      }
+    }
+
+    const auto above = [=](ConnectivityType id) {
+      return static_cast<IsoFieldType>(values[id]) > isoForBump;
+    };
+    const auto countAbove = [=](const ConnectivityType* corners, const int(&side)[nSideCorners]) {
+      int n = 0;
+      for(int i = 0; i < nSideCorners; ++i)
+      {
+        n += above(corners[side[i]]);
+      }
+      return n;
+    };
+    if(eligible > 1 && 4 * matches >= 3 * eligible)
+    {
+      crossingZones = axom::Array<axom::IndexType>(0, 0, m_allocatorID);
+      previous = nullptr;
+      int previousXMaxAbove = 0;
+      for(axom::IndexType zoneIndex = 0; zoneIndex < nZones; ++zoneIndex)
+      {
+        if(!useZone(zoneIndex))
+        {
+          continue;
+        }
+        const auto* corners = zoneCorners(zoneIndex);
+        const int xMinAbove = sharesSideWithPrevious(previous, corners)
+          ? previousXMaxAbove
+          : countAbove(corners, Sides::xMin);
+        const int xMaxAbove = countAbove(corners, Sides::xMax);
+        previous = corners;
+        previousXMaxAbove = xMaxAbove;
+
+        const int nAbove = xMinAbove + xMaxAbove;
+        if(nAbove != 0 && nAbove != NumCorners)
+        {
+          crossingZones.push_back(zoneIndex);
+        }
+      }
+    }
+    else
+    {
+      appendCrossingZonesSeq(
+        nZones,
+        useZone,
+        [=](axom::IndexType zoneIndex) {
+          const auto* corners = zoneCorners(zoneIndex);
+          int nAbove = 0;
+          for(int corner = 0; corner < NumCorners; ++corner)
+          {
+            nAbove += above(corners[corner]);
+          }
+          return nAbove != 0 && nAbove != NumCorners;
+        },
+        crossingZones);
+    }
   }
 
   /*!
@@ -451,7 +879,10 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
-          using Intersector = bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>;
+          // Read the float64 function field in place and convert values to float on access.
+          // setDomain() requires float64, and CutField visits only the selected zones,
+          // so converting the whole field to float costs more.
+          using Intersector = bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, double>;
           using Cut = bumpx::CutField<ExecSpace, TopologyView, CoordsetView, Intersector>;
 
           Intersector intersector;
@@ -460,19 +891,13 @@ private:
           iso.setAllocatorID(m_allocatorID);
 
           // Use the same shifted threshold for selection and extraction.
-          using IsoFieldType =
-            typename bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView>::FieldType;
+          using IsoFieldType = typename Intersector::FieldType;
           const IsoFieldType isoForBump = isoValueForBump<IsoFieldType>(m_contourVal);
           n_options["value"] = static_cast<double>(isoForBump);
 
           axom::Array<axom::IndexType> selectedZones;
-          const bool hasCrossingZones = attachCrossingSelectedZonesOption(topologyView,
-                                                                          coordsetView,
-                                                                          n_topo,
-                                                                          n_coords,
-                                                                          n_fields,
-                                                                          n_options,
-                                                                          selectedZones);
+          const bool hasCrossingZones =
+            attachCrossingSelectedZonesOption(topologyView, isoForBump, n_options, selectedZones);
           if(!hasCrossingZones)
           {
             m_facetCount = 0;

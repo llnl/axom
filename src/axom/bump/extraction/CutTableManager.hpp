@@ -25,6 +25,10 @@ public:
   /// Return false since the tables cannot generate ST_PNT points.
   AXOM_HOST_DEVICE static constexpr bool generates_points() { return false; }
 
+  /// Return true since every fragment in the tables is made only of edge points (EA..EL).
+  /// The test cut_tables_use_only_edge_points checks every cut case.
+  AXOM_HOST_DEVICE static constexpr bool uses_only_edge_points() { return true; }
+
 protected:
   /*!
    * \brief Load the cutting table for a shape.

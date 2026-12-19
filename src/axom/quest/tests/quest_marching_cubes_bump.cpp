@@ -610,6 +610,105 @@ void test_unstructured_hex_round(RuntimePolicy policy)
                   5.0e-3);
 }
 
+/*!
+ * Contour a masked unstructured quad or hex mesh with SEQ. The packed selector handles the mesh
+ * with packed offsets and without offsets. Compare it against the topology view paths, which
+ * handle offsets that are not packed and strided field values. Two eligible cells are swapped
+ * after the 64-zone sample, so side reuse must check node ids rather than assume mesh order.
+ */
+template <int DIM>
+void test_unstructured_planar_mask_seq()
+{
+  conduit::Node mesh;
+  PlanarField field {{0.3, 0.5, 0.5}, {1.0, 0.0, 0.0}};
+  // Use more than 64 zones so the cells swapped below come after the selector's sample.
+  constexpr int cells_per_axis = (DIM == 3) ? 8 : 16;
+  mctest::buildStructured<DIM>(mesh, cells_per_axis, field, "fcn");
+  mctest::addCellField<DIM>(mesh, [](int, int row, int plane) { return (row + plane) % 2; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+
+  const auto extract = [&](conduit::Node& output) {
+    axom::quest::MarchingCubes mc(RuntimePolicy::seq,
+                                  hostAllocatorID(),
+                                  axom::quest::MarchingCubesDataParallelism::byPolicy);
+    mc.setBackend(axom::quest::MarchingCubesBackend::bump);
+    mc.setMesh(mesh, "mesh", "mask");
+    mc.setMaskValue(1);
+    mc.setFunctionField("fcn");
+    mc.computeIsocontour(0.0);
+    ASSERT_GT(mc.getContourCellCount(), 0);
+    conduit::Node contour;
+    mc.populateContourMeshBlueprint(contour, true);
+    copyBlueprintToHost(output, contour);
+  };
+
+  auto& elements = mesh.fetch_existing("topologies/mesh/elements");
+  auto* connectivity = elements.fetch_existing("connectivity").as_index_t_ptr();
+  constexpr int corners_per_cell = (DIM == 3) ? 8 : 4;
+  // Swap a cell that crosses the x = 0.3 plane with its +x neighbor. Both are mask-eligible
+  // and lie past the 64-zone sample: row 2 of plane 1 in 3D, row 5 in 2D.
+  constexpr int crossing_column = (3 * cells_per_axis) / 10;
+  constexpr int swapped_cell =
+    crossing_column + cells_per_axis * ((DIM == 3) ? 2 + cells_per_axis : 5);
+  auto* swapped = connectivity + corners_per_cell * swapped_cell;
+  std::swap_ranges(swapped, swapped + corners_per_cell, swapped + corners_per_cell);
+
+  conduit::Node with_offsets;
+  conduit::Node info;
+  extract(with_offsets);
+
+  // Leave a gap before the first zone so the offsets are no longer packed.
+  {
+    conduit::Node& n_connectivity = elements.fetch_existing("connectivity");
+    conduit::Node& n_offsets = elements.fetch_existing("offsets");
+    conduit::Node packed_connectivity, packed_offsets;
+    packed_connectivity.set(n_connectivity);
+    packed_offsets.set(n_offsets);
+
+    const auto connectivity_size = n_connectivity.dtype().number_of_elements();
+    std::vector<conduit::index_t> gapped_connectivity(corners_per_cell + connectivity_size, 0);
+    std::copy_n(n_connectivity.as_index_t_ptr(),
+                connectivity_size,
+                gapped_connectivity.begin() + corners_per_cell);
+    n_connectivity.set(gapped_connectivity);
+    auto* offsets = n_offsets.as_index_t_ptr();
+    for(conduit::index_t zone = 0; zone < n_offsets.dtype().number_of_elements(); ++zone)
+    {
+      offsets[zone] += corners_per_cell;
+    }
+
+    conduit::Node with_gap;
+    extract(with_gap);
+    EXPECT_FALSE(with_gap.diff(with_offsets, info)) << info.to_yaml();
+
+    n_connectivity.set(packed_connectivity);
+    n_offsets.set(packed_offsets);
+  }
+
+  elements.remove("sizes");
+  elements.remove("offsets");
+  runAndVerify<DIM>(mesh, field, 0.0, RuntimePolicy::seq, "fcn", false, 1.0e-6, "mask", 1);
+
+  conduit::Node packed;
+  extract(packed);
+  EXPECT_FALSE(packed.diff(with_offsets, info)) << info.to_yaml();
+
+  auto& values = mesh.fetch_existing("fields/fcn/values");
+  const auto count = values.dtype().number_of_elements();
+  std::vector<double> strided_values(2 * count, 1.0);
+  for(conduit::index_t index = 0; index < count; ++index)
+  {
+    strided_values[2 * index] = values.as_float64_ptr()[index];
+  }
+  values.set_external(conduit::DataType::float64(count, 0, 2 * sizeof(double)),
+                      strided_values.data());
+  conduit::Node strided;
+  extract(strided);
+  EXPECT_FALSE(packed.diff(strided, info)) << info.to_yaml();
+}
+
 void test_unstructured_quad_round(RuntimePolicy policy)
 {
   conduit::Node unstructured;
@@ -632,6 +731,46 @@ void test_unstructured_quad_round(RuntimePolicy policy)
                   "fcn",
                   /*expect_closed_interior=*/true,
                   5.0e-3);
+}
+
+// Contour an unstructured hex mesh whose connectivity, sizes and offsets are int32.
+void test_unstructured_hex_round_int32(RuntimePolicy policy)
+{
+  conduit::Node unstructured;
+  RoundField f {{0.5, 0.5, 0.5}, 0.25};
+  mctest::buildStructured<3>(unstructured, 16, f, "fcn");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(unstructured,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+
+  conduit::Node& n_elems = unstructured["topologies/mesh/elements"];
+  for(const char* name : {"connectivity", "sizes", "offsets"})
+  {
+    if(n_elems.has_child(name))
+    {
+      conduit::Node converted;
+      n_elems[name].to_int32_array(converted);
+      n_elems[name].set(converted);
+    }
+  }
+  ASSERT_TRUE(n_elems["connectivity"].dtype().is_int32());
+  conduit::Node info;
+  ASSERT_TRUE(conduit::blueprint::mesh::verify(unstructured, info)) << info.to_yaml();
+
+  runAndVerify<3>(unstructured,
+                  f,
+                  0.0,
+                  policy,
+                  "fcn",
+                  /*expect_closed_interior=*/true,
+                  5.0e-3);
+
+  if(policy == RuntimePolicy::seq)
+  {
+    n_elems.remove("sizes");
+    n_elems.remove("offsets");
+    runAndVerify<3>(unstructured, f, 0.0, policy, "fcn", true, 5.0e-3);
+  }
 }
 
 // Exercise physical-edge interpolation on a curvilinear hex mesh.
@@ -1033,6 +1172,18 @@ TEST(quest_marching_cubes_bump, unstructured_hex_round)
 {
   forEachEnabledPolicy(test_unstructured_hex_round);
 }
+TEST(quest_marching_cubes_bump, unstructured_hex_planar_mask_seq)
+{
+  test_unstructured_planar_mask_seq<3>();
+}
+TEST(quest_marching_cubes_bump, unstructured_quad_planar_mask_seq)
+{
+  test_unstructured_planar_mask_seq<2>();
+}
+TEST(quest_marching_cubes_bump, unstructured_hex_round_int32)
+{
+  forEachEnabledPolicy(test_unstructured_hex_round_int32);
+}
 TEST(quest_marching_cubes_bump, unstructured_quad_round)
 {
   forEachEnabledPolicy(test_unstructured_quad_round);
@@ -1041,6 +1192,93 @@ TEST(quest_marching_cubes_bump, unstructured_hex_round_warped)
 {
   forEachEnabledPolicy(test_unstructured_hex_round_warped);
 }
+TEST(quest_marching_cubes_bump, single_masked_quad)
+{
+  // The mask, sizes and offsets each contain one value and must be accessible to kernels.
+  conduit::Node mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(mesh, 1, plane, "fcn");
+  mctest::addCellField<2>(mesh, [](int, int, int) { return 7; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+  forEachEnabledPolicy([&](RuntimePolicy policy) {
+    runAndVerify<2>(mesh, plane, 0.0, policy, "fcn", false, 1.e-6, "mask", 7);
+  });
+}
+TEST(quest_marching_cubes_bump, reject_fields_on_another_topology)
+{
+  namespace quest = axom::quest;
+
+  // Add a second topology on a shifted coordset so a field can name it.
+  conduit::Node host_mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(host_mesh, 2, plane, "fcn");
+  mctest::addCellField<2>(host_mesh, [](int, int, int) { return 7; }, "mask");
+  host_mesh["coordsets/other_coords"].set(host_mesh["coordsets/coords"]);
+  host_mesh["topologies/other"].set(host_mesh["topologies/mesh"]);
+  host_mesh["topologies/other/coordset"] = "other_coords";
+
+  forEachEnabledPolicy([&](RuntimePolicy policy) {
+    const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+    for(const auto* field : {"fcn", "mask"})
+    {
+      SCOPED_TRACE(field);
+      conduit::Node moved = host_mesh;
+      moved[axom::fmt::format("fields/{}/topology", field)] = "other";
+      // Device policies also check that the reference is read from device memory.
+      conduit::Node mesh;
+      copyBlueprintToPolicy(mesh, moved, policy, allocator_id);
+
+      quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+      mc.setBackend(quest::MarchingCubesBackend::bump);
+      axom::slic::ScopedAbortToThrow abort_guard;
+      EXPECT_THROW(
+        {
+          mc.setMesh(mesh, "mesh", "mask");
+          mc.setFunctionField("fcn");
+        },
+        axom::slic::SlicAbortException);
+    }
+  });
+}
+#if defined(AXOM_RUNTIME_POLICY_USE_CUDA) || defined(AXOM_RUNTIME_POLICY_USE_HIP)
+TEST(quest_marching_cubes_bump, reject_host_arrays_before_device_preselection)
+{
+  namespace quest = axom::quest;
+  #if defined(AXOM_RUNTIME_POLICY_USE_CUDA)
+  constexpr auto policy = RuntimePolicy::cuda;
+  #else
+  constexpr auto policy = RuntimePolicy::hip;
+  #endif
+
+  conduit::Node host_mesh;
+  PlanarField plane {{0.5, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  mctest::buildStructured<2>(host_mesh, 1, plane, "fcn");
+  mctest::addCellField<2>(host_mesh, [](int, int, int) { return 7; }, "mask");
+  axom::quest::util::convert_blueprint_structured_explicit_to_unstructured(host_mesh,
+                                                                           "mesh",
+                                                                           RuntimePolicy::seq);
+  const int allocator_id = axom::policyToDefaultAllocatorID(policy);
+  for(const auto* path :
+      {"topologies/mesh/elements/connectivity", "fields/fcn/values", "fields/mask/values"})
+  {
+    SCOPED_TRACE(path);
+    conduit::Node mesh;
+    copyBlueprintToPolicy(mesh, host_mesh, policy, allocator_id);
+    mesh.fetch_existing(path).set_external(host_mesh.fetch_existing(path));
+
+    quest::MarchingCubes mc(policy, allocator_id, quest::MarchingCubesDataParallelism::byPolicy);
+    mc.setBackend(quest::MarchingCubesBackend::bump);
+    mc.setMesh(mesh, "mesh", "mask");
+    mc.setMaskValue(7);
+    mc.setFunctionField("fcn");
+
+    axom::slic::ScopedAbortToThrow abort_guard;
+    EXPECT_THROW(mc.computeIsocontour(2.0), axom::slic::SlicAbortException);
+  }
+}
+#endif
 TEST(quest_marching_cubes_bump, single_crossing_cell_2d)
 {
   forEachEnabledPolicy([](RuntimePolicy policy) { test_single_crossing_cell<2>(policy); });

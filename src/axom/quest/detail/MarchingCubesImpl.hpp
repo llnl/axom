@@ -25,13 +25,7 @@
 #include "axom/core/execution/nested_for_exec.hpp"
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace quest
-{
-namespace detail
-{
-namespace marching_cubes
+namespace axom::quest::detail::marching_cubes
 {
 /*!
  * @brief Implements Marching Cubes for one dimension and execution space.
@@ -412,8 +406,7 @@ public:
     auto crossingCasesView = m_crossingCases.view();
     auto facetIncrsView = m_facetIncrs.view();
 
-    axom::IndexType* crossingId =
-      axom::allocate<axom::IndexType>(1, axom::detail::getAllocatorID<MemorySpace>());
+    axom::IndexType* crossingId = axom::allocate<axom::IndexType>(1, m_allocatorID);
 
     auto loopBody = [=] AXOM_HOST_DEVICE(axom::IndexType n) {
       auto caseId = caseIdsView.flatIndex(n);
@@ -839,10 +832,10 @@ private:
   axom::Array<std::int16_t> m_crossingCases;
 
   //!@brief Parent cell id (flat index into m_caseIds) for each crossing.
-  axom::Array<axom::IndexType, 1, MemorySpace> m_crossingParentIds;
+  axom::Array<axom::IndexType> m_crossingParentIds;
 
   //!@brief First index of facets for each crossing.
-  axom::Array<axom::IndexType, 1, MemorySpace> m_firstFacetIds;
+  axom::Array<axom::IndexType> m_firstFacetIds;
 
   //!@brief Number of corners (nodes) on each parent cell.
   static constexpr std::uint8_t CELL_CORNER_COUNT = (DIM == 3) ? 8 : 4;
@@ -861,7 +854,4 @@ private:
   }
 };
 
-}  // namespace marching_cubes
-}  // namespace detail
-}  // namespace quest
-}  // namespace axom
+}  // namespace axom::quest::detail::marching_cubes

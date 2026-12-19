@@ -76,6 +76,10 @@ TEST(bump_clipfield_hip, hex_hip)
 }
 TEST(bump_clipfield_hip, mixed_hip) { braid3d_mixed_clip_test<hip_exec>("mixed"); }
 TEST(bump_clipfield_hip, pointmerging_hip) { point_merge_test<hip_exec>::test(); }
+TEST(bump_clipfield_hip, one_sided_through_nodes_hip)
+{
+  test_one_sided_clip_through_nodes<hip_exec>::test();
+}
 TEST(bump_clipfield_hip, selectedzones_hip) { test_selectedzones<hip_exec>::test(); }
 
 int main(int argc, char* argv[])

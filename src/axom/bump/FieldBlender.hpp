@@ -18,9 +18,7 @@
 
 #include <conduit/conduit.hpp>
 
-namespace axom
-{
-namespace bump
+namespace axom::bump
 {
 /*!
  * \brief This policy can be used with FieldBlender to select all blend groups.
@@ -28,10 +26,7 @@ namespace bump
 struct SelectAllPolicy
 {
   AXOM_HOST_DEVICE
-  static inline IndexType size(const BlendData& blend)
-  {
-    return blend.m_blendGroupSizesView.size();
-  }
+  static inline IndexType size(const BlendData& blend) { return numberOfValues(blend); }
 
   AXOM_HOST_DEVICE
   static inline IndexType selectedIndex(const BlendData& /*blend*/, IndexType index)
@@ -204,8 +199,8 @@ private:
     axom::for_all<ExecSpace>(blend_size, [=] AXOM_HOST_DEVICE(axom::IndexType bgid) {
       // Get the blend group index we want.
       const auto selected_index = SelectionPolicy::selectedIndex(device_blend, bgid);
-      const auto start = device_blend.m_blendGroupStartView[selected_index];
-      const auto n_values = device_blend.m_blendGroupSizesView[selected_index];
+      const auto start = device_blend.groupStart(selected_index);
+      const auto n_values = device_blend.groupSize(selected_index);
       const auto dest_index = orig_size + bgid;
       if(n_values == 1)
       {
@@ -238,5 +233,4 @@ private:
   int m_allocator_id;
 };
 
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump
