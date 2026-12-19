@@ -301,14 +301,15 @@ bool SphereClipper::specializedClipTetsImpl(quest::experimental::ShapeMesh& shap
   const IndexType tetCount = tetIds.size();
 
   AXOM_ANNOTATE_BEGIN("SphereClipper::exact_overlap");
-  axom::for_all<ExecSpace>(tetCount, [=] AXOM_HOST_DEVICE(axom::IndexType ti) {
+  const auto clipTet = [tetIds, ovlap, meshTets, sphere] AXOM_HOST_DEVICE(axom::IndexType ti) {
     const axom::IndexType tetId = tetIds[ti];
     const axom::IndexType cellId = tetId / NUM_TETS_PER_HEX;
     SLIC_ASSERT(cellId >= 0 && cellId < ovlap.size());
     const auto& tet = meshTets[tetId];
     const double volume = primal::intersection_volume(sphere, tet);
     axom::atomicAdd<ExecSpace>(&ovlap[cellId], volume);
-  });
+  };
+  axom::for_all<ExecSpace>(tetCount, clipTet);
   AXOM_ANNOTATE_END("SphereClipper::exact_overlap");
 
   statistics["onSum"].set_int64(tetCount);
