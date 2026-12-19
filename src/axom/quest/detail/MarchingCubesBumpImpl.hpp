@@ -879,13 +879,10 @@ private:
           using TopologyView = decltype(topologyView);
           dispatched = true;
 
-          // On CPU policies, read the float64 field directly and convert values to float on demand.
-          // CutField visits only the selected zones, so copying the whole field costs more.
-          // TODO: Consider applying this to device policies
-          constexpr bool readFieldAsDouble = !axom::execution_space<ExecSpace>::onDevice();
-          using FieldStorageType = std::conditional_t<readFieldAsDouble, double, float>;
-          using Intersector =
-            bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, FieldStorageType>;
+          // Read the float64 function field in place and convert values to float on access.
+          // setDomain() requires float64, and CutField visits only the selected zones,
+          // so converting the whole field to float costs more.
+          using Intersector = bumpx::FieldIntersector<ExecSpace, TopologyView, CoordsetView, double>;
           using Cut = bumpx::CutField<ExecSpace, TopologyView, CoordsetView, Intersector>;
 
           Intersector intersector;
