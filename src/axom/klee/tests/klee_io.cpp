@@ -36,6 +36,7 @@ using klee::ShapeSet;
 using klee::SliceOperator;
 using klee::TransformableGeometryProperties;
 using klee::Translation;
+using klee::UnitConverter;
 using primal::Point3D;
 using primal::Vector3D;
 using test::AlmostEqPoint;
@@ -59,6 +60,36 @@ ShapeSet readShapeSetFromString(const std::string& input, InputFormat format)
 }
 
 #ifdef AXOM_USE_LUA
+std::string makeLuaSliceCallbackInput(const std::string& sliceFields)
+{
+  std::ostringstream input;
+  input << R"(
+    dimensions = 2
+    shapes = {
+      {
+        name = "slice_callback",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "slice_callback.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            {
+              slice = {
+  )" << sliceFields
+        << R"(
+              }
+            }
+          }
+        }
+      }
+    }
+  )";
+  return input.str();
+}
+
 std::string makeLuaRotationCallbackInput(const std::string& rotationFields)
 {
   std::ostringstream input;
@@ -76,6 +107,44 @@ std::string makeLuaRotationCallbackInput(const std::string& rotationFields)
             {
   )" << rotationFields
         << R"(
+            }
+          }
+        }
+      }
+    }
+  )";
+  return input.str();
+}
+
+std::string makeLuaStringOperatorCallbackInput(const std::string& fieldName,
+                                               const std::string& returnExpression)
+{
+  std::ostringstream input;
+  input << R"(
+    dimensions = 2
+
+    named_operators = {
+      {
+        name = "known_operator",
+        units = "cm",
+        value = {
+          { translate = {1, 2} }
+        }
+      }
+    }
+
+    shapes = {
+      {
+        name = "string_callback",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "string_callback.stl",
+          units = "cm",
+          operators = {
+            {
+  )" << fieldName
+        << " = function() return " << returnExpression << R"( end
             }
           }
         }
@@ -833,7 +902,7 @@ TEST(IOTest, readShapeSet_luaNamedOperatorCallbackIsEvaluatedOnceAndReused)
           path = "second.stl",
           units = "cm",
           operators = {
-            { ref = "shared_callback" }
+            { ref = function() return "shared_callback" end }
           }
         }
       }
@@ -860,6 +929,144 @@ TEST(IOTest, readShapeSet_luaNamedOperatorCallbackIsEvaluatedOnceAndReused)
   auto translation = std::dynamic_pointer_cast<const Translation>(sharedOperator->getOperators()[0]);
   ASSERT_TRUE(translation);
   EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1, 2, 0}));
+}
+
+TEST(IOTest, readShapeSet_luaCallbacksAreEachEvaluatedOnce)
+{
+  ShapeSet shapeSet;
+  ::testing::internal::CaptureStdout();
+  EXPECT_NO_THROW(shapeSet = readShapeSetFromString(R"(
+    local function counted(callback_id, value)
+      return function()
+        print("callback: " .. callback_id)
+        return value
+      end
+    end
+
+    dimensions = 3
+
+    named_operators = {
+      {
+        name = "rotate_and_scale",
+        units = "cm",
+        value = {
+          {
+            rotate = counted(1, 30),
+            center = counted(2, {1, 2, 3}),
+            axis = counted(3, {0, 0, 1})
+          },
+          {
+            scale = counted(4, {2}),
+            center = counted(5, {4, 5, 6})
+          }
+        }
+      },
+      {
+        name = "shift",
+        units = "cm",
+        value = {
+          { translate = counted(6, {7, 8, 9}) }
+        }
+      }
+    }
+
+    shapes = {
+      {
+        name = "reference",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "reference.stl",
+          start_units = "cm",
+          end_units = "mm",
+          operators = {
+            { translate = counted(7, {1, 2, 3}) },
+            { ref = counted(8, "rotate_and_scale") },
+            { scale = counted(16, {2, 3, 4}) },
+            { convert_units_to = counted(17, "mm") }
+          }
+        }
+      },
+      {
+        name = "arbitrary_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "arbitrary_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            {
+              slice = {
+                origin = counted(9, {0, 0, 0}),
+                normal = counted(10, {0, 0, 1}),
+                up = counted(11, {0, 1, 0})
+              }
+            }
+          }
+        }
+      },
+      {
+        name = "perpendicular_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "perpendicular_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            {
+              slice = {
+                x = counted(12, 3),
+                origin = counted(13, {3, 0, 0}),
+                normal = counted(14, {1, 0, 0}),
+                up = counted(15, {0, 1, 0})
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for i, axis in ipairs({"y", "z"}) do
+      shapes[#shapes + 1] = {
+        name = axis .. "_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "perpendicular_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = { { slice = { [axis] = counted(17 + i, 3) } } }
+        }
+      }
+    end
+  )",
+                                                    InputFormat::Lua));
+
+  // Count each callback after parsing, independently of evaluation order.
+  std::istringstream callbackLog(::testing::internal::GetCapturedStdout());
+  std::array<int, 19> callbackCounts {};
+  std::string token;
+  while(callbackLog >> token)
+  {
+    if(token == "callback:")
+    {
+      int callbackId = 0;
+      ASSERT_TRUE(callbackLog >> callbackId);
+      ASSERT_GE(callbackId, 1);
+      ASSERT_LE(callbackId, static_cast<int>(callbackCounts.size()));
+      ++callbackCounts[callbackId - 1];
+    }
+  }
+  for(std::size_t i = 0; i < callbackCounts.size(); ++i)
+  {
+    EXPECT_EQ(1, callbackCounts[i]) << "Callback " << i + 1;
+  }
+  ASSERT_EQ(5u, shapeSet.getShapes().size());
 }
 
 TEST(IOTest, readShapeSet_luaNamedOperatorCallbackErrorIncludesContext)
@@ -1025,25 +1232,369 @@ TEST(IOTest, readShapeSet_lua2dOperatorCallbacks)
   EXPECT_DOUBLE_EQ(1.0, scale->getZFactor());
 }
 
-TEST(IOTest, readShapeSet_luaRotationCallbacks)
+TEST(IOTest, readShapeSet_luaOperatorCallbacks)
 {
-  auto shapeSet = readShapeSetFromString(makeLuaRotationCallbackInput(R"(
-    rotate = function() return 45 end,
-    axis = function() return {0, 0, 1} end,
-    center = function() return Vector.new(1, 2, 3) end
-  )"),
+  auto shapeSet = readShapeSetFromString(R"(
+    local dim = 3
+
+    dimensions = dim
+
+    shapes = {
+      {
+        name = "callbacks",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "callbacks.stl",
+          units = "cm",
+          operators = {
+            {
+              rotate = function() return 45 end,
+              axis = function() return {0, 0, 1} end,
+              center = function() return Vector.new(1, 2, 3) end
+            },
+            { translate = function() return {4, 5, 6} end },
+            {
+              scale = function() return {2.0} end,
+              center = function() return {3, 4, 5} end
+            },
+            {
+              scale = function() return {1.5, 2.5, 3.5} end,
+              center = function() return {1, 1, 1} end
+            }
+          }
+        }
+      },
+      {
+        name = "slice_callbacks",
+        material = "glass",
+        geometry = {
+          format = "stl",
+          path = "slice_callbacks.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            {
+              slice = {
+                origin = function() return {1, 2, 3} end,
+                normal = function() return {0, 0, 1} end,
+                up = function() return {0, 1, 0} end
+              }
+            }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua);
+
+  ASSERT_EQ(2u, shapeSet.getShapes().size());
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(4u, composite->getOperators().size());
+
+  auto rotation = dynamic_cast<const Rotation*>(composite->getOperators()[0].get());
+  ASSERT_NE(rotation, nullptr);
+  EXPECT_DOUBLE_EQ(45.0, rotation->getAngle());
+  EXPECT_THAT(rotation->getAxis(), AlmostEqVector(Vector3D {0, 0, 1}));
+  EXPECT_THAT(rotation->getCenter(), AlmostEqPoint(Point3D {1, 2, 3}));
+
+  auto translation = dynamic_cast<const Translation*>(composite->getOperators()[1].get());
+  ASSERT_NE(translation, nullptr);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {4, 5, 6}));
+
+  auto uniformScale = dynamic_cast<const Scale*>(composite->getOperators()[2].get());
+  ASSERT_NE(uniformScale, nullptr);
+  EXPECT_DOUBLE_EQ(2.0, uniformScale->getXFactor());
+  EXPECT_DOUBLE_EQ(2.0, uniformScale->getYFactor());
+  EXPECT_DOUBLE_EQ(2.0, uniformScale->getZFactor());
+  EXPECT_THAT(uniformScale->getCenter(), AlmostEqPoint(Point3D {3, 4, 5}));
+
+  auto vectorScale = dynamic_cast<const Scale*>(composite->getOperators()[3].get());
+  ASSERT_NE(vectorScale, nullptr);
+  EXPECT_DOUBLE_EQ(1.5, vectorScale->getXFactor());
+  EXPECT_DOUBLE_EQ(2.5, vectorScale->getYFactor());
+  EXPECT_DOUBLE_EQ(3.5, vectorScale->getZFactor());
+  EXPECT_THAT(vectorScale->getCenter(), AlmostEqPoint(Point3D {1, 1, 1}));
+
+  auto sliceComposite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[1].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(sliceComposite);
+  ASSERT_EQ(1u, sliceComposite->getOperators().size());
+  auto slice = std::dynamic_pointer_cast<const SliceOperator>(sliceComposite->getOperators()[0]);
+  ASSERT_TRUE(slice);
+  EXPECT_THAT(slice->getOrigin(), AlmostEqPoint(Point3D {1, 2, 3}));
+  EXPECT_THAT(slice->getNormal(), AlmostEqVector(Vector3D {0, 0, 1}));
+  EXPECT_THAT(slice->getUp(), AlmostEqVector(Vector3D {0, 1, 0}));
+}
+
+TEST(IOTest, readShapeSet_luaStringOperatorCallbacks)
+{
+  auto shapeSet = readShapeSetFromString(R"(
+    local target_units = "cm"
+    local selected_operator = "shift"
+
+    dimensions = 2
+
+    named_operators = {
+      {
+        name = "shift",
+        units = "cm",
+        value = {
+          { translate = {1, 2} }
+        }
+      }
+    }
+
+    shapes = {
+      {
+        name = "string_callbacks",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "string_callbacks.stl",
+          units = "m",
+          operators = {
+            { convert_units_to = function() return target_units end },
+            { ref = function() return selected_operator end }
+          }
+        }
+      }
+    }
+  )",
                                          InputFormat::Lua);
 
   ASSERT_EQ(1u, shapeSet.getShapes().size());
   auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
     shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
   ASSERT_TRUE(composite);
-  ASSERT_EQ(1u, composite->getOperators().size());
-  auto rotation = dynamic_cast<const Rotation*>(composite->getOperators()[0].get());
-  ASSERT_NE(rotation, nullptr);
-  EXPECT_DOUBLE_EQ(45.0, rotation->getAngle());
-  EXPECT_THAT(rotation->getAxis(), AlmostEqVector(Vector3D {0, 0, 1}));
-  EXPECT_THAT(rotation->getCenter(), AlmostEqPoint(Point3D {1, 2, 3}));
+  ASSERT_EQ(2u, composite->getOperators().size());
+
+  auto converter = std::dynamic_pointer_cast<const UnitConverter>(composite->getOperators()[0]);
+  ASSERT_TRUE(converter);
+  EXPECT_EQ(LengthUnit::m, converter->getStartProperties().units);
+  EXPECT_EQ(LengthUnit::cm, converter->getEndProperties().units);
+
+  auto referenced = std::dynamic_pointer_cast<const CompositeOperator>(composite->getOperators()[1]);
+  ASSERT_TRUE(referenced);
+  ASSERT_EQ(1u, referenced->getOperators().size());
+  auto translation = std::dynamic_pointer_cast<const Translation>(referenced->getOperators()[0]);
+  ASSERT_TRUE(translation);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1, 2, 0}));
+}
+
+TEST(IOTest, readShapeSet_luaStringOperatorCallbackErrorsIncludeContext)
+{
+  struct FailureCase
+  {
+    const char* field;
+    const char* returnExpression;
+    const char* expectedMessage;
+  };
+  const std::array<FailureCase, 4> cases {{
+    {"convert_units_to", "{}", "function call"},
+    {"convert_units_to", "\"parsec\"", "Unrecognized units"},
+    {"ref", "{}", "function call"},
+    {"ref", "\"missing_operator\"", "No operator named"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.expectedMessage);
+    try
+    {
+      readShapeSetFromString(
+        makeLuaStringOperatorCallbackInput(testCase.field, testCase.returnExpression),
+        InputFormat::Lua);
+      FAIL() << "Should have thrown";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(testCase.field, err.getErrors()[0].path.baseName());
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + testCase.field + "'"));
+      EXPECT_THAT(err.what(), HasSubstr("string_callback"));
+      EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaPerpendicularSliceCallbacks)
+{
+  auto shapeSet = readShapeSetFromString(R"(
+    dimensions = 2
+
+    shapes = {
+      {
+        name = "x_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "x_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            { slice = { x = function() return 10 end } }
+          }
+        }
+      },
+      {
+        name = "y_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "y_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            { slice = { y = function() return 20 end } }
+          }
+        }
+      },
+      {
+        name = "z_slice",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "z_slice.stl",
+          start_dimensions = 3,
+          dimensions = 2,
+          units = "cm",
+          operators = {
+            { slice = { z = function() return 30 end } }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua);
+
+  const std::array<Point3D, 3> expectedOrigins {{{10, 0, 0}, {0, 20, 0}, {0, 0, 30}}};
+  const std::array<Vector3D, 3> expectedNormals {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+  const std::array<Vector3D, 3> expectedUp {{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}}};
+
+  ASSERT_EQ(3u, shapeSet.getShapes().size());
+  for(std::size_t i = 0; i < shapeSet.getShapes().size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
+      shapeSet.getShapes()[i].getGeometry().getGeometryOperator());
+    ASSERT_TRUE(composite);
+    ASSERT_EQ(1u, composite->getOperators().size());
+    auto slice = std::dynamic_pointer_cast<const SliceOperator>(composite->getOperators()[0]);
+    ASSERT_TRUE(slice);
+    EXPECT_THAT(slice->getOrigin(), AlmostEqPoint(expectedOrigins[i]));
+    EXPECT_THAT(slice->getNormal(), AlmostEqVector(expectedNormals[i]));
+    EXPECT_THAT(slice->getUp(), AlmostEqVector(expectedUp[i]));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaPerpendicularSliceCallbackWrongTypeIncludesContext)
+{
+  for(const char* axis : {"x", "y", "z"})
+  {
+    SCOPED_TRACE(axis);
+    const auto sliceFields = std::string {axis} + " = function() return {1} end";
+    try
+    {
+      readShapeSetFromString(makeLuaSliceCallbackInput(sliceFields), InputFormat::Lua);
+      FAIL() << "Should have thrown";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(axis, err.getErrors()[0].path.baseName());
+      EXPECT_EQ("slice", err.getErrors()[0].path.parent().baseName());
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + axis + "'"));
+      EXPECT_THAT(err.what(), HasSubstr("slice_callback"));
+      EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaPerpendicularSliceCallbacksAreValidated)
+{
+  struct ValidationCase
+  {
+    const char* field;
+    const char* sliceFields;
+    const char* expectedMessage;
+  };
+  const std::array<ValidationCase, 4> cases {{
+    {"x", "x = function() return 10 end, origin = {20, 0, 0}", "slice plane"},
+    {"origin",
+     "x = function() return 10 end, origin = function() return {20, 0, 0} end",
+     "slice plane"},
+    {"normal",
+     "x = function() return 10 end, normal = function() return {1, 2, 3} end",
+     "Invalid normal"},
+    {"up", "x = function() return 10 end, up = function() return {1, 0, 0} end", "perpendicular"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.field);
+    try
+    {
+      readShapeSetFromString(makeLuaSliceCallbackInput(testCase.sliceFields), InputFormat::Lua);
+      FAIL() << "Should have thrown";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(testCase.field, err.getErrors()[0].path.baseName());
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + testCase.field + "'"));
+      EXPECT_THAT(err.what(), HasSubstr("shape 'slice_callback'"));
+      EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaArbitrarySliceCallbackValidationErrorsIncludeContext)
+{
+  struct ValidationCase
+  {
+    const char* field;
+    const char* sliceFields;
+    const char* expectedMessage;
+  };
+  const std::array<ValidationCase, 2> cases {{
+    {"normal",
+     "origin = {0, 0, 0}, "
+     "normal = function() return {0, 0, 0} end, "
+     "up = {0, 1, 0}",
+     "zero"},
+    {"up",
+     "origin = {0, 0, 0}, "
+     "normal = {1, 0, 0}, "
+     "up = function() return {1, 0, 0} end",
+     "perpendicular"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.field);
+    try
+    {
+      readShapeSetFromString(makeLuaSliceCallbackInput(testCase.sliceFields), InputFormat::Lua);
+      FAIL() << "Should have thrown";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(testCase.field, err.getErrors()[0].path.baseName());
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + testCase.field + "'"));
+      EXPECT_THAT(err.what(), HasSubstr("shape 'slice_callback'"));
+      EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
 }
 
 TEST(IOTest, readShapeSet_luaRotationCallbacksAreValidated)
@@ -1160,6 +1711,34 @@ TEST(IOTest, readShapeSet_luaCallbackWrongVectorDimensionIncludesContext)
         EXPECT_THAT(err.what(), HasSubstr(dims == 2 ? "Expected 2. Got 3." : "Expected 3. Got 2."));
       }
     }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaFunctionValueWrongTypeOutsideCallbackFields)
+{
+  try
+  {
+    readShapeSetFromString(R"(
+      dimensions = 2
+      shapes = {
+        {
+          name = "bad_units",
+          material = "steel",
+          geometry = {
+            format = "stl",
+            path = "part.stl",
+            units = function() return "cm" end
+          }
+        }
+      }
+    )",
+                           InputFormat::Lua);
+    FAIL() << "Should have thrown";
+  }
+  catch(const KleeError& err)
+  {
+    EXPECT_THAT(err.what(), HasSubstr("units"));
+    EXPECT_THAT(err.what(), HasSubstr("wrong type"));
   }
 }
 

@@ -68,7 +68,9 @@ std::string fieldMessage(const inlet::Container& container,
     return message;
   }
 
-  const auto operatorIndex = Path {container.name()}.baseName();
+  const Path path {container.name()};
+  // Slice fields live one level below their operator.
+  const auto operatorIndex = path.baseName() == "slice" ? path.parent().baseName() : path.baseName();
   const auto operatorLabel = operatorIndex.empty() ? std::string {"operator at "} + container.name()
                                                    : std::string {"operator "} + operatorIndex;
   const auto owner = ownerLabel.empty() ? operatorLabel : ownerLabel + " " + operatorLabel;
@@ -343,7 +345,8 @@ OpPtr parseRotate(const inlet::Container& opContainer,
  * \param normal a vector normal to the plane
  * \param up a vector which defines the positive Y direction
  * \param startProperties the properties before the slice
- * \param path the path where the slice is specified, for error reporting
+ * \param sliceContainer the Inlet container describing the slice
+ * \param ownerLabel a description of the owning shape or named operator
  * \return the created operator
  * \throws KleeError if any value is invalid
  */
@@ -351,15 +354,24 @@ OpPtr makeCheckedSlice(Point3D origin,
                        Vector3D normal,
                        Vector3D up,
                        const TransformableGeometryProperties& startProperties,
-                       const Path& path)
+                       const inlet::Container& sliceContainer,
+                       const std::string& ownerLabel)
 {
+  // Keep the slice path for literal inputs and identify the field for callback failures.
+  const auto sliceError = [&](const char* field, const std::string& message) {
+    const auto path = hasCallback(sliceContainer, field) ? fieldPath(sliceContainer, field)
+                                                         : Path {sliceContainer.name()};
+    return KleeError({path, fieldMessage(sliceContainer, field, ownerLabel, message)});
+  };
+
   if(normal.is_zero())
   {
-    throw KleeError({path, "The 'normal' vector must not be a zero vector"});
+    throw sliceError("normal", "The 'normal' vector must not be a zero vector");
   }
   if(!utilities::isNearlyEqual(normal.dot(up), 0.))
   {
-    throw KleeError({path, "The 'normal' and 'up' vectors must be perpendicular"});
+    const char* field = hasCallback(sliceContainer, "up") ? "up" : "normal";
+    throw sliceError(field, "The 'normal' and 'up' vectors must be perpendicular");
   }
   return std::make_shared<SliceOperator>(origin, normal, up, startProperties);
 }
@@ -379,7 +391,7 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
                                             const primal::Vector3D& defaultNormal,
                                             const std::string& ownerLabel)
 {
-  double axisIntercept = sliceContainer[planeName];
+  const double axisIntercept = evaluateField<double>(sliceContainer, planeName, ownerLabel);
 
   primal::Point3D defaultOrigin;
   int nonZeroIndex = -1;
@@ -400,7 +412,13 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
   primal::Point3D givenOrigin = getPoint(sliceContainer, "origin", Dimensions::Three, ownerLabel);
   if(givenOrigin[nonZeroIndex] != axisIntercept)
   {
-    throw KleeError({sliceContainer["origin"].name(), "The origin must be on the slice plane"});
+    // Report the intercept callback when the origin is a literal.
+    const char* field =
+      !hasCallback(sliceContainer, "origin") && hasCallback(sliceContainer, planeName) ? planeName
+                                                                                       : "origin";
+    throw KleeError(
+      {fieldPath(sliceContainer, field),
+       fieldMessage(sliceContainer, field, ownerLabel, "The origin must be on the slice plane")});
   }
   return givenOrigin;
 }
@@ -428,7 +446,8 @@ primal::Vector3D getPerpendicularSliceNormal(const inlet::Container& sliceContai
   bool parallel = cross.is_zero();
   if(!parallel)
   {
-    throw KleeError({sliceContainer["normal"].name(), "Invalid normal"});
+    throw KleeError({fieldPath(sliceContainer, "normal"),
+                     fieldMessage(sliceContainer, "normal", ownerLabel, "Invalid normal")});
   }
   return givenNormal;
 }
@@ -459,7 +478,7 @@ OpPtr readPerpendicularSlice(const inlet::Container& sliceContainer,
   auto normal = getPerpendicularSliceNormal(sliceContainer, defaultNormalVec, ownerLabel);
   auto up = getVector(sliceContainer, "up", Dimensions::Three, defaultUp, ownerLabel);
 
-  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer.name());
+  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer, ownerLabel);
 }
 
 /**
@@ -499,7 +518,7 @@ OpPtr parseSlice(const inlet::Container& opContainer,
   auto origin = getPoint(sliceContainer, "origin", Dimensions::Three, ownerLabel);
   auto normal = getVector(sliceContainer, "normal", Dimensions::Three, ownerLabel);
   auto up = getVector(sliceContainer, "up", Dimensions::Three, ownerLabel);
-  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer.name());
+  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer, ownerLabel);
 }
 
 /**
@@ -538,15 +557,26 @@ OpPtr parseScale(const inlet::Container& opContainer,
  *
  * \param opContainer the Container from which to read the operator
  * \param startProperties the properties prior to this operator
+ * \param ownerLabel description of the owning shape or named operator
  * \return the created operator
  * \throws KleeError if the unit string or operator fields are invalid
  */
 OpPtr parseConvertUnits(const inlet::Container& opContainer,
                         const TransformableGeometryProperties& startProperties,
-                        const std::string&)
+                        const std::string& ownerLabel)
 {
   verifyObjectFields(opContainer, "convert_units_to", FieldSet {}, FieldSet {});
-  auto endUnits = internal::parseLengthUnits(opContainer["convert_units_to"]);
+  const auto unitName = evaluateField<std::string>(opContainer, "convert_units_to", ownerLabel);
+  const auto path = fieldPath(opContainer, "convert_units_to");
+  LengthUnit endUnits;
+  try
+  {
+    endUnits = internal::parseLengthUnits(unitName, static_cast<std::string>(path));
+  }
+  catch(const KleeError& err)
+  {
+    throw KleeError({path, fieldMessage(opContainer, "convert_units_to", ownerLabel, err.what())});
+  }
   return std::make_shared<UnitConverter>(endUnits, startProperties);
 }
 
@@ -556,22 +586,23 @@ OpPtr parseConvertUnits(const inlet::Container& opContainer,
  * \param opContainer the Container from which to read the operator
  * \param startProperties the properties before the "ref" command
  * \param namedOperators a map of named operators from which to get referenced operators
+ * \param ownerLabel description of the owning shape or named operator
  * \return the created operator
  * \throws KleeError if the reference is missing or the operator fields are invalid
  */
 OpPtr parseRef(const inlet::Container& opContainer,
                const TransformableGeometryProperties& startProperties,
-               const NamedOperatorMap& namedOperators)
+               const NamedOperatorMap& namedOperators,
+               const std::string& ownerLabel)
 {
   verifyObjectFields(opContainer, "ref", FieldSet {}, FieldSet {});
-  std::string const& operatorName = opContainer["ref"];
+  const auto operatorName = evaluateField<std::string>(opContainer, "ref", ownerLabel);
   auto opIter = namedOperators.find(operatorName);
   if(opIter == namedOperators.end())
   {
-    std::string message = "No operator named '";
-    message += operatorName;
-    message += '\'';
-    throw KleeError({opContainer["ref"].name(), message});
+    const auto message = axom::fmt::format("No operator named '{}'", operatorName);
+    throw KleeError(
+      {fieldPath(opContainer, "ref"), fieldMessage(opContainer, "ref", ownerLabel, message)});
   }
   auto referencedOperator = opIter->second;
   bool startUnitsMatch = startProperties.units == referencedOperator->getStartProperties().units;
@@ -622,8 +653,8 @@ OpPtr convertOperator(SingleOperatorData const& data,
     {"ref",
      [&namedOperators](const inlet::Container& opContainer,
                        const TransformableGeometryProperties& startProperties,
-                       const std::string&) {
-       return parseRef(opContainer, startProperties, namedOperators);
+                       const std::string& ownerLabel) {
+       return parseRef(opContainer, startProperties, namedOperators, ownerLabel);
      }},
   };
 
@@ -671,18 +702,17 @@ inlet::Container& GeometryOperatorData::defineSchema(inlet::Container& parent,
   allowCallback(opContainer.addDoubleArray("center"));
   allowCallback(opContainer.addDoubleArray("axis"));
   allowCallback(opContainer.addDoubleArray("scale"));
-
-  opContainer.addString("convert_units_to");
+  allowCallback(opContainer.addString("convert_units_to"));
 
   auto& slice = opContainer.addStruct("slice");
-  slice.addDouble("x");
-  slice.addDouble("y");
-  slice.addDouble("z");
-  slice.addDoubleArray("origin");
-  slice.addDoubleArray("normal");
-  slice.addDoubleArray("up");
+  allowCallback(slice.addDouble("x"));
+  allowCallback(slice.addDouble("y"));
+  allowCallback(slice.addDouble("z"));
+  allowCallback(slice.addDoubleArray("origin"));
+  allowCallback(slice.addDoubleArray("normal"));
+  allowCallback(slice.addDoubleArray("up"));
 
-  opContainer.addString("ref");
+  allowCallback(opContainer.addString("ref"));
   return opContainer;
 }
 
