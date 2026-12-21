@@ -43,6 +43,7 @@ using test::AlmostEqPoint;
 using test::AlmostEqVector;
 using ::testing::Contains;
 using ::testing::HasSubstr;
+using ::testing::Not;
 using ::testing::Truly;
 
 namespace
@@ -592,6 +593,8 @@ TEST(IOTest, readShapeSet_scopesSlicErrorsToInputReading)
         EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
         EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
         EXPECT_THAT(error.what(), HasSubstr("[Inlet] Lua function call failed"));
+        // SLIC appends a stack trace to error messages; it is not input feedback.
+        EXPECT_THAT(error.what(), Not(HasSubstr("StackTrace")));
       }
       EXPECT_EQ(logger, axom::slic::Logger::getActiveLogger());
       EXPECT_EQ(abortOnError, axom::slic::isAbortOnErrorsEnabled());
@@ -1621,6 +1624,7 @@ TEST(IOTest, readShapeSet_luaCallbackErrorIncludesContext)
                 HasSubstr("Error evaluating callback for 'translate' in shape 'bad_shape' "
                           "operator 1"));
     EXPECT_THAT(err.what(), HasSubstr("callback boom"));
+    EXPECT_THAT(err.what(), Not(HasSubstr("StackTrace")));
   }
 }
 

@@ -50,8 +50,16 @@ public:
   {
     if(activeInputPath != nullptr)
     {
-      throw KleeError({*activeInputPath, message});
+      throw KleeError({*activeInputPath, withoutStackTrace(message)});
     }
+  }
+
+private:
+  /// SLIC appends a stack trace to error messages. It describes the reader, not the input.
+  static std::string withoutStackTrace(const std::string& message)
+  {
+    constexpr const char* marker = "\n** StackTrace of ";
+    return message.substr(0, message.find(marker));
   }
 };
 
