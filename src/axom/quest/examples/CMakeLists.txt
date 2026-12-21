@@ -362,6 +362,36 @@ if(AXOM_HAS_MFEM_WITH_MPI AND AXOM_ENABLE_SIDRE AND AXOM_ENABLE_KLEE)
                 NUM_MPI_TASKS ${_nranks})
             set_tests_properties(${_testname} PROPERTIES
                 PASS_REGULAR_EXPRESSION "Volume of material 'steel' is 519.")
+
+            set(_testname quest_shaping_driver_ex_lua_initialization)
+            axom_add_test(
+                NAME ${_testname}
+                COMMAND quest_shaping_driver_ex
+                        -i ${shaping_data_dir}/sphere_callbacks.lua
+                        --lua-init-file ${shaping_data_dir}/sphere_initialization.lua
+                        --method sampling
+                        inline_mesh --min -4.8 -4.8 -4.8 --max 4.8 4.8 4.8
+                                    --resolution 16 16 16 -d 3
+                NUM_MPI_TASKS ${_nranks})
+            # Scaling the sphere and mesh by 0.8 scales the sampled volume by 0.8^3.
+            # Keep the driver's output separate from other shaping tests.
+            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
+            set_tests_properties(${_testname} PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}"
+                PASS_REGULAR_EXPRESSION "Volume of material 'steel' is 26[56][.,]")
+
+            set(_testname quest_shaping_driver_ex_yaml_rejects_lua_initialization)
+            axom_add_test(
+                NAME ${_testname}
+                COMMAND quest_shaping_driver_ex
+                        -i ${shaping_data_dir}/sphere.yaml
+                        --lua-init-file ${shaping_data_dir}/sphere_initialization.lua
+                        --method sampling
+                        inline_mesh --min -6 -6 -6 --max 6 6 6 --resolution 16 16 16 -d 3
+                NUM_MPI_TASKS ${_nranks})
+            set_tests_properties(${_testname} PROPERTIES
+                PASS_REGULAR_EXPRESSION
+                    "only supported for Lua input decks")
         endif()
 
         set(_testname quest_shaping_driver_ex_sampling_sphere)
