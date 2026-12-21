@@ -16,6 +16,7 @@
 
 #include "gtest/gtest.h"
 
+#include <array>
 #include <fstream>
 #include <sstream>
 
@@ -56,6 +57,34 @@ ShapeSet readShapeSetFromString(const std::string& input, InputFormat format)
   std::istringstream istream(input);
   return klee::readShapeSet(istream, format);
 }
+
+#ifdef AXOM_USE_LUA
+std::string makeLuaRotationCallbackInput(const std::string& rotationFields)
+{
+  std::ostringstream input;
+  input << R"(
+    dimensions = 3
+    shapes = {
+      {
+        name = "rotation_callback",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "rotation_callback.stl",
+          units = "cm",
+          operators = {
+            {
+  )" << rotationFields
+        << R"(
+            }
+          }
+        }
+      }
+    }
+  )";
+  return input.str();
+}
+#endif
 }  // end namespace
 
 TEST(IOTest, readShapeSet_noShapes)
@@ -446,6 +475,56 @@ TEST(IOTest, readShapeSet_luaUnavailableDiagnostic)
 #endif
 
 #ifdef AXOM_USE_LUA
+TEST(IOTest, readShapeSet_scopesSlicErrorsToInputReading)
+{
+  axom::slic::ScopedAbortToThrow callerAbort;
+  auto* const logger = axom::slic::Logger::getActiveLogger();
+  const auto abortFunction = axom::slic::getAbortFunction();
+  const auto abortOnWarning = axom::slic::isAbortOnWarningsEnabled();
+  const auto logLevel = axom::slic::getLoggingMsgLevel();
+
+  for(bool abortOnError : {false, true})
+  {
+    axom::slic::setAbortOnError(abortOnError);
+    EXPECT_NO_THROW(readShapeSetFromString("dimensions = 2; shapes = {}", InputFormat::Lua));
+    const auto streamCount = logger->getNumStreamsAtMsgLevel(axom::slic::message::Error);
+
+    // Both Lua execution and return conversion failures must stop input reading,
+    // even when the caller normally allows SLIC errors to continue.
+    for(const char* callback : {"error('scoped callback failure')", "return {}"})
+    {
+      const auto fields = std::string {"rotate = function() "} + callback + " end, axis = {0, 0, 1}";
+      try
+      {
+        readShapeSetFromString(makeLuaRotationCallbackInput(fields), InputFormat::Lua);
+        FAIL() << "Expected KleeError";
+      }
+      catch(const KleeError& error)
+      {
+        ASSERT_EQ(1u, error.getErrors().size());
+        EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+        EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+        EXPECT_THAT(error.what(), HasSubstr("[Inlet] Lua function call failed"));
+      }
+      EXPECT_EQ(logger, axom::slic::Logger::getActiveLogger());
+      EXPECT_EQ(abortOnError, axom::slic::isAbortOnErrorsEnabled());
+      EXPECT_EQ(abortOnWarning, axom::slic::isAbortOnWarningsEnabled());
+      EXPECT_EQ(abortFunction, axom::slic::getAbortFunction());
+      EXPECT_EQ(logLevel, axom::slic::getLoggingMsgLevel());
+      EXPECT_EQ(streamCount, logger->getNumStreamsAtMsgLevel(axom::slic::message::Error));
+
+      if(abortOnError)
+      {
+        EXPECT_THROW(SLIC_ERROR("outside Klee input"), axom::slic::SlicAbortException);
+      }
+      else
+      {
+        EXPECT_NO_THROW(SLIC_ERROR("outside Klee input"));
+      }
+    }
+  }
+}
+
 TEST(IOTest, readShapeSet_explicitLuaOverridesFileExtension)
 {
   axom::utilities::filesystem::TempFile input {"explicitLua", "yaml"};
@@ -456,6 +535,25 @@ TEST(IOTest, readShapeSet_explicitLuaOverridesFileExtension)
   auto shapeSet = klee::readShapeSet(input.getPath(), InputFormat::Lua);
   EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
   EXPECT_EQ(input.getPath(), shapeSet.getPath());
+}
+
+TEST(IOTest, readShapeSet_luaFileCallbackErrorIncludesContext)
+{
+  axom::utilities::filesystem::TempFile input {"callbackError", "lua"};
+  input.write(makeLuaRotationCallbackInput(
+    "rotate = function() error('file callback failure') end, axis = {0, 0, 1}"));
+  try
+  {
+    klee::readShapeSet(input.getPath());
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+    EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+    EXPECT_THAT(error.what(), HasSubstr("file callback failure"));
+  }
 }
 
 TEST(IOTest, readShapeSet_malformedLuaReportsParseFailure)
@@ -692,6 +790,124 @@ TEST(IOTest, readShapeSet_luaNamedGeometryOperatorsWithNestedRef)
   EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {10, 20, 0}));
 }
 
+TEST(IOTest, readShapeSet_luaNamedOperatorCallbackIsEvaluatedOnceAndReused)
+{
+  auto shapeSet = readShapeSetFromString(R"(
+    local callback_calls = 0
+
+    dimensions = 2
+
+    named_operators = {
+      {
+        name = "shared_callback",
+        units = "cm",
+        value = {
+          {
+            translate = function()
+              callback_calls = callback_calls + 1
+              return {callback_calls, 2}
+            end
+          }
+        }
+      }
+    }
+
+    shapes = {
+      {
+        name = "first",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "first.stl",
+          units = "cm",
+          operators = {
+            { ref = "shared_callback" }
+          }
+        }
+      },
+      {
+        name = "second",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "second.stl",
+          units = "cm",
+          operators = {
+            { ref = "shared_callback" }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua);
+
+  ASSERT_EQ(2u, shapeSet.getShapes().size());
+  auto firstComposite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
+  auto secondComposite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[1].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(firstComposite);
+  ASSERT_TRUE(secondComposite);
+  ASSERT_EQ(1u, firstComposite->getOperators().size());
+  ASSERT_EQ(1u, secondComposite->getOperators().size());
+
+  // Both refs reuse the concrete named operator built before either shape.
+  EXPECT_EQ(firstComposite->getOperators()[0], secondComposite->getOperators()[0]);
+  auto sharedOperator =
+    std::dynamic_pointer_cast<const CompositeOperator>(firstComposite->getOperators()[0]);
+  ASSERT_TRUE(sharedOperator);
+  ASSERT_EQ(1u, sharedOperator->getOperators().size());
+  auto translation = std::dynamic_pointer_cast<const Translation>(sharedOperator->getOperators()[0]);
+  ASSERT_TRUE(translation);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1, 2, 0}));
+}
+
+TEST(IOTest, readShapeSet_luaNamedOperatorCallbackErrorIncludesContext)
+{
+  try
+  {
+    readShapeSetFromString(R"(
+      dimensions = 2
+
+      named_operators = {
+        {
+          name = "bad_named_operator",
+          units = "cm",
+          value = {
+            {
+              translate = function()
+                error("named callback boom")
+              end
+            }
+          }
+        }
+      }
+
+      shapes = {
+        {
+          name = "placeholder",
+          material = "steel",
+          geometry = {
+            format = "stl",
+            path = "placeholder.stl",
+            units = "cm"
+          }
+        }
+      }
+    )",
+                           InputFormat::Lua);
+    FAIL() << "Should have thrown";
+  }
+  catch(const KleeError& err)
+  {
+    EXPECT_THAT(err.what(), HasSubstr("translate"));
+    EXPECT_THAT(err.what(), HasSubstr("named operator"));
+    EXPECT_THAT(err.what(), HasSubstr("bad_named_operator"));
+    EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+    EXPECT_THAT(err.what(), HasSubstr("named callback boom"));
+  }
+}
+
 TEST(IOTest, readShapeSet_luaDifferentDimensions)
 {
   auto shapeSet = readShapeSetFromString(R"(
@@ -768,6 +984,183 @@ TEST(IOTest, readShapeSet_luaGeneratedOrdinaryTableValues)
   auto translation = dynamic_cast<const Translation*>(composite->getOperators()[0].get());
   ASSERT_NE(translation, nullptr);
   EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {4, 8, 0}));
+}
+
+TEST(IOTest, readShapeSet_lua2dOperatorCallbacks)
+{
+  // Vector-valued callbacks in a 2D deck return two components and are padded to three.
+  auto shapeSet = readShapeSetFromString(R"(
+    dimensions = 2
+    shapes = {
+      {
+        name = "part",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "part.stl",
+          units = "cm",
+          operators = {
+            { translate = function() return {4, 8} end },
+            { scale = function() return {2.0, 3.0} end }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua);
+
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(2u, composite->getOperators().size());
+
+  auto translation = dynamic_cast<const Translation*>(composite->getOperators()[0].get());
+  ASSERT_NE(translation, nullptr);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {4, 8, 0}));
+
+  auto scale = dynamic_cast<const Scale*>(composite->getOperators()[1].get());
+  ASSERT_NE(scale, nullptr);
+  EXPECT_DOUBLE_EQ(2.0, scale->getXFactor());
+  EXPECT_DOUBLE_EQ(3.0, scale->getYFactor());
+  EXPECT_DOUBLE_EQ(1.0, scale->getZFactor());
+}
+
+TEST(IOTest, readShapeSet_luaRotationCallbacks)
+{
+  auto shapeSet = readShapeSetFromString(makeLuaRotationCallbackInput(R"(
+    rotate = function() return 45 end,
+    axis = function() return {0, 0, 1} end,
+    center = function() return Vector.new(1, 2, 3) end
+  )"),
+                                         InputFormat::Lua);
+
+  ASSERT_EQ(1u, shapeSet.getShapes().size());
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(1u, composite->getOperators().size());
+  auto rotation = dynamic_cast<const Rotation*>(composite->getOperators()[0].get());
+  ASSERT_NE(rotation, nullptr);
+  EXPECT_DOUBLE_EQ(45.0, rotation->getAngle());
+  EXPECT_THAT(rotation->getAxis(), AlmostEqVector(Vector3D {0, 0, 1}));
+  EXPECT_THAT(rotation->getCenter(), AlmostEqPoint(Point3D {1, 2, 3}));
+}
+
+TEST(IOTest, readShapeSet_luaRotationCallbacksAreValidated)
+{
+  struct ValidationCase
+  {
+    const char* fields;
+    const char* field;
+    const char* expectedMessage;
+  };
+  const std::array<ValidationCase, 4> cases {{
+    {"rotate = function() return {45} end, axis = {0, 0, 1}", "rotate", "function call"},
+    {"rotate = 45, axis = function() return {0, 1} end", "axis", "Wrong size"},
+    {"rotate = 45, axis = {0, 0, 1}, center = function() return {1, 2} end", "center", "Wrong size"},
+    {"rotate = 45, axis = function() return {0, 0, 0} end", "axis", "zero"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.expectedMessage);
+    try
+    {
+      readShapeSetFromString(makeLuaRotationCallbackInput(testCase.fields), InputFormat::Lua);
+      FAIL() << "Should have thrown";
+    }
+    catch(const KleeError& err)
+    {
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + testCase.field + "'"));
+      EXPECT_THAT(err.what(), HasSubstr("rotation_callback"));
+      EXPECT_THAT(err.what(), HasSubstr("operator 1"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaCallbackErrorIncludesContext)
+{
+  try
+  {
+    readShapeSetFromString(R"(
+      dimensions = 2
+      shapes = {
+        {
+          name = "bad_shape",
+          material = "steel",
+          geometry = {
+            format = "stl",
+            path = "bad.stl",
+            units = "cm",
+            operators = {
+              {
+                translate = function()
+                  error("callback boom")
+                end
+              }
+            }
+          }
+        }
+      }
+    )",
+                           InputFormat::Lua);
+    FAIL() << "Should have thrown";
+  }
+  catch(const KleeError& err)
+  {
+    // The operator is identified by its Lua table key, which is 1-based
+    EXPECT_THAT(err.what(),
+                HasSubstr("Error evaluating callback for 'translate' in shape 'bad_shape' "
+                          "operator 1"));
+    EXPECT_THAT(err.what(), HasSubstr("callback boom"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaCallbackWrongVectorDimensionIncludesContext)
+{
+  const char* fields[] = {"translate", "scale"};
+  for(const auto* field : fields)
+  {
+    for(int dims : {2, 3})
+    {
+      SCOPED_TRACE(field);
+      SCOPED_TRACE(dims);
+      std::ostringstream input;
+      input << "dimensions = " << dims << R"(
+        shapes = {
+          {
+            name = "wrong_dim",
+            material = "steel",
+            geometry = {
+              format = "stl",
+              path = "wrong_dim.stl",
+              units = "cm",
+              operators = {
+                { )"
+            << field << " = function() return " << (dims == 2 ? "{1, 2, 3}" : "{1, 2}") << R"( end }
+              }
+            }
+          }
+        }
+      )";
+      try
+      {
+        readShapeSetFromString(input.str(), InputFormat::Lua);
+        FAIL() << "Should have thrown";
+      }
+      catch(const KleeError& err)
+      {
+        ASSERT_EQ(1u, err.getErrors().size());
+        EXPECT_EQ(field, err.getErrors()[0].path.baseName());
+        EXPECT_EQ("1", err.getErrors()[0].path.parent().baseName());
+        EXPECT_THAT(err.what(), HasSubstr(std::string {"callback for '"} + field + "'"));
+        EXPECT_THAT(err.what(), HasSubstr("shape 'wrong_dim' operator 1"));
+        EXPECT_THAT(err.what(), HasSubstr(std::string {"Wrong size for "} + field + "."));
+        EXPECT_THAT(err.what(), HasSubstr(dims == 2 ? "Expected 2. Got 3." : "Expected 3. Got 2."));
+      }
+    }
+  }
 }
 
 TEST(IOTest, readShapeSet_luaUnexpectedGlobalDiagnostic)
