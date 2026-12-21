@@ -18,7 +18,6 @@
 
 #include <string>
 #include <memory>
-#include <map>
 
 namespace axom::quest
 {
@@ -27,7 +26,7 @@ namespace internal
 class StepFileProcessor;
 }
 
-/*
+/*!
  * \class STEPReader
  *
  * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
@@ -42,23 +41,24 @@ public:
   using NURBSCurve = axom::primal::NURBSCurve<double, 2>;
   using IndexArray = axom::Array<int>;
 
-  STEPReader() = default;
+  STEPReader();
   virtual ~STEPReader();
 
 public:
-  /// Sets the name of the step file to load. Must be called before \a read()
+  /// Sets the STEP file to load on the next call to read().
   void setFileName(const std::string& fileName) { m_fileName = fileName; }
 
   void setVerbosity(bool verbosity) { m_verbosity = verbosity; }
 
   /*!
-   * \brief Read the contour file provided by \a setFileName()
+   * \brief Reads the file specified by setFileName(), replacing the current model.
    *
    * \param[in] validate Adds validation tests on the model, when true
-   * \return 0 for a successful read; non-zero otherwise
+   * \return 0 on success. A nonzero return leaves the reader with no patches.
    */
   [[nodiscard]] virtual int read(bool validate);
 
+  /// Returns the file's length unit, or an empty string if this rank has no BRep.
   std::string getFileUnits() const;
 
   PatchArray& getPatchArray() { return m_patches; }
@@ -89,10 +89,11 @@ public:
   /// \brief Returns whether the input STEP surface was originally periodic in v for this patch
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Returns some information about the loaded BRep
+  /// Returns patch and trim statistics, or an empty string if this rank has no BRep.
   std::string getBRepStats() const;
 
-  /// Returns an AABB for the loaded BRep as evaluated by OpenCascade
+  /// Returns the axis-aligned bounds of the converted BRep,
+  /// or an invalid bounding box if this rank has no BRep.
   axom::primal::BoundingBox<double, 3> getBRepBoundingBox(bool useTriangulation = false) const;
 
   /*!
@@ -117,18 +118,21 @@ public:
                                             bool trimmed = true);
 
 protected:
-  // open cascade does not appear to offer a direct way to get the number of patches
-  int numPatchesInFile() const;
+  /// Releases the loaded model and exported patches, retaining reader settings.
+  void clear();
 
-protected:
   std::string m_fileName;
   bool m_verbosity {false};
-  internal::StepFileProcessor* m_stepProcessor {nullptr};
+  std::unique_ptr<internal::StepFileProcessor> m_stepProcessor;
   PatchArray m_patches;
   IndexArray m_patchIds;
   axom::Array<IndexArray> m_trimmingCurveWireIds;
   IndexArray m_patchOriginallyPeriodic_u;
   IndexArray m_patchOriginallyPeriodic_v;
+
+private:
+  DISABLE_COPY_AND_ASSIGNMENT(STEPReader);
+  DISABLE_MOVE_AND_ASSIGNMENT(STEPReader);
 };
 
 }  // namespace axom::quest

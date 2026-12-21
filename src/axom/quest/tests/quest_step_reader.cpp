@@ -232,6 +232,47 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
 }
 
 //------------------------------------------------------------------------------
+namespace
+{
+void expectEmptyReader(quest::STEPReader& reader)
+{
+  EXPECT_TRUE(reader.getPatchArray().empty());
+  EXPECT_TRUE(reader.getPatchIds().empty());
+  EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
+  EXPECT_TRUE(reader.getFileUnits().empty());
+  EXPECT_TRUE(reader.getBRepStats().empty());
+  EXPECT_FALSE(reader.getBRepBoundingBox().isValid());
+  mint::UnstructuredMesh<mint::SINGLE_SHAPE> mesh(3, mint::TRIANGLE);
+  EXPECT_NE(reader.getTriangleMesh(&mesh), 0);
+  EXPECT_EQ(mesh.getNumberOfCells(), 0);
+}
+}  // namespace
+
+TEST(quest_step_reader, read_failure)
+{
+  fs::TempFile empty_file("axom_step_empty_", "step");
+  const axom::Array<std::string> paths {empty_file.getPath(), empty_file.getPath() + ".missing"};
+  for(const auto& path : paths)
+  {
+    SCOPED_TRACE(path);
+    for(bool validate : {false, true})
+    {
+      SCOPED_TRACE(validate);
+      quest::STEPReader reader;
+      expectEmptyReader(reader);
+
+      reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", "tet.step"));
+      ASSERT_EQ(reader.read(validate), 0);
+      ASSERT_GT(reader.numPatches(), 0);
+
+      reader.setFileName(path);
+      EXPECT_NE(reader.read(validate), 0);
+      expectEmptyReader(reader);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 // If the STEP file is read properly, then the resulting GWN should be integer-valued
 TEST(quest_step_reader, test_tet) { runStepFileTest("tet.step"); }
 TEST(quest_step_reader, test_cylinder) { runStepFileTest("sliced_cylinder.step"); }

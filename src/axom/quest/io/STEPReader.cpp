@@ -57,6 +57,9 @@
 #include "opencascade/TopoDS.hxx"
 
 #include <iostream>
+#include <map>
+#include <memory>
+#include <utility>
 
 namespace axom::quest
 {
@@ -1213,7 +1216,24 @@ private:
 
 }  // namespace internal
 
-std::string STEPReader::getFileUnits() const { return m_stepProcessor->getFileUnits(); }
+// Define these where StepFileProcessor is complete so unique_ptr can destroy it.
+STEPReader::STEPReader() = default;
+STEPReader::~STEPReader() = default;
+
+void STEPReader::clear()
+{
+  m_stepProcessor.reset();
+  m_patches.clear();
+  m_patchIds.clear();
+  m_trimmingCurveWireIds.clear();
+  m_patchOriginallyPeriodic_u.clear();
+  m_patchOriginallyPeriodic_v.clear();
+}
+
+std::string STEPReader::getFileUnits() const
+{
+  return m_stepProcessor ? m_stepProcessor->getFileUnits() : "";
+}
 
 axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchArrayIndex) const
 {
@@ -1468,7 +1488,7 @@ std::string STEPReader::getBRepStats() const
 
 axom::primal::BoundingBox<double, 3> STEPReader::getBRepBoundingBox(bool useTriangulation) const
 {
-  if(!m_stepProcessor->isLoaded())
+  if(!m_stepProcessor)
   {
     SLIC_WARNING_ROOT("Cannot compute bounding box until calling STEPReader::read()");
     return axom::primal::BoundingBox<double, 3> {};
@@ -1489,15 +1509,6 @@ axom::primal::BoundingBox<double, 3> STEPReader::getBRepBoundingBox(bool useTria
                                                axom::primal::Point<double, 3> {xmax, ymax, zmax}};
 }
 
-STEPReader::~STEPReader()
-{
-  if(m_stepProcessor)
-  {
-    delete m_stepProcessor;
-    m_stepProcessor = nullptr;
-  }
-}
-
 bool STEPReader::patchWasOriginallyPeriodic_u(int patchArrayIndex) const
 {
   SLIC_ASSERT(patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_u.size());
@@ -1512,30 +1523,28 @@ bool STEPReader::patchWasOriginallyPeriodic_v(int patchArrayIndex) const
 
 int STEPReader::read(bool validate_model)
 {
-  m_stepProcessor = new internal::StepFileProcessor(m_fileName, m_verbosity);
-  if(!m_stepProcessor->isLoaded())
+  clear();
+  auto processor = std::make_unique<internal::StepFileProcessor>(m_fileName, m_verbosity);
+  if(!processor->isLoaded())
   {
     return 1;
   }
 
   if(validate_model)
   {
-    m_stepProcessor->validateBRep();
+    processor->validateBRep();
   }
 
-  m_stepProcessor->extractPatches(m_patches);
-  m_stepProcessor->extractTrimmingCurves(m_patches);
+  processor->extractPatches(m_patches);
+  processor->extractTrimmingCurves(m_patches);
+  m_stepProcessor = std::move(processor);
 
   // Record stable ids that match the input STEP enumeration, even if consumers
   // later filter/skip patches or trimming curves.
-  m_patchIds.clear();
   m_patchIds.resize(m_patches.size());
-  m_trimmingCurveWireIds.clear();
   m_trimmingCurveWireIds.resize(m_patches.size());
-  m_patchOriginallyPeriodic_u.clear();
   m_patchOriginallyPeriodic_u.resize(m_patches.size());
   m_patchOriginallyPeriodic_u.fill(0);
-  m_patchOriginallyPeriodic_v.clear();
   m_patchOriginallyPeriodic_v.resize(m_patches.size());
   m_patchOriginallyPeriodic_v.fill(0);
 
@@ -1564,7 +1573,7 @@ int STEPReader::getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_
                                 bool is_relative,
                                 bool trimmed)
 {
-  if(!m_stepProcessor || !m_stepProcessor->isLoaded())
+  if(!m_stepProcessor)
   {
     SLIC_WARNING_ROOT("Cannot triangulate model until calling STEPReader::read()");
     return 1;
