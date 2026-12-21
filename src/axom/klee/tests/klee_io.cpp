@@ -550,6 +550,20 @@ TEST(IOTest, readShapeSet_streamDefaultsToYaml)
   }
 }
 
+TEST(IOTest, readShapeSet_yamlAcceptsEmptyLuaOptions)
+{
+  const std::string deck = "dimensions: 2\nshapes: []";
+  const LuaInputOptions options {};
+  EXPECT_EQ(Dimensions::Two,
+            readShapeSetFromString(deck, InputFormat::YAML, options).getDimensions());
+
+  axom::utilities::filesystem::TempFile input {"emptyOptions", "yaml"};
+  input.write(deck);
+  const auto shapeSet = klee::readShapeSet(input.getPath(), options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  EXPECT_EQ(input.getPath(), shapeSet.getPath());
+}
+
 TEST(IOTest, readShapeSet_yamlRejectsLuaInitialization)
 {
   LuaInputOptions options;
@@ -1187,6 +1201,37 @@ TEST(IOTest, readShapeSet_luaInitializationAllowsOnlyExportedHelperNames)
     ASSERT_EQ(1u, err.getErrors().size());
     EXPECT_EQ(axom::Path {"extra"}, err.getErrors()[0].path);
     EXPECT_THAT(err.what(), HasSubstr("Unexpected global variable 'extra'"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationScopesAllowedGlobalsToOneRead)
+{
+  // Both reads define a valid deck, but only initialization permits the global dim.
+  const std::string deck = "dim = dim or 3; dimensions = dim; shapes = {}";
+  axom::utilities::filesystem::TempFile input {"allowedGlobals", "lua"};
+  input.write(deck);
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dim = 2}"};
+
+  for(bool fromFile : {false, true})
+  {
+    SCOPED_TRACE(fromFile ? "file" : "stream");
+    const auto read = [&](const LuaInputOptions& opts) {
+      return fromFile ? klee::readShapeSet(input.getPath(), opts)
+                      : readShapeSetFromString(deck, InputFormat::Lua, opts);
+    };
+    EXPECT_EQ(Dimensions::Two, read(options).getDimensions());
+    try
+    {
+      read(LuaInputOptions {});
+      FAIL() << "Expected an unexpected global";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(axom::Path {"dim"}, err.getErrors()[0].path);
+      EXPECT_THAT(err.what(), HasSubstr("Unexpected global variable 'dim'"));
+    }
   }
 }
 

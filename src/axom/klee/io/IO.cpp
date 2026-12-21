@@ -559,21 +559,24 @@ public:
 };
 #endif
 
+/// Keep the reader and the Lua globals permitted for this read together.
+struct InputReader
+{
+  std::unique_ptr<inlet::Reader> reader;
+  std::unordered_set<std::string> allowedGlobals;
+};
+
 /**
  * Create an Inlet reader for a Klee input format.
  *
  * \param format the input file format to read
  * \param options optional initialization for Lua input evaluation
- * \param allowedGlobals receives external names permitted in the input
- * \return a reader for \a format
+ * \return the reader and the names exported by its initialization chunk
  * \throws KleeError if \a format is unsupported, Lua support was not enabled,
  *         or the external Lua initialization is invalid for the selected format
  */
-std::unique_ptr<inlet::Reader> createReader(InputFormat format,
-                                            const LuaInputOptions& options,
-                                            std::unordered_set<std::string>& allowedGlobals)
+InputReader createReader(InputFormat format, const LuaInputOptions& options)
 {
-  allowedGlobals.clear();
   if(format != InputFormat::Lua && options.initialization)
   {
     throw KleeError(
@@ -583,17 +586,17 @@ std::unique_ptr<inlet::Reader> createReader(InputFormat format,
   switch(format)
   {
   case InputFormat::YAML:
-    return std::make_unique<inlet::YAMLReader>();
+    return {std::make_unique<inlet::YAMLReader>(), {}};
   case InputFormat::Lua:
 #ifdef AXOM_USE_LUA
   {
     auto reader = std::make_unique<KleeLuaReader>();
+    std::unordered_set<std::string> allowedGlobals;
     if(options.initialization)
     {
-      // Permit exported names in the deck's unexpected-global check.
       allowedGlobals = reader->applyInitializationChunk(*options.initialization);
     }
-    return reader;
+    return {std::move(reader), std::move(allowedGlobals)};
   }
 #else
     throw KleeError(
@@ -679,27 +682,24 @@ void appendUnexpectedGlobalErrors(const inlet::Inlet& doc,
 }
 
 /**
- * Read a ShapeSet from a reader that has already parsed an input file.
+ * Read a ShapeSet from a reader that has already parsed the input.
  *
- * \param reader the parsed Inlet reader
+ * \param input the parsed reader and its allowed globals
  * \param format the input format used by the reader
- * \param allowedGlobals external Lua globals permitted in the input
  * \return the parsed and verified ShapeSet
  * \throws KleeError if schema verification or semantic validation fails
  */
-ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader,
-                                InputFormat format,
-                                const std::unordered_set<std::string>& allowedGlobals)
+ShapeSet readShapeSetFromReader(InputReader input, InputFormat format)
 {
   const bool isLuaInput = format == InputFormat::Lua;
   sidre::DataStore dataStore;
-  inlet::Inlet doc(std::move(reader), dataStore.getRoot());
+  inlet::Inlet doc(std::move(input.reader), dataStore.getRoot());
   defineKleeSchema(doc, isLuaInput);
   std::vector<inlet::VerificationError> errors;
   bool verified = doc.verify(&errors);
   if(isLuaInput)
   {
-    appendUnexpectedGlobalErrors(doc, errors, allowedGlobals);
+    appendUnexpectedGlobalErrors(doc, errors, input.allowedGlobals);
     verified = verified && errors.empty();
   }
   if(!verified)
@@ -734,13 +734,12 @@ ShapeSet readShapeSet(std::istream& stream, InputFormat format, const LuaInputOp
   ScopedInputErrors inputErrors {Path {"<stream>"}};
   std::string contents {std::istreambuf_iterator<char>(stream), {}};
 
-  std::unordered_set<std::string> allowedGlobals;
-  auto reader = createReader(format, options, allowedGlobals);
-  parseOrThrow([&]() { return reader->parseString(contents); },
+  auto input = createReader(format, options);
+  parseOrThrow([&]() { return input.reader->parseString(contents); },
                format,
                Path {"<stream>"},
                "from stream");
-  return readShapeSetFromReader(std::move(reader), format, allowedGlobals);
+  return readShapeSetFromReader(std::move(input), format);
 }
 
 ShapeSet readShapeSet(const std::string& filePath)
@@ -761,13 +760,12 @@ ShapeSet readShapeSet(const std::string& filePath, const LuaInputOptions& option
 ShapeSet readShapeSet(const std::string& filePath, InputFormat format, const LuaInputOptions& options)
 {
   ScopedInputErrors inputErrors {Path {filePath}};
-  std::unordered_set<std::string> allowedGlobals;
-  auto reader = createReader(format, options, allowedGlobals);
-  parseOrThrow([&]() { return reader->parseFile(filePath); },
+  auto input = createReader(format, options);
+  parseOrThrow([&]() { return input.reader->parseFile(filePath); },
                format,
                Path {filePath},
                axom::fmt::format("from file '{}'", filePath));
-  auto shapeSet = readShapeSetFromReader(std::move(reader), format, allowedGlobals);
+  auto shapeSet = readShapeSetFromReader(std::move(input), format);
   shapeSet.setPath(filePath);
   return shapeSet;
 }
