@@ -2122,6 +2122,56 @@ TEST(IOTest, readShapeSet_wrongEndDimensions)
   }
 }
 
+TEST(IOTest, readShapeSet_namedOperatorWithoutOperations)
+{
+  struct Deck
+  {
+    const char* text;
+    InputFormat format;
+  };
+  const std::vector<Deck> decks {
+    {R"(
+      dimensions: 2
+      shapes: []
+      named_operators:
+        - name: nothing
+          units: m
+          value: []
+    )",
+     InputFormat::YAML},
+    {R"(
+      dimensions: 2
+      shapes: []
+      named_operators:
+        - name: nothing
+          units: m
+    )",
+     InputFormat::YAML},
+#ifdef AXOM_USE_LUA
+    {R"(
+      dimensions = 2
+      shapes = {}
+      named_operators = { { name = "nothing", units = "m", value = {} } }
+    )",
+     InputFormat::Lua},
+#endif
+  };
+
+  for(const auto& deck : decks)
+  {
+    SCOPED_TRACE(deck.text);
+    try
+    {
+      readShapeSetFromString(deck.text, deck.format);
+      FAIL() << "Expected KleeError";
+    }
+    catch(const KleeError& err)
+    {
+      EXPECT_THAT(err.what(), HasSubstr("Named operator 'nothing' has no operations"));
+    }
+  }
+}
+
 TEST(IOTest, readShapeSet_namedGeometryOperators)
 {
   auto shapeSet = readShapeSetFromString(R"(

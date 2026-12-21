@@ -752,6 +752,13 @@ NamedOperatorMap NamedOperatorMapData::makeNamedOperatorMap(Dimensions fileDimen
     };
     const auto ownerLabel = axom::fmt::format("named operator '{}'", opData.name);
     auto op = opData.value.makeOperator(startProperties, namedOperators, ownerLabel);
+    if(!op)
+    {
+      throw KleeError({opData.value.getPath(),
+                       axom::fmt::format("Named operator '{}' has no operations. "
+                                         "List at least one in 'value'.",
+                                         opData.name)});
+    }
 
     if(op->getEndProperties().units != opData.endUnits)
     {
