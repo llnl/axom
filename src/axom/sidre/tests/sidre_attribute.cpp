@@ -12,6 +12,8 @@
 
 #include "gtest/gtest.h"
 
+#include <string_view>
+
 using axom::sidre::Attribute;
 using axom::sidre::CHAR8_STR_ID;
 using axom::sidre::DataStore;
@@ -877,7 +879,7 @@ TEST(sidre_attribute, save_attributes)
     EXPECT_TRUE(view2a->hasAttributeValue(g_name_color));
     EXPECT_TRUE(view2a->hasAttributeValue(g_name_dump));
     EXPECT_TRUE(view2a->hasAttributeValue(g_name_size));
-    EXPECT_TRUE(strcmp("color-empty", view2a->getAttributeString(attr_color)) == 0);
+    EXPECT_EQ(std::string_view {view2a->getAttributeString(attr_color)}, "color-empty");
     EXPECT_EQ(g_dump_yes, view2a->getAttributeScalar<int>(attr_dump));
     EXPECT_EQ(g_size_small, view2a->getAttributeScalar<double>(attr_size));
 
@@ -885,7 +887,7 @@ TEST(sidre_attribute, save_attributes)
     EXPECT_TRUE(view2b->hasAttributeValue(g_name_color));
     EXPECT_FALSE(view2b->hasAttributeValue(g_name_dump));
     EXPECT_TRUE(view2b->hasAttributeValue(g_name_size));
-    EXPECT_TRUE(strcmp("color-buffer", view2b->getAttributeString(attr_color)) == 0);
+    EXPECT_EQ(std::string_view {view2b->getAttributeString(attr_color)}, "color-buffer");
     EXPECT_EQ(g_size_medium, view2b->getAttributeScalar<double>(attr_size));
 
     View* view2c = root2->getView("external");
@@ -898,13 +900,13 @@ TEST(sidre_attribute, save_attributes)
     EXPECT_TRUE(view2d->hasAttributeValue(g_name_color));
     EXPECT_FALSE(view2d->hasAttributeValue(g_name_dump));
     EXPECT_FALSE(view2d->hasAttributeValue(g_name_size));
-    EXPECT_TRUE(strcmp("color-scalar", view2d->getAttributeString(attr_color)) == 0);
+    EXPECT_EQ(std::string_view {view2d->getAttributeString(attr_color)}, "color-scalar");
 
     View* view2e = root2->getView("string");
     EXPECT_TRUE(view2e->hasAttributeValue(g_name_color));
     EXPECT_FALSE(view2e->hasAttributeValue(g_name_dump));
     EXPECT_FALSE(view2e->hasAttributeValue(g_name_size));
-    EXPECT_TRUE(strcmp("color-string", view2e->getAttributeString(attr_color)) == 0);
+    EXPECT_EQ(std::string_view {view2e->getAttributeString(attr_color)}, "color-string");
 
     View* view2f = root2->getView("empty-no-attributes");
     EXPECT_FALSE(view2f->hasAttributeValue(g_name_color));

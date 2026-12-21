@@ -10,6 +10,8 @@
 #include "axom/slic.hpp"
 #include "axom/primal/geometry/Point.hpp"
 
+#include <functional>
+
 namespace axom
 {
 namespace bump
@@ -82,7 +84,7 @@ public:
   {
     SLIC_ASSERT_MSG(vertex_index < size(), axom::fmt::format("Out of range index {}.", vertex_index));
 
-    const DataType X[3] = {m_coordinates[0][vertex_index], m_coordinates[1][vertex_index]};
+    const DataType X[2] = {m_coordinates[0][vertex_index], m_coordinates[1][vertex_index]};
     return PointType(X);
   }
 
@@ -95,6 +97,21 @@ public:
    */
   AXOM_HOST_DEVICE
   PointType operator[](IndexType vertex_index) const { return getPoint(vertex_index); }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_coordinates[0]) && compatible(m_coordinates[1]);
+  }
 
 private:
   axom::ArrayView<DataType> m_coordinates[2];
@@ -177,6 +194,22 @@ public:
    */
   AXOM_HOST_DEVICE
   PointType operator[](IndexType vertex_index) const { return getPoint(vertex_index); }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_coordinates[0]) && compatible(m_coordinates[1]) &&
+      compatible(m_coordinates[2]);
+  }
 
 private:
   axom::ArrayView<DataType> m_coordinates[3];

@@ -20,6 +20,8 @@
   #include "axom/sidre/core/View.hpp"   // for sidre::View
 #endif
 
+#include <string_view>
+
 namespace axom
 {
 namespace mint
@@ -212,9 +214,10 @@ void getMeshTypeAndDimension(int& mesh_type,
   // get topology type
   const char* topo_type = topology->getView("type")->getString();
   SLIC_ASSERT(topo_type != nullptr);
+  const std::string_view topology_type {topo_type};
 
   // detect mesh type based on the topology type
-  if(strcmp(topo_type, "uniform") == 0)
+  if(topology_type == "uniform")
   {
     SLIC_ERROR_IF(
       !coords->hasChildGroup("origin"),
@@ -224,7 +227,7 @@ void getMeshTypeAndDimension(int& mesh_type,
     dimension = coords->getGroup("origin")->getNumViews();
 
   }  // END if UNIFORM MESH
-  else if(strcmp(topo_type, "rectilinear") == 0)
+  else if(topology_type == "rectilinear")
   {
     SLIC_ERROR_IF(!coords->hasChildGroup("values"),
                   "missing [values] group from [" << coords->getPathName()
@@ -234,7 +237,7 @@ void getMeshTypeAndDimension(int& mesh_type,
     dimension = coords->getGroup("values")->getNumViews();
 
   }  // END if RECTILINEAR_MESH
-  else if(strcmp(topo_type, "structured") == 0)
+  else if(topology_type == "structured")
   {
     SLIC_ERROR_IF(!coords->hasChildGroup("values"),
                   "missing [values] group from [" << coords->getPathName()
@@ -244,7 +247,7 @@ void getMeshTypeAndDimension(int& mesh_type,
     dimension = coords->getGroup("values")->getNumViews();
 
   }  // END if STRUCTURED_MESH
-  else if(strcmp(topo_type, "points") == 0)
+  else if(topology_type == "points")
   {
     SLIC_ERROR_IF(!coords->hasChildGroup("values"),
                   "missing [values] group from [" << coords->getPathName()
@@ -254,15 +257,15 @@ void getMeshTypeAndDimension(int& mesh_type,
     dimension = coords->getGroup("values")->getNumViews();
 
   }  // END if PARTICLE_MESH
-  else if(strcmp(topo_type, "unstructured") == 0)
+  else if(topology_type == "unstructured")
   {
     SLIC_ERROR_IF(!coords->hasChildGroup("values"),
                   "missing [values] group from [" << coords->getPathName()
                                                   << "], required for a unstructured mesh");
 
     // check if this is a particle mesh stored as an unstructured mesh
-    const char* shape = topology->getView("elements/shape")->getString();
-    mesh_type = (strcmp(shape, "point") == 0) ? PARTICLE_MESH : UNSTRUCTURED_MESH;
+    const std::string_view shape {topology->getView("elements/shape")->getString()};
+    mesh_type = (shape == "point") ? PARTICLE_MESH : UNSTRUCTURED_MESH;
     dimension = coords->getGroup("values")->getNumViews();
 
   }  // END if UNSTRUCTURED_MESH

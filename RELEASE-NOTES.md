@@ -31,7 +31,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Inlet: A Lua callback declared to return a `Vector` may return a Lua table of one to three numbers,
   such as `{1.0, 2.0, 3.0}`, as well as `Vector.new(...)`.
 - Spin: Adds `Hilbertizer` to convert bounded integer grid points to and from
-  Hilbert indices in 2D, 3D, and 4D.
+  Hilbert indices in 2D, 3D, and 4D. Encoding and decoding use precomputed
+  state-machine tables on the host and in CUDA and HIP device code.
 - Inlet: Adds `orFunction()`, which lets a double, string, or array-of-doubles entry accept either
   a value or a function at the same input path, e.g. `addDouble("scale").orFunction({FunctionTag::Double})`.
   `Proxy::evaluate<T>(args...)` calls the supplied function or returns the value.
@@ -48,14 +49,25 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   The linear BVH's `ordering` option selects `SpaceFillingCurve::Morton`
   or `SpaceFillingCurve::Hilbert` in 2D and 3D; Morton remains the default.
 - Spin: Adds a host-only `LinearBVHTraverser::traverse_leaves()` for actions that receive the original primitive ID directly.
+- Quest: Adds support for replicating object ranks across empty processors to spread out communication.
+  This is controlled via a `DistributedClosestPoint::setMaxReplicationFactor()` method.
+- Quest: `MarchingCubes` supports an optional Bump backend.
+  Select it by calling `setBackend(axom::quest::MarchingCubesBackend::bump)` before `setMesh()`.
+  It supports `structured`, `uniform`, `rectilinear`, and `unstructured` quad meshes in 2D and hex meshes in 3D.
+- Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
+  a Conduit mesh blueprint.
+- Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 
 ### Removed
 
 ### Deprecated
 
 ### Changed
+- Bump/Mir: Algorithms now check that Blueprint data arrays are in the correct memory space for the selected execution space.
+- Bump: `axom::bump::utilities::copy()` will now copy all strings and scalar values to the target execution space's memory.
 - Removed `AXOM_LAMBDA` macros and migrated call sites to `[=] AXOM_HOST_DEVICE(...)` or `[=] AXOM_HOST(...)`.
 - Mir: The `axom::mir::ElviraAlgorithm` can now accept an integer "cleanmesh" option via its `conduit::Node` options that can turn off the algorithm phase for cleaning up the 3D mesh output so it can skip merging vertices and mesh faces.
+- Mir: The `axom::mir::ElviraAlgorithm` now allocates less memory for the output mesh.
 - Python: Adds Sidre binding argument names for keyword calls, IDE completion, and signature help.
 - Quest: `MarchingCubes` now validates its input with `SLIC_ERROR` in all build types.
   Previously, a missing or incorrect coordset, mask field, function field was caught only by debug-build assertions.
@@ -67,10 +79,15 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Bump: Supports Blueprint `offsets` and `strides` on structured and strided-structured topologies and fields,
   including layouts that specify only one of those keys.
 - Spin: Replaces `LinearBVHTraverser::reduce_tree()` with `reduce_leaves()` and passes the original primitive ID to its leaf action.
+- Build: Stop exporting CMake targets for external projects (mfem, scr, c2c, hdf5, lua, opencascade)
+- Quest: `MeshClipper` uses analytic sphere-tetrahedron overlap when tetrahedron screening is enabled,
+  making that path independent of sphere refinement. Lower screening levels retain discretized clipping.
+  CPU clipping also reduces traversal overhead and accelerates cone/cylinder screening.
 - Klee: Converts SLIC errors to `KleeError` while reading input. Callback failures retain the
   field path, operator location, and owning shape or named operator in their diagnostics.
 
 ### Fixed
+- Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
 - Spin:`BVH::getBounds()` now returns an invalid bounding box instead of one that covers the whole coordinate range,
   when an empty BVH is constructed.
@@ -180,7 +197,6 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Status-returning reader/writer operations in `C2CReader`, `MFEMReader`, `ProEReader`,
   `STEPReader`, `STLReader`, `STLWriter`, and their parallel variants are now marked `[[nodiscard]]`.
   Callers that previously ignored returned status values must check them to avoid compiler diagnostics.
-- No longer exporting CMake targets of external projects (mfem, scr, c2c, hdf5, lua, opencascade)
 
 ### Fixed
 - MIR/Bump: `MergeCoordsetPoints` now only emits its node-merge `SLIC_INFO` when MIR `verbose` is enabled on the Conduit options passed through ELVIRA.

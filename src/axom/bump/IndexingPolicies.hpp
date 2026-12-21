@@ -7,6 +7,7 @@
 #pragma once
 
 #include "axom/bump/utilities/conduit_memory.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/views/view_traits.hpp"
 #include "axom/fmt.hpp"
 #include "axom/slic.hpp"
@@ -80,8 +81,8 @@ void setLayoutFromNode(const conduit::Node& node, Indexing& indexing)
                                       NDIMS));
     }
   }
-  axom::bump::utilities::fillFromNode(node, "offsets", offsets, true);
-  axom::bump::utilities::fillFromNode(node, "strides", strides, true);
+  axom::bump::utilities::fillFromNode(node, "offsets", offsets);
+  axom::bump::utilities::fillFromNode(node, "strides", strides);
   for(int d = 0; d < NDIMS; d++)
   {
     SLIC_ERROR_IF(offsets[d] < 0 || strides[d] < 1,
@@ -235,8 +236,8 @@ struct SSVertexFieldIndexing
 template <typename TopologyView>
 auto makeElementFieldIndexing(const TopologyView& topologyView, const conduit::Node& n_field)
 {
-  SLIC_ERROR_IF(!n_field.has_path("association") ||
-                  n_field.fetch_existing("association").as_string() != "element",
+  const std::string association = utilities::fieldAssociation(n_field);
+  SLIC_ERROR_IF(association != "element",
                 axom::fmt::format("Field '{}' is not element-associated.", n_field.name()));
 
   const auto indexing = [&]() {

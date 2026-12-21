@@ -16,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include <random>
+#include <string>
 
 template <typename FlatMapType, typename ExecSpace, axom::MemorySpace SPACE = axom::MemorySpace::Dynamic>
 struct FlatMapTestParams
@@ -85,7 +86,7 @@ int getFlatMapStressIters(int default_value)
     axom::utilities::getEnvironmentVariable("AXOM_FLATMAP_TEST_STRESS_ITERS");
   if(!env_iters.empty())
   {
-    return std::max(1, std::atoi(env_iters.c_str()));
+    return std::max(1, std::stoi(env_iters));
   }
   return default_value;
 }

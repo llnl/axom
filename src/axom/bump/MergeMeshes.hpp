@@ -14,8 +14,10 @@
 #include "axom/bump/views/dispatch_material.hpp"
 #include "axom/bump/views/dispatch_material_field.hpp"
 #include "axom/bump/views/dispatch_unstructured_topology.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
+#include "axom/bump/utilities/blueprint_utilities.hpp"
 #include "axom/bump/MakePolyhedralTopology.hpp"
 #include "axom/bump/MergePolyhedralFaces.hpp"
 #include "axom/sidre/core/ConduitMemory.hpp"
@@ -92,6 +94,16 @@ public:
       return;
     }
 
+    for(size_t i = 0; i < inputs.size(); i++)
+    {
+      SLIC_ERROR_IF(
+        !axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeMapView),
+        axom::fmt::format("Input {} node map is not compatible with execution space.", i));
+      SLIC_ERROR_IF(
+        !axom::bump::views::hasCompatibleMemory<ExecSpace>(inputs[i].m_nodeSliceView),
+        axom::fmt::format("Input {} node slice is not compatible with execution space.", i));
+    }
+
     if(inputs.size() == 1)
     {
       singleInput(inputs, output);
@@ -156,12 +168,12 @@ protected:
           }
         }
         const conduit::Node& n_topo = getTopology(inputs[i]);
-        if(n_topo["type"].as_string() != "unstructured")
+        if(utilities::topologyType(n_topo) != "unstructured")
         {
           return false;
         }
         const conduit::Node& n_coordset = getCoordset(inputs[i]);
-        if(n_coordset["type"].as_string() != "explicit")
+        if(utilities::coordsetType(n_coordset) != "explicit")
         {
           return false;
         }
@@ -220,7 +232,7 @@ protected:
   const conduit::Node& getCoordset(const MeshInput& input) const
   {
     const conduit::Node& n_topo = getTopology(input);
-    const std::string coordsetName = n_topo["coordset"].as_string();
+    const std::string coordsetName = utilities::topologyCoordset(n_topo);
     return input.m_input->fetch_existing("coordsets/" + coordsetName);
   }
 
@@ -268,7 +280,7 @@ protected:
       const conduit::Node& n_srcCoordset = getCoordset(inputs[i]);
       const conduit::Node& n_srcValues = n_srcCoordset.fetch_existing("values");
 
-      const auto type = n_srcCoordset.fetch_existing("type").as_string();
+      const auto type = utils::coordsetType(n_srcCoordset);
       SLIC_ASSERT(type == "explicit");
 
       // Make all of the components the first time.
@@ -369,7 +381,7 @@ protected:
     }
     else
     {
-      nnodes = conduit::blueprint::mesh::utils::coordset::length(coordset);
+      nnodes = axom::bump::utilities::coordsetLength(coordset);
     }
     return nnodes;
   }
@@ -427,7 +439,7 @@ protected:
     for(axom::IndexType i = 0; i < n; i++)
     {
       const conduit::Node& n_topo = getTopology(inputs[i]);
-      const std::string type = n_topo.fetch_existing("type").as_string();
+      const std::string type = axom::bump::utilities::topologyType(n_topo);
       SLIC_ASSERT(type == "unstructured");
 
       const conduit::Node& n_size = n_topo.fetch_existing(elem_sizes);
@@ -478,22 +490,26 @@ protected:
    */
   std::map<std::string, int> buildShapeMap(const std::vector<MeshInput>& inputs) const
   {
+    namespace utils = axom::bump::utilities;
     std::map<std::string, int> shape_map;
     const axom::IndexType n = static_cast<axom::IndexType>(inputs.size());
     for(axom::IndexType i = 0; i < n; i++)
     {
       const conduit::Node& n_srcTopo = getTopology(inputs[i]);
-      const auto type = n_srcTopo.fetch_existing("type").as_string();
-      const auto shape = n_srcTopo.fetch_existing("elements/shape").as_string();
+      const auto type = utils::topologyType(n_srcTopo);
+      const auto shape = utils::unstructuredTopologyShape(n_srcTopo);
       SLIC_ASSERT(type == "unstructured");
       if(shape == "mixed")
       {
-        const conduit::Node& n_shape_map = n_srcTopo.fetch_existing("elements/shape_map");
-        for(int s = 0; s < n_shape_map.number_of_children(); s++)
+        // Copy the shape_map to the host.
+        conduit::Node hostShapeMap;
+        utils::copy<axom::SEQ_EXEC>(hostShapeMap, n_srcTopo.fetch_existing("elements/shape_map"));
+
+        for(int s = 0; s < hostShapeMap.number_of_children(); s++)
         {
-          const std::string sname = n_shape_map[s].name();
+          const std::string sname = hostShapeMap[s].name();
           const auto id = axom::bump::views::shapeNameToID(sname);
-          SLIC_ASSERT(id == n_shape_map[s].to_int());
+          SLIC_ASSERT(id == hostShapeMap[s].to_int());
           shape_map[sname] = id;
         }
       }
@@ -565,7 +581,7 @@ protected:
     for(axom::IndexType i = 0; i < n; i++)
     {
       const conduit::Node& n_srcTopo = getTopology(inputs[i]);
-      const std::string srcShape = n_srcTopo.fetch_existing("elements/shape").as_string();
+      const std::string srcShape = utils::unstructuredTopologyShape(n_srcTopo);
       const conduit::Node& n_srcConn = n_srcTopo.fetch_existing("elements/connectivity");
       const conduit::Node& n_srcSizes = n_srcTopo.fetch_existing("elements/sizes");
       const conduit::Node& n_srcOffsets = n_srcTopo.fetch_existing("elements/offsets");
@@ -576,13 +592,13 @@ protected:
         std::string newTopoName(n_srcTopo.name());
         if(n_options.has_child("topologyName"))
         {
-          newTopoName = n_options["topologyName"].as_string();
+          newTopoName = utils::hostReadString(n_options["topologyName"]);
         }
         conduit::Node& n_newTopo = n_newTopologies[newTopoName];
         n_newTopoPtr = n_newTopologies.fetch_ptr(newTopoName);
 
         n_newTopo["type"] = "unstructured";
-        n_newTopo["coordset"] = n_srcTopo["coordset"].as_string();
+        n_newTopo["coordset"] = utils::topologyCoordset(n_srcTopo);
 
         conduit::Node& n_newConn = n_newTopo["elements/connectivity"];
         n_newConn.set_allocator(conduitAllocatorId);
@@ -725,7 +741,7 @@ protected:
       // We need coordsets linked in.
       n_phCoordset.set_external(n_srcCoordset);
 
-      if(n_srcTopo.fetch_existing("elements/shape").as_string() == "polyhedral")
+      if(utils::unstructuredTopologyShape(n_srcTopo) == "polyhedral")
       {
         // The PH input is already polyhedral. Link in
         n_phTopo.set_external(n_srcTopo);
@@ -733,7 +749,7 @@ protected:
       else
       {
         // Convert the mesh to polyhedral.
-        const std::string shape = n_srcTopo.fetch_existing("elements/shape").as_string();
+        const std::string shape = utils::unstructuredTopologyShape(n_srcTopo);
         const conduit::Node& n_elem_conn = n_srcTopo.fetch_existing("elements/connectivity");
         views::indexNodeToArrayView(n_elem_conn, [&](auto connView) {
           using ConnectivityType = typename decltype(connView)::value_type;
@@ -894,7 +910,7 @@ protected:
         std::string newTopoName(n_srcTopo.name());
         if(n_options.has_child("topologyName"))
         {
-          newTopoName = n_options["topologyName"].as_string();
+          newTopoName = utils::hostReadString(n_options["topologyName"]);
         }
 
         // Start making new topo.
@@ -902,7 +918,7 @@ protected:
         n_newTopoPtr = n_newTopologies.fetch_ptr(newTopoName);
 
         n_newTopo["type"] = "unstructured";
-        n_newTopo["coordset"] = n_srcTopo["coordset"].as_string();
+        n_newTopo["coordset"] = utils::topologyCoordset(n_srcTopo);
         n_newTopo["elements/shape"] = "polyhedral";
         n_newTopo["subelements/shape"] = "polygonal";
 
@@ -1182,8 +1198,8 @@ protected:
           {
             const conduit::Node& n_field = n_fields[c];
             FieldInformation fi;
-            fi.m_topology = n_field.fetch_existing("topology").as_string();
-            fi.m_association = n_field.fetch_existing("association").as_string();
+            fi.m_topology = utils::fieldTopology(n_field);
+            fi.m_association = utils::fieldAssociation(n_field);
             fi.m_matset = std::string();
             fi.m_volume_dependent = InvalidVolumeDependent;
             fi.m_dtype = -1;
@@ -1195,18 +1211,18 @@ protected:
               const auto& vd = n_field["volume_dependent"];
               if(vd.dtype().is_string())
               {
-                fi.m_volume_dependent = (vd.as_string() == "true") ? 1 : 0;
+                fi.m_volume_dependent = (utils::hostReadString(vd) == "true") ? 1 : 0;
               }
               else if(vd.dtype().is_number())
               {
-                fi.m_volume_dependent = (vd.to_int() != 0) ? 1 : 0;
+                fi.m_volume_dependent = (utils::hostReadInt(vd) != 0) ? 1 : 0;
               }
             }
 
             // If the field is a material field, save metadata.
             if(n_field.has_path("matset") && n_field.has_path("matset_values"))
             {
-              fi.m_matset = n_field["matset"].as_string();
+              fi.m_matset = utils::hostReadString(n_field["matset"]);
               fi.m_have_matset_values = 1;
               const conduit::Node& matset_values = n_field["matset_values"];
               fi.m_dtype = matset_values.dtype().is_object() ? matset_values[0].dtype().id()
@@ -1704,7 +1720,7 @@ private:
         conduit::Node& n_matsets = inputs[i].m_input->fetch_existing("matsets");
         conduit::Node& n_matset = n_matsets[0];
         mi.matsetName = n_matset.name();
-        mi.topoName = n_matset.fetch_existing("topology").as_string();
+        mi.topoName = utilities::matsetTopology(n_matset);
         mi.elementDominant = conduit::blueprint::mesh::matset::is_element_dominant(n_matset);
         mi.multiBuffer = conduit::blueprint::mesh::matset::is_multi_buffer(n_matset) &&
           !n_matset.has_child("material_ids");
@@ -2215,8 +2231,7 @@ private:
       SLIC_ERROR_IF(fi.m_components.size() > 0, "Vector mixed vars not supported");
 
       // Get the Conduit node for the matset we built previously
-      conduit::Node* n_matset = const_cast<conduit::Node*>(
-        conduit::blueprint::mesh::utils::find_reference_node(n_field, "matset"));
+      conduit::Node* n_matset = utilities::findReferenceNode(n_field, "matset");
       SLIC_ERROR_IF(n_matset == nullptr,
                     axom::fmt::format("The new matset {} was not found.", matsetName));
 

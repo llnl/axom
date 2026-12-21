@@ -22,7 +22,9 @@
   #include <utility>
   #include <iostream>
   #include <fstream>
-  #include <stdexcept>
+  #include <ctime>
+  #include <iomanip>
+  #include <sstream>
 
 extern "C" {
   #include "adiak_tool.h"
@@ -171,11 +173,16 @@ std::string toString(adiak_value_t* val, adiak_datatype_t* adiak_type)
   {
   case adiak_date:
   {
-    char datestr[512];
-    signed long seconds_since_epoch = static_cast<signed long>(val->v_long);
-    struct tm* loc = localtime(&seconds_since_epoch);
-    strftime(datestr, sizeof(datestr), "%a, %d %b %Y %T %z", loc);
-    return static_cast<std::string>(datestr);
+    const std::time_t seconds_since_epoch = static_cast<std::time_t>(val->v_long);
+    const std::tm* local_time = std::localtime(&seconds_since_epoch);
+    if(local_time == nullptr)
+    {
+      throw std::runtime_error("Failed to convert adiak date to local time");
+    }
+
+    std::ostringstream date_stream;
+    date_stream << std::put_time(local_time, "%a, %d %b %Y %T %z");
+    return date_stream.str();
   }
   case adiak_catstring:
   case adiak_version:

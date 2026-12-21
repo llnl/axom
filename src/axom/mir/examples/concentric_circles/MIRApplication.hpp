@@ -78,6 +78,7 @@ protected:
   int dimension;
   int numTrials;
   bool writeFiles;
+  bool cleanMesh;
   std::string outputFilePath;
   std::string method;
   axom::runtime_policy::Policy policy;

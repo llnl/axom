@@ -9,6 +9,7 @@
 #include "axom/core.hpp"
 #include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/bump/utilities/conduit_traits.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 #include "axom/bump/FieldBlender.hpp"
 #include "axom/bump/BlendData.hpp"
 #include "axom/primal/geometry/Point.hpp"
@@ -61,6 +62,9 @@ public:
     using PointType = typename CoordsetViewType::PointType;
     using VectorType = axom::primal::Vector<value_type, PointType::DIMENSION>;
     namespace utils = axom::bump::utilities;
+
+    SLIC_ERROR_IF(!axom::bump::views::hasCompatibleMemory<ExecSpace>(view),
+                  "The coordset view is not compatible with execution space.");
 
     // Get the axis names for the output coordset. For uniform, prefer x,y,z
     // instead of i,j,k since we're making an explicit coordset.

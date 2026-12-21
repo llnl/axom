@@ -42,6 +42,51 @@ int installAllocator([[maybe_unused]] size_t initialPoolSizeBytes)
 }
 
 //--------------------------------------------------------------------------------
+inline void logAllocatorInformation(int allocator_id, size_t requestedPoolSizeBytes)
+{
+#if defined(AXOM_USE_UMPIRE)
+  try
+  {
+    auto& rm = umpire::ResourceManager::getInstance();
+    umpire::Allocator allocator = allocator_id == axom::MALLOC_ALLOCATOR_ID
+      ? rm.getAllocator(umpire::resource::Host)
+      : rm.getAllocator(allocator_id);
+
+    const auto highWatermark = allocator.getHighWatermark();
+    const auto currentSize = allocator.getCurrentSize();
+    const auto actualSize = allocator.getActualSize();
+    const auto allocationCount = allocator.getAllocationCount();
+
+    SLIC_INFO("Allocator Information:");
+    SLIC_INFO(axom::fmt::format("\tname: {}", allocator.getName()));
+    SLIC_INFO(axom::fmt::format("\trequested_pool_size: {}", requestedPoolSizeBytes));
+    SLIC_INFO(axom::fmt::format("\thighwatermark: {}", highWatermark));
+    SLIC_INFO(axom::fmt::format("\tcurrentsize: {}", currentSize));
+    SLIC_INFO(axom::fmt::format("\tactualsize: {}", actualSize));
+    SLIC_INFO(axom::fmt::format("\tallocationcount: {}", allocationCount));
+    if(requestedPoolSizeBytes > 0)
+    {
+      const double highWatermarkPct =
+        100. * static_cast<double>(highWatermark) / static_cast<double>(requestedPoolSizeBytes);
+      const double currentSizePct =
+        100. * static_cast<double>(currentSize) / static_cast<double>(requestedPoolSizeBytes);
+      SLIC_INFO(axom::fmt::format("\thighwatermark/pool_size: {:.2f}%", highWatermarkPct));
+      SLIC_INFO(axom::fmt::format("\tcurrentsize/pool_size: {:.2f}%", currentSizePct));
+      SLIC_INFO(axom::fmt::format("\texpanded_beyond_requested_pool: {}",
+                                  actualSize > requestedPoolSizeBytes ? "yes" : "no"));
+    }
+  }
+  catch(...)
+  {
+    SLIC_ERROR("Allocator information could not be retrieved.");
+  }
+#else
+  AXOM_UNUSED_VAR(allocator_id);
+  AXOM_UNUSED_VAR(requestedPoolSizeBytes);
+#endif
+}
+
+//--------------------------------------------------------------------------------
 template <typename ExecSpace, int NDIMS>
 int runMIR(const conduit::Node& hostMesh, const conduit::Node& options, conduit::Node& hostResult)
 {
@@ -81,17 +126,18 @@ int runMIR(const conduit::Node& hostMesh, const conduit::Node& options, conduit:
 
   // See whether we were directed to make a memory pool.
   int allocator_id = axom::execution_space<ExecSpace>::allocatorID();
+  size_t requested_pool_size = 0;
   if(options.has_path("pool_size"))
   {
-    const auto pool_size = options["pool_size"].to_uint64();
-    allocator_id = installAllocator<ExecSpace>(pool_size);
+    requested_pool_size = options["pool_size"].to_uint64();
+    allocator_id = installAllocator<ExecSpace>(requested_pool_size);
     SLIC_INFO(axom::fmt::format("Using custom allocator {}", allocator_id));
   }
 
   conduit::Node deviceMesh;
   {
     AXOM_ANNOTATE_SCOPE("host->device");
-    utils::copy<ExecSpace>(deviceMesh, hostMesh);
+    utils::copy<ExecSpace>(deviceMesh, hostMesh, allocator_id);
   }
 
   const conduit::Node& n_coordset = deviceMesh["coordsets/coords"];
@@ -117,6 +163,7 @@ int runMIR(const conduit::Node& hostMesh, const conduit::Node& options, conduit:
     {
       using MIR = axom::mir::EquiZAlgorithm<ExecSpace, TopologyView, CoordsetView, MatsetView>;
       MIR m(topologyView, coordsetView, matsetView);
+      m.setAllocatorID(allocator_id);
       m.execute(deviceMesh, options, deviceResult);
     }
     else if(method == "elvira")
@@ -124,6 +171,7 @@ int runMIR(const conduit::Node& hostMesh, const conduit::Node& options, conduit:
       using IndexingPolicy = typename TopologyView::IndexingPolicy;
       using MIR = axom::mir::ElviraAlgorithm<ExecSpace, IndexingPolicy, CoordsetView, MatsetView>;
       MIR m(topologyView, coordsetView, matsetView);
+      m.setAllocatorID(allocator_id);
       m.execute(deviceMesh, options, deviceResult);
     }
     else
@@ -137,27 +185,14 @@ int runMIR(const conduit::Node& hostMesh, const conduit::Node& options, conduit:
     utils::copy<axom::SEQ_EXEC>(hostResult, deviceResult);
   }
 
-  if(options.has_path("pool_size"))
+  // Release device-owned conduit data before sampling pool state so the current
+  // size reflects what remained live after MIR completed.
+  deviceResult.reset();
+  deviceMesh.reset();
+
+  if(requested_pool_size > 0)
   {
-#if defined(AXOM_USE_UMPIRE)
-    try
-    {
-      auto& rm = umpire::ResourceManager::getInstance();
-      umpire::Allocator allocator = allocator_id == axom::MALLOC_ALLOCATOR_ID
-        ? rm.getAllocator(umpire::resource::Host)
-        : rm.getAllocator(allocator_id);
-      SLIC_INFO("Allocator Information:");
-      SLIC_INFO(axom::fmt::format("\tname: {}", allocator.getName()));
-      SLIC_INFO(axom::fmt::format("\thighwatermark: {}", allocator.getHighWatermark()));
-      SLIC_INFO(axom::fmt::format("\tcurrentsize: {}", allocator.getCurrentSize()));
-      SLIC_INFO(axom::fmt::format("\tactualsize: {}", allocator.getActualSize()));
-      SLIC_INFO(axom::fmt::format("\tallocationcount: {}", allocator.getAllocationCount()));
-    }
-    catch(...)
-    {
-      SLIC_ERROR("Allocator information could not be retrieved.");
-    }
-#endif
+    logAllocatorInformation(allocator_id, requested_pool_size);
   }
 
   return 0;

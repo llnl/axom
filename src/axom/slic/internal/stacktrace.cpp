@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: (BSD-3-Clause)
 
 #include <cstdlib>  // for free
+#include <iomanip>
 #include <sstream>  // for std::ostringstream
 
 #ifdef WIN32
@@ -51,11 +52,9 @@ std::string stacktrace()
   oss << "\n** StackTrace of " << frames << " frames **\n";
   for(int i = 0; i < frames; i++)
   {
-    char outString[512];
     SymFromAddr(process, (DWORD64)(stack[i]), 0, symbol);
-
-    sprintf_s(outString, "%i: %s - 0x%0X", frames - i - 1, symbol->Name, symbol->Address);
-    oss << outString << std::endl;
+    oss << frames - i - 1 << ": " << symbol->Name << " - 0x" << std::uppercase << std::hex
+        << symbol->Address << std::dec << std::nouppercase << std::endl;
   }
 
   free(symbol);

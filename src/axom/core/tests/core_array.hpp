@@ -1031,12 +1031,173 @@ void check_device_2D(axom::Array<T, 2, SPACE>& v)
 
 #endif  // defined(AXOM_USE_GPU) && defined(AXOM_GPUCC) && defined(AXOM_USE_UMPIRE)
 
+/*!
+ * \brief Test-only Array subclass exposing the protected m_arrayOps state.
+ *
+ * Allows regression tests to inspect the stored device preference and selected
+ * operation space without adding accessors to Array's public interface. These
+ * checks verify the helper's configuration, rather than actual GPU execution.
+ *
+ * \tparam SPACE The memory space of the array under test.
+ */
+template <axom::MemorySpace SPACE>
+struct DevicePreferenceArray : axom::Array<axom::IndexType, 1, SPACE>
+{
+  using Base = axom::Array<axom::IndexType, 1, SPACE>;
+  using Base::Base;
+  using Base::operator=;
+
+  bool getDevicePreference() const { return this->m_arrayOps.getDevicePreference(); }
+  axom::MemorySpace getOperationSpace() const { return this->m_arrayOps.space; }
+};
+
+/*!
+ * \brief Checks that copies use destination preferences, moves transfer source
+ * preferences, and element operations preserve preferences and expected values.
+ *
+ * \tparam SPACE The memory space in which to exercise the array operations.
+ */
+template <axom::MemorySpace SPACE>
+void check_device_preference_propagation()
+{
+  using PreferenceArray = DevicePreferenceArray<SPACE>;
+#ifdef AXOM_USE_UMPIRE
+  constexpr auto HOST_SPACE = axom::MemorySpace::Host;
+#else
+  constexpr auto HOST_SPACE = axom::MemorySpace::Dynamic;
+#endif
+  using HostArray = axom::Array<axom::IndexType, 1, HOST_SPACE>;
+
+  const axom::IndexType values[] = {4, 5, 6};
+  // The stored preference must survive even when the allocator forces a particular
+  // execution space. Memory accessible on both CPU and GPU permits a host override.
+  auto check_preference = [](const auto& arr, bool preference) {
+    EXPECT_EQ(arr.getDevicePreference(), preference);
+#if defined(AXOM_USE_GPU) && defined(AXOM_USE_UMPIRE)
+    auto expected_space = axom::detail::getAllocatorSpace(arr.getAllocatorID());
+    bool accessible_on_both =
+      expected_space == axom::MemorySpace::Unified || expected_space == axom::MemorySpace::Pinned;
+  #if defined(AXOM_USE_HIP)
+    accessible_on_both = accessible_on_both || expected_space == axom::MemorySpace::Device;
+  #endif
+    if(!preference && accessible_on_both)
+    {
+      expected_space = axom::MemorySpace::Host;
+    }
+    EXPECT_EQ(arr.getOperationSpace(), expected_space);
+#endif
+  };
+
+  for(bool preference : {false, true})
+  {
+    // Check the allocator-derived default, then apply each explicit preference.
+    PreferenceArray arr(3);
+    check_preference(arr, axom::isDeviceAllocator(arr.getAllocatorID()));
+    arr.setDevicePreference(preference);
+    check_preference(arr, preference);
+    arr.fill(7);
+
+    // Copy construction uses the allocator default for both owning-array and
+    // view sources, independently of the source array's explicit preference.
+    PreferenceArray copied(arr);
+    check_preference(copied, axom::isDeviceAllocator(copied.getAllocatorID()));
+    PreferenceArray copied_view(arr.view());
+    check_preference(copied_view, axom::isDeviceAllocator(copied_view.getAllocatorID()));
+    check_preference(arr, preference);
+
+    // A move carries the source's explicit preference along with its helper.
+    copied.setDevicePreference(preference);
+    PreferenceArray moved(std::move(copied));
+    check_preference(moved, preference);
+
+    // Copy assignment retains the destination's setting even when the source
+    // prefers the opposite execution space.
+    PreferenceArray copy_assigned(1);
+    copy_assigned.setDevicePreference(!preference);
+    copy_assigned = arr;
+    check_preference(copy_assigned, !preference);
+
+    // Move assignment replaces the destination's setting with the source's.
+    PreferenceArray move_assigned(1);
+    move_assigned.setDevicePreference(preference);
+    move_assigned = std::move(copy_assigned);
+    check_preference(move_assigned, !preference);
+    // Inspect values through host storage so the checks also work for device arrays.
+    HostArray host_copy(move_assigned, axom::detail::getAllocatorID<HOST_SPACE>());
+    ASSERT_EQ(host_copy.size(), 3);
+    for(axom::IndexType i = 0; i < 3; ++i)
+    {
+      EXPECT_EQ(host_copy[i], 7);
+    }
+
+    // Dynamic arrays can adopt a different allocator during copy assignment.
+    // Retain the destination preference, but recompute its operation space for
+    // the adopted allocator (including host-to-device changes in GPU cases).
+    using DynamicArray = DevicePreferenceArray<axom::MemorySpace::Dynamic>;
+    DynamicArray allocator_source(3, 3, arr.getAllocatorID());
+    allocator_source.setDevicePreference(preference);
+    allocator_source.fill(7);
+    DynamicArray allocator_target(1, 1, host_copy.getAllocatorID());
+    allocator_target.setDevicePreference(!preference);
+    allocator_target = allocator_source;
+    EXPECT_EQ(allocator_target.getAllocatorID(), allocator_source.getAllocatorID());
+    check_preference(allocator_target, !preference);
+    HostArray host_target(allocator_target, host_copy.getAllocatorID());
+    ASSERT_EQ(host_target.size(), 3);
+    for(axom::IndexType i = 0; i < 3; ++i)
+    {
+      EXPECT_EQ(host_target[i], 7);
+    }
+
+    // Replacing elements and growing the array must retain its existing preference.
+    arr.assign(values, values + 3);
+    check_preference(arr, preference);
+    arr.resize(5, 8);
+    check_preference(arr, preference);
+
+    // Swap arrays with different preferences and sizes. The helper must follow the
+    // storage, and the exchanged contents must include the assigned and new values.
+    PreferenceArray other(1);
+    other.setDevicePreference(!preference);
+    other.fill(9);
+    arr.swap(other);
+    check_preference(arr, !preference);
+    check_preference(other, preference);
+    HostArray host_other(other, host_copy.getAllocatorID());
+    ASSERT_EQ(host_other.size(), 5);
+    for(axom::IndexType i = 0; i < 5; ++i)
+    {
+      EXPECT_EQ(host_other[i], i < 3 ? values[i] : 8);
+    }
+  }
+}
+
 }  // end anonymous namespace
 
 //------------------------------------------------------------------------------
 // UNIT TESTS
 //------------------------------------------------------------------------------
 
+TEST(core_array, device_preference_propagation)
+{
+  check_device_preference_propagation<axom::MemorySpace::Dynamic>();
+#ifdef AXOM_USE_UMPIRE
+  check_device_preference_propagation<axom::MemorySpace::Host>();
+  check_device_preference_propagation<axom::MemorySpace::Malloc>();
+#endif
+}
+
+//------------------------------------------------------------------------------
+#if defined(AXOM_USE_GPU) && defined(AXOM_GPUCC) && defined(AXOM_USE_UMPIRE)
+TEST(core_array, device_preference_propagation_gpu)
+{
+  check_device_preference_propagation<axom::MemorySpace::Device>();
+  check_device_preference_propagation<axom::MemorySpace::Unified>();
+  check_device_preference_propagation<axom::MemorySpace::Pinned>();
+}
+#endif
+
+//------------------------------------------------------------------------------
 TEST(core_array, checkSlowestDirsConstructor)
 {
   axom::Array<double, 1> a1({3}, {{0}});

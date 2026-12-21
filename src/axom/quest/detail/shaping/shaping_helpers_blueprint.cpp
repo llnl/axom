@@ -27,15 +27,17 @@ namespace quest
 namespace shaping
 {
 
+namespace utils = axom::quest::util;
+
 namespace
 {
 
 std::string getBlueprintCellShapeImpl(const conduit::Node& topoNode)
 {
-  const std::string topoType = topoNode.fetch_existing("type").as_string();
+  const std::string topoType = utils::topologyType(topoNode);
   if(topoNode.has_path("elements/shape"))
   {
-    return topoNode.fetch_existing("elements/shape").as_string();
+    return utils::unstructuredTopologyShape(topoNode);
   }
 
   if(topoType == "structured")
@@ -167,7 +169,7 @@ std::vector<std::string> BlueprintState::childNames(const std::string& path) con
 
 void BlueprintState::ensureUnstructured(axom::runtime_policy::Policy execPolicy)
 {
-  const std::string topoType = getBlueprintTopologyNode().fetch_existing("type").as_string();
+  const std::string topoType = utils::topologyType(getBlueprintTopologyNode());
   if(topoType == "unstructured")
   {
     return;
@@ -279,8 +281,8 @@ axom::ArrayView<double> BlueprintState::getScalarFieldView(const std::string& na
                                                            axom::IndexType size)
 {
   conduit::Node& fieldNode = getField(name);
-  SLIC_ASSERT(fieldNode.fetch_existing("association").as_string() == std::string("element"));
-  SLIC_ASSERT(fieldNode.fetch_existing("topology").as_string() == topologyName());
+  SLIC_ASSERT(utils::fieldAssociation(fieldNode) == std::string("element"));
+  SLIC_ASSERT(utils::fieldTopology(fieldNode) == topologyName());
 
   conduit::Node& valuesNode = fieldNode.fetch_existing("values");
   SLIC_ASSERT(valuesNode.dtype().id() == conduit::DataType::float64(size).id());
@@ -440,7 +442,7 @@ void generateQuadraturePointMesh(const conduit::Node& bpMeshNode,
 
   const conduit::Node& topoNode =
     bpMeshNode.fetch_existing("topologies").fetch_existing(topologyName);
-  const std::string topoType = topoNode.fetch_existing("type").as_string();
+  const std::string topoType = utils::topologyType(topoNode);
   SLIC_ERROR_IF(
     topoType != "unstructured" && topoType != "structured",
     axom::fmt::format("Unsupported Blueprint topology type '{}' for quadrature mesh generation.",
@@ -452,10 +454,10 @@ void generateQuadraturePointMesh(const conduit::Node& bpMeshNode,
     axom::fmt::format("Unsupported Blueprint element shape '{}' for quadrature mesh generation.",
                       shape));
 
-  const std::string coordsetName = topoNode.fetch_existing("coordset").as_string();
+  const std::string coordsetName = utils::topologyCoordset(topoNode);
   const conduit::Node& coordsetNode =
     bpMeshNode.fetch_existing("coordsets").fetch_existing(coordsetName);
-  const std::string coordsetType = coordsetNode.fetch_existing("type").as_string();
+  const std::string coordsetType = utils::coordsetType(coordsetNode);
   SLIC_ERROR_IF(
     coordsetType != "explicit",
     axom::fmt::format("Unsupported Blueprint coordset type '{}' for quadrature mesh generation.",
@@ -599,7 +601,7 @@ void importInitialVolumeFractions(BlueprintState& bpState,
     // Get the source field.
     const auto srcPath = axom::fmt::format("fields/{}", shaping::volumeFractionFieldName(name));
     conduit::Node& n_src_field = n_mesh.fetch_existing(srcPath);
-    SLIC_ERROR_IF(n_src_field.fetch_existing("association").as_string() != "element",
+    SLIC_ERROR_IF(utils::fieldAssociation(n_src_field) != "element",
                   "The imported field must have element association.");
     const auto src_values = n_src_field["values"].as_double_accessor();
 

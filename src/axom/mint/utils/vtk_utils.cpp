@@ -28,6 +28,7 @@
 #include "axom/fmt.hpp"
 
 // C/C++ includes
+#include <filesystem>
 #include <fstream>  // for std::ofstream
 #include <string>   // for std::string
 
@@ -494,7 +495,7 @@ int write_vtk(const Mesh* mesh, const std::string& file_path)
     SLIC_WARNING("Mesh does not have a proper type (" << mesh_type << ") "
                                                       << "write aborted.");
     file.close();
-    remove(file_path.c_str());
+    std::filesystem::remove(file_path);
     return -1;
   }
 

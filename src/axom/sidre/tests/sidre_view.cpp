@@ -16,6 +16,7 @@
 
 #include <map>
 #include <set>
+#include <string_view>
 
 using axom::sidre::Buffer;
 using axom::sidre::CHAR8_STR_ID;
@@ -350,12 +351,12 @@ TEST(sidre_view, scalar_view)
   View* s0view = root->createView("s0")->setString("I am a string");
   checkScalarValues(s0view, STRING, true, true, true, CHAR8_STR_ID, 14);
   s = s0view->getString();
-  EXPECT_TRUE(strcmp(s, "I am a string") == 0);
+  EXPECT_EQ(std::string_view {s}, "I am a string");
 
   View* s1view = root->createViewString("s1", "I too am a string");
   checkScalarValues(s1view, STRING, true, true, true, CHAR8_STR_ID, 18);
   s = s1view->getString();
-  EXPECT_TRUE(strcmp(s, "I too am a string") == 0);
+  EXPECT_EQ(std::string_view {s}, "I too am a string");
 
   // Check illegal operations
   i0view->apply(INT_ID, 1);

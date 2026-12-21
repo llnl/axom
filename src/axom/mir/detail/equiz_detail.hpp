@@ -8,6 +8,7 @@
 
 #include "axom/config.hpp"
 #include "axom/core.hpp"
+#include "axom/bump/utilities/conduit_memory.hpp"
 #include "axom/slic.hpp"
 
 #include <conduit/conduit.hpp>
@@ -205,7 +206,7 @@ public:
   std::string getTopologyName(const conduit::Node& AXOM_UNUSED_PARAM(n_input),
                               const conduit::Node& n_options) const
   {
-    return n_options["topology"].as_string();
+    return axom::bump::utilities::hostReadString(n_options["topology"]);
   }
 
   /// Set various attributes.

@@ -986,7 +986,9 @@ struct ArrayOps
   using StagingBuffer = DeviceStagingBuffer<T>;
 
 public:
-  ArrayOps(int allocId, bool preferDevice)
+  explicit ArrayOps(int allocId) : ArrayOps(allocId, axom::isDeviceAllocator(allocId)) { }
+
+  ArrayOps(int allocId, bool preferDevice) : m_executeOnGPU(preferDevice)
   {
 #if defined(AXOM_USE_GPU) && defined(AXOM_USE_UMPIRE)
     space = getAllocatorSpace(allocId);
@@ -1002,9 +1004,10 @@ public:
     }
 #else
     AXOM_UNUSED_VAR(allocId);
-    AXOM_UNUSED_VAR(preferDevice);
 #endif
   }
+
+  bool getDevicePreference() const { return m_executeOnGPU; }
 
   /*!
    * \brief Default-initializes the "new" segment of an array
@@ -1301,6 +1304,9 @@ public:
       destroy(values, 0, nelems);
     }
   }
+
+private:
+  bool m_executeOnGPU;  // user preference for where ops should be executed
 };
 
 template <typename T, int SliceDim, typename BaseArray>

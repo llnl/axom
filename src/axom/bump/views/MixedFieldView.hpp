@@ -53,6 +53,21 @@ struct MixedFieldTraits<UnibufferMaterialView<IndexT, FloatT, MAXMATERIALS>, Fie
     return m_values[index.m_localIndex];
   }
 
+  /*!
+   * \brief Checks whether the mixed field contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    return compatible(m_values);
+  }
+
   ValueView m_values;
 };
 
@@ -86,6 +101,26 @@ struct MixedFieldTraits<ElementDominantMaterialView<IndexT, FloatT, MAXMATERIALS
     SLIC_ASSERT(
       axom::utilities::inBounds_0_N(index.m_localIndex, m_values[index.m_bufferIndex].size()));
     return m_values[index.m_bufferIndex][index.m_localIndex];
+  }
+
+  /*!
+   * \brief Checks whether the mixed field contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    bool retval = true;
+    for(axom::IndexType i = 0; i < m_values.size(); i++)
+    {
+      retval = retval && compatible(m_values[i]);
+    }
+    return retval;
   }
 
   axom::StaticArray<ValueView, MAXMATERIALS> m_values;
@@ -123,6 +158,26 @@ struct MixedFieldTraits<MaterialDominantMaterialView<IndexT, FloatT, MAXMATERIAL
     return m_values[index.m_bufferIndex][index.m_localIndex];
   }
 
+  /*!
+   * \brief Checks whether the mixed field contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    const auto compatible = [usesAllocId](const auto& view) {
+      return view.empty() ? true : usesAllocId(view.getAllocatorID());
+    };
+    bool retval = true;
+    for(axom::IndexType i = 0; i < m_values.size(); i++)
+    {
+      retval = retval && compatible(m_values[i]);
+    }
+    return retval;
+  }
+
   axom::StaticArray<ValueView, MAXMATERIALS> m_values;
 };
 
@@ -146,6 +201,18 @@ public:
   AXOM_HOST_DEVICE FieldT value(const typename MatsetView::const_iterator& it) const
   {
     return m_traits.value(it.index());
+  }
+
+  /*!
+   * \brief Checks whether the view contains data whose allocators match using the supplied function.
+   *
+   * \param usesAllocId A function that returns whether an allocator matches.
+   *
+   * \return True if the view data are compatible; false otherwise.
+   */
+  AXOM_HOST bool hasCompatibleMemory(std::function<bool(int)> usesAllocId) const
+  {
+    return m_traits.hasCompatibleMemory(usesAllocId);
   }
 
 private:

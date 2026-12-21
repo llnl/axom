@@ -9,6 +9,8 @@
 #include "axom/sidre/interface/sidre.h"
 #include "axom/slic/interface/c_fortran/wrapSLIC.h"
 
+#include <string_view>
+
 // API coverage tests
 // Each test should be documented with the interface functions being tested
 
@@ -25,7 +27,7 @@ TEST(C_sidre_group, get_name)
   SIDRE_Group* group = SIDRE_Group_create_group(root, "test", &group_buf);
 
   //    EXPECT_TRUE(group->getName() == std::string("test") );
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(group), "test") == 0);
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(group)}, "test");
 
   SIDRE_Group* group2 = SIDRE_Group_get_group_from_name(root, "foo", &group2_buf);
   EXPECT_TRUE(group2 == NULL);
@@ -153,11 +155,11 @@ TEST(C_sidre_group, get_view_names_and_indicies)
   const char* name1 = SIDRE_Group_get_view_name(parent, idx1);
   const char* name2 = SIDRE_Group_get_view_name(parent, idx2);
 
-  EXPECT_TRUE(strcmp(name1, "view1") == 0);
-  EXPECT_TRUE(strcmp(SIDRE_View_get_name(view1), name1) == 0);
+  EXPECT_EQ(std::string_view {name1}, "view1");
+  EXPECT_EQ(std::string_view {SIDRE_View_get_name(view1)}, std::string_view {name1});
 
-  EXPECT_TRUE(strcmp(name2, "view2") == 0);
-  EXPECT_TRUE(strcmp(SIDRE_View_get_name(view2), name2) == 0);
+  EXPECT_EQ(std::string_view {name2}, "view2");
+  EXPECT_EQ(std::string_view {SIDRE_View_get_name(view2)}, std::string_view {name2});
 
   // check error conditions
   SIDRE_IndexType idx3 = SIDRE_Group_get_view_index(parent, "view3");
@@ -276,11 +278,11 @@ TEST(C_sidre_group, get_group_name_index)
   const char* name1 = SIDRE_Group_get_group_name(parent, idx1);
   const char* name2 = SIDRE_Group_get_group_name(parent, idx2);
 
-  EXPECT_TRUE(strcmp(name1, "group1") == 0);
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(group1), name1) == 0);
+  EXPECT_EQ(std::string_view {name1}, "group1");
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(group1)}, std::string_view {name1});
 
-  EXPECT_TRUE(strcmp(name2, "group2") == 0);
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(group2), name2) == 0);
+  EXPECT_EQ(std::string_view {name2}, "group2");
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(group2)}, std::string_view {name2});
 
   // check error conditions
   SIDRE_IndexType idx3 = SIDRE_Group_get_group_index(parent, "group3");
@@ -728,17 +730,17 @@ TEST(C_sidre_group, rename_group)
 
   bool success = SIDRE_Group_rename(child1, "g_r");
   EXPECT_TRUE(success);
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(child1), "g_r") == 0);
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(child1)}, "g_r");
   EXPECT_TRUE(SIDRE_Group_has_group(root, "g_r"));
   EXPECT_FALSE(SIDRE_Group_has_group(root, "g_a"));
 
   success = SIDRE_Group_rename(child2, "fields/g_s");
   EXPECT_FALSE(success);
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(child2), "g_b") == 0);
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(child2)}, "g_b");
 
   success = SIDRE_Group_rename(child3, "g_b");
   EXPECT_FALSE(success);
-  EXPECT_TRUE(strcmp(SIDRE_Group_get_name(child3), "g_c") == 0);
+  EXPECT_EQ(std::string_view {SIDRE_Group_get_name(child3)}, "g_c");
 
   SIDRE_DataStore_delete(ds);
 }

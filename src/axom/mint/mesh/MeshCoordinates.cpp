@@ -16,7 +16,7 @@
 #endif
 
 // C/C++ includes
-#include <cstring>  // for std::strcmp()
+#include <string_view>
 
 namespace axom
 {
@@ -92,7 +92,7 @@ MeshCoordinates::MeshCoordinates(sidre::Group* group) : m_group(group), m_ndims(
   sidre::View* type_view = m_group->getView("type");
   SLIC_ERROR_IF(!type_view->isString(), "sidre::Group does not conform to mesh blueprint");
 
-  SLIC_ERROR_IF(std::strcmp(type_view->getString(), "explicit") != 0,
+  SLIC_ERROR_IF(std::string_view {type_view->getString()} != "explicit",
                 "sidre::Group does not conform to mesh blueprint");
 
   SLIC_ERROR_IF(!m_group->hasChildGroup("values"),
