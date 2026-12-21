@@ -65,20 +65,17 @@ namespace axom::quest
 {
 namespace internal
 {
-/// Struct to hold data associated with each surface patch of the mesh
+/// Metadata for one source face. Faces that could not be converted keep the defaults.
 struct PatchData
 {
-  int patchIndex {-1};
+  bool converted {false};
   bool wasOriginallyPeriodic_u {false};
   bool wasOriginallyPeriodic_v {false};
   bool was_reversed_u {false};
   axom::primal::BoundingBox<double, 2> parametricBBox;
   axom::primal::BoundingBox<double, 3> physicalBBox;
   axom::Array<bool> trimmingCurves_originallyPeriodic;
-  axom::Array<int> trimmingCurves_wireIds;
 };
-
-using PatchDataMap = std::map<int, PatchData>;
 
 /**
  * Class to read in a STEP file representing trimmed NURBS meshes using Open Cascade 
@@ -683,6 +680,7 @@ public:
   void extractPatches(NPatchArray& patches)
   {
     patches.resize(numPatchesInFile());
+    m_patchData.resize(patches.size());
 
     int patchIndex = 0;
     for(TopExp_Explorer ex(m_shape, TopAbs_FACE); ex.More(); ex.Next(), ++patchIndex)
@@ -701,7 +699,7 @@ public:
         patches[patchIndex] = patchProcessor.nurbsPatchGeometry();
 
         PatchData& patchData = m_patchData[patchIndex];
-        patchData.patchIndex = patchIndex;
+        patchData.converted = true;
         patchData.wasOriginallyPeriodic_u = patchProcessor.patchWasOriginallyPeriodic_u();
         patchData.wasOriginallyPeriodic_v = patchProcessor.patchWasOriginallyPeriodic_v();
         patchData.was_reversed_u = (face.Orientation() != TopAbs_FORWARD);
@@ -850,8 +848,9 @@ public:
   }
 
   /// Extracts data from the trimming curves of each patch and converts the curves to a NURBSCurve representation
-  void extractTrimmingCurves(NPatchArray& patches)
+  void extractTrimmingCurves(NPatchArray& patches, axom::Array<STEPReader::IndexArray>& wireIds)
   {
+    wireIds.resize(patches.size());
     std::map<GeomAbs_CurveType, std::string> curveTypeMap = {{GeomAbs_Line, "Line"},
                                                              {GeomAbs_Circle, "Circle"},
                                                              {GeomAbs_Ellipse, "Ellipse"},
@@ -866,6 +865,10 @@ public:
     for(TopExp_Explorer faceExp(m_shape, TopAbs_FACE); faceExp.More(); faceExp.Next(), ++patchIndex)
     {
       PatchData& patchData = m_patchData[patchIndex];
+      if(!patchData.converted)
+      {
+        continue;
+      }
       auto& patch = patches[patchIndex];
 
       const double patch_umin = patch.getMinKnot_u();
@@ -917,9 +920,6 @@ public:
 
             CurveProcessor curveProcessor(bsplineCurve, m_verbose);
             auto curve = curveProcessor.nurbsCurve();
-            patchData.trimmingCurves_originallyPeriodic.push_back(
-              curveProcessor.curveWasOriginallyPeriodic());
-            patchData.trimmingCurves_wireIds.push_back(wireIndex);
 
             SLIC_ASSERT(curve.isValidNURBS());
             SLIC_ASSERT(curve.getDegree() == bsplineCurve->Degree());
@@ -935,6 +935,9 @@ public:
             }
 
             patch.addTrimmingCurve(curve);
+            patchData.trimmingCurves_originallyPeriodic.push_back(
+              curveProcessor.curveWasOriginallyPeriodic());
+            wireIds[patchIndex].push_back(wireIndex);
 
             SLIC_INFO_ROOT_IF(m_verbose,
                               axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
@@ -965,7 +968,7 @@ public:
     }
   }
 
-  const PatchDataMap& getPatchDataMap() const { return m_patchData; }
+  axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
 
   std::string getFileUnits() const { return m_fileUnits; }
 
@@ -1034,7 +1037,7 @@ private:
 
   std::string m_fileUnits {"mm"};
 
-  PatchDataMap m_patchData;
+  axom::Array<PatchData> m_patchData;
 };
 
 /**
@@ -1265,6 +1268,11 @@ std::string STEPReader::getBRepStats() const
 
   // Lambda to generate AccumStatistics for a list of integers
   auto computeStatistics = [](const std::vector<int>& data) -> AccumStatistics {
+    if(data.empty())
+    {
+      return {};
+    }
+
     AccumStatistics stats;
     stats.min = *std::min_element(data.begin(), data.end());
     stats.max = *std::max_element(data.begin(), data.end());
@@ -1277,6 +1285,7 @@ std::string STEPReader::getBRepStats() const
     return stats;
   };
 
+  const auto patchData = m_stepProcessor->getPatchData();
   axom::fmt::memory_buffer out;
 
   axom::fmt::format_to(std::back_inserter(out), "Details about loaded mesh:\n");
@@ -1298,7 +1307,7 @@ std::string STEPReader::getBRepStats() const
   // compute and print the bounding box of the mesh in physical space
   {
     typename internal::StepFileProcessor::BBox3D meshBBox;
-    for(const auto& [_, value] : m_stepProcessor->getPatchDataMap())
+    for(const auto& value : patchData)
     {
       meshBBox.addBox(value.physicalBBox);
     }
@@ -1320,9 +1329,14 @@ std::string STEPReader::getBRepStats() const
     };
 
     std::map<std::pair<int, int>, Counts> patchDegrees;
-    for(const auto& [_, value] : m_stepProcessor->getPatchDataMap())
+    for(axom::IndexType i = 0; i < patchData.size(); ++i)
     {
-      const auto& patch = m_patches[value.patchIndex];
+      const auto& value = patchData[i];
+      if(!value.converted)
+      {
+        continue;
+      }
+      const auto& patch = m_patches[i];
       auto& c = patchDegrees[{patch.getDegree_u(), patch.getDegree_v()}];
       c.total++;
       if(patch.isRational())
@@ -1416,9 +1430,10 @@ std::string STEPReader::getBRepStats() const
 
     std::map<int, Counts> curveDegreeCounts;
     std::vector<int> curveDegreeList;
-    for(const auto& [_, value] : m_stepProcessor->getPatchDataMap())
+    for(axom::IndexType i = 0; i < patchData.size(); ++i)
     {
-      const auto& patch = m_patches[value.patchIndex];
+      const auto& value = patchData[i];
+      const auto& patch = m_patches[i];
 
       int idx = 0;
       for(const auto& curve : patch.getTrimmingCurves())
@@ -1536,32 +1551,22 @@ int STEPReader::read(bool validate_model)
   }
 
   processor->extractPatches(m_patches);
-  processor->extractTrimmingCurves(m_patches);
+  processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
   m_stepProcessor = std::move(processor);
 
-  // Record stable ids that match the input STEP enumeration, even if consumers
-  // later filter/skip patches or trimming curves.
+  // Patch indices match the input face enumeration, including skipped faces.
   m_patchIds.resize(m_patches.size());
-  m_trimmingCurveWireIds.resize(m_patches.size());
   m_patchOriginallyPeriodic_u.resize(m_patches.size());
-  m_patchOriginallyPeriodic_u.fill(0);
   m_patchOriginallyPeriodic_v.resize(m_patches.size());
-  m_patchOriginallyPeriodic_v.fill(0);
 
-  const auto& patchDataMap = m_stepProcessor->getPatchDataMap();
+  const auto patchData = m_stepProcessor->getPatchData();
   for(int patchArrayIndex = 0; patchArrayIndex < m_patches.size(); ++patchArrayIndex)
   {
-    // Current implementation preserves patch array index == input face index.
-    // Keep this explicit mapping in case future logic filters patches.
     m_patchIds[patchArrayIndex] = patchArrayIndex;
 
-    auto it = patchDataMap.find(patchArrayIndex);
-    if(it != patchDataMap.end())
-    {
-      m_trimmingCurveWireIds[patchArrayIndex] = it->second.trimmingCurves_wireIds;
-      m_patchOriginallyPeriodic_u[patchArrayIndex] = it->second.wasOriginallyPeriodic_u ? 1 : 0;
-      m_patchOriginallyPeriodic_v[patchArrayIndex] = it->second.wasOriginallyPeriodic_v ? 1 : 0;
-    }
+    const auto& data = patchData[patchArrayIndex];
+    m_patchOriginallyPeriodic_u[patchArrayIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
+    m_patchOriginallyPeriodic_v[patchArrayIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
   }
 
   return 0;

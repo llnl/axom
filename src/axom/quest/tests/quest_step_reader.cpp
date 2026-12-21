@@ -260,15 +260,73 @@ TEST(quest_step_reader, read_failure)
       SCOPED_TRACE(validate);
       quest::STEPReader reader;
       expectEmptyReader(reader);
-
-      reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", "tet.step"));
-      ASSERT_EQ(reader.read(validate), 0);
-      ASSERT_GT(reader.numPatches(), 0);
-
       reader.setFileName(path);
       EXPECT_NE(reader.read(validate), 0);
       expectEmptyReader(reader);
     }
+  }
+}
+
+TEST(quest_step_reader, repeated_reads)
+{
+  struct TestCase
+  {
+    const char* filename;
+    int patches;
+    axom::Array<int> periodic_v_faces;
+    axom::Array<int> multi_wire_faces;
+  };
+  const axom::Array<TestCase> test_cases = {{"bobbin.step", 18, {13, 14, 15, 16}, {4, 5, 8, 17}},
+                                            {"nut.step", 15, {}, {7, 8}},
+                                            {"tet.step", 4, {}, {}}};
+  fs::TempFile empty_file("axom_step_reuse_empty_", "step");
+  quest::STEPReader reader;
+  for(bool validate : {false, true})
+  {
+    SCOPED_TRACE(validate);
+    // Reuse the reader across changes in patch count, trims, and periodicity,
+    // then check that a failed read clears the model and allows another read.
+    for(const auto& test_case : test_cases)
+    {
+      SCOPED_TRACE(test_case.filename);
+      reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename));
+      ASSERT_EQ(reader.read(validate), 0);
+      ASSERT_EQ(reader.numPatches(), test_case.patches);
+      ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
+      EXPECT_FALSE(reader.getFileUnits().empty());
+      EXPECT_FALSE(reader.getBRepStats().empty());
+      EXPECT_TRUE(reader.getBRepBoundingBox().isValid());
+
+      axom::Array<int> periodic_v_faces;
+      axom::Array<int> multi_wire_faces;
+      for(int i = 0; i < reader.numPatches(); ++i)
+      {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(reader.getPatchIds()[i], i);
+        EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(i));
+        if(reader.patchWasOriginallyPeriodic_v(i))
+        {
+          periodic_v_faces.push_back(i);
+        }
+
+        const auto& patch = reader.getPatchArray()[i];
+        EXPECT_TRUE(patch.isValidNURBS());
+        const auto wire_ids = reader.getTrimmingCurveWireIds(i);
+        ASSERT_EQ(wire_ids.size(), patch.getNumTrimmingCurves());
+        ASSERT_FALSE(wire_ids.empty());
+        EXPECT_EQ(wire_ids[0], 0);
+        if(wire_ids[wire_ids.size() - 1] > 0)
+        {
+          multi_wire_faces.push_back(i);
+        }
+      }
+      EXPECT_EQ(periodic_v_faces, test_case.periodic_v_faces);
+      EXPECT_EQ(multi_wire_faces, test_case.multi_wire_faces);
+      EXPECT_TRUE(reader.getTrimmingCurveWireIds(reader.numPatches()).empty());
+    }
+    reader.setFileName(empty_file.getPath());
+    EXPECT_NE(reader.read(validate), 0);
+    expectEmptyReader(reader);
   }
 }
 
