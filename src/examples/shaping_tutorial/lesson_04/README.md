@@ -382,9 +382,9 @@ Ordering: 1
 </table>
 
 We run our shaping application with the following Klee input and mesh metadata.
-The mesh metadata accepts YAML (`.yaml` or `.yml`) and, when Axom is configured
-with Lua support, Lua (`.lua`). The lesson includes YAML equivalents for each
-Lua mesh metadata deck.
+Both files accept YAML (`.yaml` or `.yml`). With Lua support enabled,
+you can use Lua (`.lua`) for either file independently.
+The lesson includes YAML equivalents for each Lua mesh metadata deck.
 
 <table style="border-collapse: collapse; border: none;">
   <tr style="border: none;">
@@ -474,7 +474,17 @@ The replacement rules are implicit -- each new shape replaces all existing mater
 >              -m ../src/examples/shaping_tutorial/lesson_04/circle_input.lua
 > ```
 
+With Lua support enabled, you can also use [`circles.lua`](circles.lua) for
+the Klee input. Two zero-argument callbacks scale the unit circle to an outer
+radius of 5 cm and an inner radius of 25 mm. Klee converts the inner circle
+to centimeters before Quest samples the shapes. The result is the same steel
+ring as in the YAML example.
 
+```bash
+./bin/shaping_tutorial_lesson_04_quest_sampling_shaper \
+  -k ../src/examples/shaping_tutorial/lesson_04/circles.lua \
+  -m ../src/examples/shaping_tutorial/lesson_04/circle_input.lua
+```
 
 ### Ice cream example revisited
 

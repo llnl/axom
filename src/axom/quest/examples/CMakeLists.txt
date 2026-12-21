@@ -350,6 +350,20 @@ if(AXOM_HAS_MFEM_WITH_MPI AND AXOM_ENABLE_SIDRE AND AXOM_ENABLE_KLEE)
 
         # 3D shaping tests
         set(_nranks 3)
+
+        if(LUA_FOUND)
+            set(_testname quest_shaping_driver_ex_lua_callbacks)
+            axom_add_test(
+                NAME ${_testname}
+                COMMAND quest_shaping_driver_ex
+                        -i ${shaping_data_dir}/sphere_callbacks.lua
+                        --method sampling
+                        inline_mesh --min -6 -6 -6 --max 6 6 6 --resolution 16 16 16 -d 3
+                NUM_MPI_TASKS ${_nranks})
+            set_tests_properties(${_testname} PROPERTIES
+                PASS_REGULAR_EXPRESSION "Volume of material 'steel' is 519.")
+        endif()
+
         set(_testname quest_shaping_driver_ex_sampling_sphere)
         axom_add_test(
             NAME ${_testname}
