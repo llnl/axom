@@ -102,11 +102,11 @@ if(ENABLE_TESTS)
     endif()
 
     blt_add_test(NAME   lesson_03_klee_operators_and_validation
-                COMMAND lesson_03_klee_operators_and_validation ../lesson_03/ice_cream.yaml)
+                COMMAND lesson_03_klee_operators_and_validation ${CMAKE_CURRENT_SOURCE_DIR}/lesson_03/ice_cream.yaml)
 
     if(AXOM_USE_LUA)
       blt_add_test(NAME    lesson_03_klee_operators_and_validation_lua
-                   COMMAND lesson_03_klee_operators_and_validation ../lesson_03/ice_cream.lua)
+                   COMMAND lesson_03_klee_operators_and_validation ${CMAKE_CURRENT_SOURCE_DIR}/lesson_03/ice_cream.lua)
     endif()
 
     if(AXOM_USE_MFEM)
@@ -124,6 +124,13 @@ if(ENABLE_TESTS)
                              -m ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circle_input.lua
                              -k ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circles.yaml -v
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_lua_test)
+
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_lua_callbacks_test)
+        blt_add_test(NAME    lesson_04_quest_sampling_shaper_lua_callbacks
+                     COMMAND lesson_04_quest_sampling_shaper
+                             -m ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circle_input.lua
+                             -k ${CMAKE_CURRENT_SOURCE_DIR}/lesson_04/circles.lua -v
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lesson_04_lua_callbacks_test)
       endif()
     endif()
 

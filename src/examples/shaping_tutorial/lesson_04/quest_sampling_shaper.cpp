@@ -12,7 +12,7 @@
  * This example demonstrates how to use the Quest SamplingShaper to shape
  * a Klee input onto a computational mesh. The program:
  * 1. Creates a structured mesh from YAML or Lua Inlet mesh metadata
- * 2. Loads Klee shapes from a YAML file
+ * 2. Loads Klee shapes from a YAML or Lua file
  * 3. Generates volume fraction fields for each material based on the input shapes
  * 4. Outputs the generated mesh to disk
  * 
@@ -338,7 +338,7 @@ int main(int argc, char** argv)
     ->check(axom::CLI::ExistingFile)
     ->check(supported_extension_check);
   app.add_option("-k,--klee_file", kleeFilename)
-    ->description("Klee shape set file")
+    ->description(axom::fmt::format("Klee input file; supported formats: {}", supported_extensions))
     ->required()
     ->check(axom::CLI::ExistingFile);
   app.add_flag("-v,--verbose", verbose)->description("Enable verbose (debug) logging");
@@ -424,7 +424,7 @@ int main(int argc, char** argv)
                                        static_cast<std::string>(verificationError.path),
                                        verificationError.message));
     }
-    SLIC_WARNING(axom::fmt::format("Error parsing klee input:\n{}", axom::fmt::join(errs, "\n")));
+    SLIC_WARNING(axom::fmt::format("Error parsing Klee input:\n{}", axom::fmt::join(errs, "\n")));
     return 1;
   }
 

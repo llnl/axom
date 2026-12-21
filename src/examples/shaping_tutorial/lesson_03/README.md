@@ -195,9 +195,9 @@ endsolid Mesh
 </div>
 </details>
 
-#### Basic shape file
+#### Basic Klee input
 
-A minimal shape file includes a ``dimensions`` field and a ``shapes`` list.
+A minimal Klee input includes a ``dimensions`` field and a ``shapes`` list.
 
 The following example has a single shape representing the boundary a tetrahedron.
 The name of the shape -- in this case ``my_tetrahedron`` -- is used internally, and it will get shaped into the ``steel`` material:
@@ -283,34 +283,27 @@ shapes:
 
 #### Lua decks
 
-Klee can also read Lua decks when Axom is configured with Lua support.
-Lua decks use the same shape schema as YAML, but Lua is evaluated before
-Inlet reads the resulting global tables. The lesson's `ice_cream.lua` deck
-mirrors the YAML setup while using local Lua variables for shared values:
+With Lua support enabled, Klee accepts the same shape schema in Lua and YAML.
+The lesson's [`ice_cream.lua`](ice_cream.lua) uses local variables for the scoop
+radius and the height of each part. Its scoop operators mix callbacks with a fixed rotation.
 
 ```lua
-local dim = 2
-local scoop_radius = 1.1
-local scoop_offset = {0.0, 2.0}
-
-dimensions = dim
-
-shapes = {
-  {
-    name = "vanilla_scoop",
-    material = "ice_cream",
-    geometry = {
-      format = "mfem",
-      path = "ice_cream_scoop.mesh",
-      units = "cm",
-      operators = {
-        { scale = {scoop_radius} },
-        { rotate = 5 },
-        { translate = scoop_offset }
-      }
-    }
-  }
+operators = {
+  { scale = scoop_scale },
+  { rotate = 5 },
+  { translate = offset(scoop_lift) }
 }
+```
+
+The deck passes `scoop_scale` directly. Calling `offset(scoop_lift)` creates a function
+that remembers the height of the scoop. Klee calls each function once with no arguments
+while reading the deck. The scale callback returns a one-entry table for uniform scaling,
+and the translation callback returns a 2D point.
+
+Run the validator from the standalone tutorial build directory.
+
+```bash
+./bin/lesson_03_klee_operators_and_validation ../lesson_03/ice_cream.lua
 ```
 
 ### Replacement Rules
@@ -413,30 +406,34 @@ shapes:
 
 ## Let's see some code!
 
-The code example for this lesson loads a Klee file, performs some validation and then prints out details about the geometric setup
+The code example for this lesson loads a Klee input file, performs some validation
+and then prints out details about the geometric setup.
 
 ### Load and validate the Klee input
 
 ```cpp
-axom::klee::ShapeSet shapeset
+axom::klee::ShapeSet shapeSet;
 try
 {
   shapeSet = axom::klee::readShapeSet(inputFilename);
 }
-catch(axom::klee::KleeError& error)
+catch(const axom::klee::KleeError& error)
 {
   std::vector<std::string> errs;
-  for(auto verificationError : error.getErrors())
+  for(const auto& verificationError : error.getErrors())
   {
     errs.push_back(axom::fmt::format(" - '{}': {}",
-                                      static_cast<std::string>(verificationError.path),
-                                      verificationError.message));
+                                     static_cast<std::string>(verificationError.path),
+                                     verificationError.message));
   }
 
   SLIC_WARNING(
-    axom::fmt::format("Error during parsing klee input. Found the following errors:\n{}",
+    axom::fmt::format("Error during parsing Klee input. Found the following errors:\n{}",
                       axom::fmt::join(errs, "\n")));
+  return 1;
 }
+
+printShapeSetInfo(shapeSet);
 ```
 
 Next, we loop through the shapes and print out information about each shape. We're using an `fmt::memory_buffer` (similar to a `std::stringstream`) to write everything in a single log statement:

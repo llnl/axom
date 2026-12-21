@@ -204,6 +204,28 @@ if(AXOM_ENABLE_TUTORIALS AND AXOM_ENABLE_KLEE AND AXOM_ENABLE_QUEST)
                          COMMAND shaping_tutorial_lesson_03_klee_operators_and_validation
                                  ${CMAKE_CURRENT_SOURCE_DIR}/shaping_tutorial/lesson_03/ice_cream.lua)
         endif()
+
+        if(MFEM_FOUND)
+            set(_lesson_04_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaping_tutorial/lesson_04")
+            # Give each MPI run its own directory for shaping.root and the mesh files.
+            set(_testname shaping_tutorial_lesson_04_quest_sampling_shaper_yaml)
+            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
+            blt_add_test(NAME    ${_testname}
+                         COMMAND shaping_tutorial_lesson_04_quest_sampling_shaper
+                                 -m ${_lesson_04_dir}/circle_input.yaml
+                                 -k ${_lesson_04_dir}/circles.yaml
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_testname})
+
+            if(LUA_FOUND)
+                set(_testname shaping_tutorial_lesson_04_quest_sampling_shaper_lua_callbacks)
+                file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_testname}")
+                blt_add_test(NAME    ${_testname}
+                             COMMAND shaping_tutorial_lesson_04_quest_sampling_shaper
+                                     -m ${_lesson_04_dir}/circle_input.lua
+                                     -k ${_lesson_04_dir}/circles.lua
+                             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_testname})
+            endif()
+        endif()
     endif()
     
 endif()

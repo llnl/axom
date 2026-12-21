@@ -11,12 +11,10 @@
 #include <exception>
 #include <vector>
 
-namespace axom
-{
-namespace klee
+namespace axom::klee
 {
 /**
- * Describes an error that occurred while parsing a Klee file.
+ * Describes an error that occurred while parsing Klee input.
  *
  * Klee throws this exception for user input validation failures so callers
  * can report path-aware feedback from Inlet and Klee semantic checks.
@@ -54,5 +52,4 @@ private:
   std::vector<inlet::VerificationError> m_errors;
 };
 
-}  // namespace klee
-}  // namespace axom
+}  // namespace axom::klee

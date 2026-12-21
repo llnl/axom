@@ -15,6 +15,7 @@
 #include "axom/core/utilities/FileUtilities.hpp"
 #include "axom/core/utilities/StringUtilities.hpp"
 #include "axom/inlet.hpp"
+#include "axom/slic.hpp"
 #ifdef AXOM_USE_LUA
   #include "axom/inlet/LuaReader.hpp"
 #endif
@@ -25,13 +26,77 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
+#include <vector>
 
-namespace axom
-{
-namespace klee
+namespace axom::klee
 {
 namespace
 {
+
+// The logger owns the stream; its callback is active only on the thread reading input.
+thread_local const Path* activeInputPath = nullptr;
+
+class InputErrorStream : public slic::LogStream
+{
+public:
+  void append(slic::message::Level,
+              const std::string& message,
+              const std::string&,
+              const std::string&,
+              int,
+              bool,
+              bool) override
+  {
+    if(activeInputPath != nullptr)
+    {
+      throw KleeError({*activeInputPath, withoutStackTrace(message)});
+    }
+  }
+
+private:
+  /// SLIC appends a stack trace to error messages. It describes the reader, not the input.
+  static std::string withoutStackTrace(const std::string& message)
+  {
+    constexpr const char* marker = "\n** StackTrace of ";
+    return message.substr(0, message.find(marker));
+  }
+};
+
+/// Convert SLIC errors to KleeError during a read, without changing abort policies.
+class ScopedInputErrors
+{
+public:
+  explicit ScopedInputErrors(Path path) : m_path(std::move(path)), m_previousPath(activeInputPath)
+  {
+    slic::ensureInitialized();
+    auto* logger = slic::Logger::getActiveLogger();
+    bool hasInputErrorStream = false;
+    for(int i = 0; i < logger->getNumStreamsAtMsgLevel(slic::message::Error); ++i)
+    {
+      if(dynamic_cast<InputErrorStream*>(logger->getStream(slic::message::Error, i)))
+      {
+        hasInputErrorStream = true;
+        break;
+      }
+    }
+    if(!hasInputErrorStream)
+    {
+      logger->addStreamToMsgLevel(new InputErrorStream, slic::message::Error);
+    }
+    activeInputPath = &m_path;
+  }
+
+  ~ScopedInputErrors() { activeInputPath = m_previousPath; }
+
+  ScopedInputErrors(const ScopedInputErrors&) = delete;
+  ScopedInputErrors& operator=(const ScopedInputErrors&) = delete;
+
+private:
+  Path m_path;
+  const Path* m_previousPath;
+};
+
 // Because we can't have context-aware validation when extracting the
 // data from Inlet, we need a set of structs that parallels the real
 // classes. These are used to do some basic validation, and then we convert
@@ -59,8 +124,7 @@ struct ShapeData
 };
 
 }  // namespace
-}  // namespace klee
-}  // namespace axom
+}  // namespace axom::klee
 
 template <>
 struct FromInlet<axom::klee::ShapeData>
@@ -102,9 +166,7 @@ struct FromInlet<axom::klee::GeometryData>
   }
 };
 
-namespace axom
-{
-namespace klee
+namespace axom::klee
 {
 namespace
 {
@@ -113,8 +175,9 @@ namespace
  * Define the schema for the "geometry" member of shapes
  *
  * @param geometry the Container representing a "geometry" object.
+ * @param enableLuaCallbacks whether operator fields may be supplied as Lua callbacks
  */
-void defineGeometry(inlet::Container& geometry)
+void defineGeometry(inlet::Container& geometry, bool enableLuaCallbacks)
 {
   geometry.addString("format", "The format of the input file").required();
   geometry.addString("path",
@@ -135,15 +198,17 @@ void defineGeometry(inlet::Container& geometry)
                               "The end units of the shape");
   internal::GeometryOperatorData::defineSchema(geometry,
                                                "operators",
-                                               "Operators to apply to this object");
+                                               "Operators to apply to this object",
+                                               enableLuaCallbacks);
 }
 
 /**
  * Define the schema for the list of shapes
  *
  * @param document the Inlet document for which to define the schema
+ * @param enableLuaCallbacks whether operator fields may be supplied as Lua callbacks
  */
-void defineShapeList(inlet::Inlet& document)
+void defineShapeList(inlet::Inlet& document, bool enableLuaCallbacks)
 {
   inlet::Container& shapeList = document.addStructArray("shapes", "The list of shapes");
 
@@ -154,7 +219,7 @@ void defineShapeList(inlet::Inlet& document)
   auto& geometry =
     shapeList.addStruct("geometry", "Contains information about the shape's geometry");
 
-  defineGeometry(geometry);
+  defineGeometry(geometry, enableLuaCallbacks);
 
   // Verify syntax here, semantics later!!!
   shapeList.registerVerifier(
@@ -190,12 +255,15 @@ void defineShapeList(inlet::Inlet& document)
  * Define the schema for Klee documents.
  *
  * @param document the Inlet document for which to define the schema
+ * @param enableLuaCallbacks whether operator fields may be supplied as Lua callbacks
  */
-void defineKleeSchema(inlet::Inlet& document)
+void defineKleeSchema(inlet::Inlet& document, bool enableLuaCallbacks)
 {
   internal::defineDimensionsField(document.getGlobalContainer(), "dimensions").required();
-  defineShapeList(document);
-  internal::NamedOperatorMapData::defineSchema(document.getGlobalContainer(), "named_operators");
+  defineShapeList(document, enableLuaCallbacks);
+  internal::NamedOperatorMapData::defineSchema(document.getGlobalContainer(),
+                                               "named_operators",
+                                               enableLuaCallbacks);
 }
 
 /**
@@ -204,12 +272,14 @@ void defineKleeSchema(inlet::Inlet& document)
  * \param data the data read from inlet
  * \param fileDimensions the number of dimensions the file expects shapes to have
  * \param namedOperators any named operators that were parsed from the file
+ * \param shapeName the owning shape name used in callback diagnostics
  * \return the geometry description for the shape
  * \throws KleeError if the converted geometry does not match the expected dimensions
  */
 Geometry convert(GeometryData const& data,
                  Dimensions fileDimensions,
-                 internal::NamedOperatorMap const& namedOperators)
+                 internal::NamedOperatorMap const& namedOperators,
+                 const std::string& shapeName)
 {
   const bool has_start_dims = data.startDimensions != Dimensions::Unspecified;
   const bool has_explicit_dims = data.explicitDimensions != Dimensions::Unspecified;
@@ -232,7 +302,9 @@ Geometry convert(GeometryData const& data,
   Geometry geometry {startProperties,
                      data.format,
                      data.path,
-                     data.operatorData.makeOperator(startProperties, namedOperators)};
+                     data.operatorData.makeOperator(startProperties,
+                                                    namedOperators,
+                                                    axom::fmt::format("shape '{}'", shapeName))};
 
   const auto computed_end_dims = geometry.getEndProperties().dimensions;
   const auto expected_end_dims = has_explicit_dims ? data.explicitDimensions : fileDimensions;
@@ -266,7 +338,7 @@ Shape convert(ShapeData const& data,
                 data.material,
                 data.materialsReplaced,
                 data.materialsNotReplaced,
-                convert(data.geometry, fileDimensions, namedOperators)};
+                convert(data.geometry, fileDimensions, namedOperators, data.name)};
 }
 
 /**
@@ -437,18 +509,19 @@ void appendUnexpectedGlobalErrors(const inlet::Inlet& doc,
  * Read a ShapeSet from a reader that has already parsed an input file.
  *
  * \param reader the parsed Inlet reader
- * \param rejectUnexpectedGlobals true if unexpected top-level Lua globals should be rejected
+ * \param format the input format used by the reader
  * \return the parsed and verified ShapeSet
  * \throws KleeError if schema verification or semantic validation fails
  */
-ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader, bool rejectUnexpectedGlobals)
+ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader, InputFormat format)
 {
+  const bool isLuaInput = format == InputFormat::Lua;
   sidre::DataStore dataStore;
   inlet::Inlet doc(std::move(reader), dataStore.getRoot());
-  defineKleeSchema(doc);
+  defineKleeSchema(doc, isLuaInput);
   std::vector<inlet::VerificationError> errors;
   bool verified = doc.verify(&errors);
-  if(rejectUnexpectedGlobals)
+  if(isLuaInput)
   {
     appendUnexpectedGlobalErrors(doc, errors);
     verified = verified && errors.empty();
@@ -477,6 +550,7 @@ ShapeSet readShapeSet(std::istream& stream) { return readShapeSet(stream, InputF
 
 ShapeSet readShapeSet(std::istream& stream, InputFormat format)
 {
+  ScopedInputErrors inputErrors {Path {"<stream>"}};
   std::string contents {std::istreambuf_iterator<char>(stream), {}};
 
   auto reader = createReader(format);
@@ -484,7 +558,7 @@ ShapeSet readShapeSet(std::istream& stream, InputFormat format)
                format,
                Path {"<stream>"},
                "from stream");
-  return readShapeSetFromReader(std::move(reader), format == InputFormat::Lua);
+  return readShapeSetFromReader(std::move(reader), format);
 }
 
 ShapeSet readShapeSet(const std::string& filePath)
@@ -494,14 +568,14 @@ ShapeSet readShapeSet(const std::string& filePath)
 
 ShapeSet readShapeSet(const std::string& filePath, InputFormat format)
 {
+  ScopedInputErrors inputErrors {Path {filePath}};
   auto reader = createReader(format);
   parseOrThrow([&]() { return reader->parseFile(filePath); },
                format,
                Path {filePath},
                axom::fmt::format("from file '{}'", filePath));
-  auto shapeSet = readShapeSetFromReader(std::move(reader), format == InputFormat::Lua);
+  auto shapeSet = readShapeSetFromReader(std::move(reader), format);
   shapeSet.setPath(filePath);
   return shapeSet;
 }
-}  // namespace klee
-}  // namespace axom
+}  // namespace axom::klee

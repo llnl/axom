@@ -52,6 +52,9 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: Adds a `GregoryMesh` class for composite, continuous Gregory surfaces (quad and triangle), built from
   a Conduit mesh blueprint.
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
+- Klee: Adds zero-argument Lua callbacks for supported geometry-operator fields, including translation,
+  rotation, scaling, slicing, unit conversion, and named-operator references. Klee evaluates callbacks
+  once per field during parsing and validates their results like concrete values.
 
 ### Removed
 
@@ -78,6 +81,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: `MeshClipper` uses analytic sphere-tetrahedron overlap when tetrahedron screening is enabled,
   making that path independent of sphere refinement. Lower screening levels retain discretized clipping.
   CPU clipping also reduces traversal overhead and accelerates cone/cylinder screening.
+- Klee: Converts SLIC errors to `KleeError` while reading input when error logging is enabled on the active logger.
 
 ### Fixed
 - Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
@@ -99,6 +103,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
   provides the effective `0` or `1` state for source-code guards; it must not be
   defined directly.
+- Klee: A named operator without any operators now raises `KleeError` instead of crashing.
 
 ## [Version 0.15.0] - Release date 2026-08-28
 

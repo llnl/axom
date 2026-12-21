@@ -43,7 +43,7 @@ is specified in :code:`windshield.stl`. Note that Klee does not specify
 what a particular material means. A material is simply a label which can
 be used by a host code to apply properties to part of a mesh.
 
-Lua Input Files
+Lua input files
 ***************
 Klee can also read Lua input files when Axom is configured with :code:`AXOM_ENABLE_LUA=ON`
 and Sol support. Lua files use the same Klee schema as YAML files.
@@ -95,8 +95,8 @@ The following YAML and Lua inputs are equivalent:
       }
     }
 
-Because Lua is evaluated before Klee reads the input file,
-ordinary table values can be generated programmatically:
+Lua can compute values while it builds the input tables. In this example,
+the translation has two or three components depending on :code:`dim`.
 
 .. code-block:: lua
 
@@ -123,10 +123,66 @@ ordinary table values can be generated programmatically:
       }
     }
 
-Use :code:`local` helper functions and constants for intermediate values so the
-global namespace contains only the Klee schema fields that Inlet should read.
-For Lua input, a one-value scale is written as a one-entry table, for example
-:code:`{ scale = {2.0} }`.
+Use :code:`local` for helper functions and constants. Klee checks global names
+against its input schema.
+
+Operator callbacks
+^^^^^^^^^^^^^^^^^^
+Selected operator fields accept Lua functions that take no arguments.
+When reading a valid deck, :code:`readShapeSet` calls each callback once per
+field, even if several fields use the same function. The returned
+:code:`ShapeSet` stores the resulting operators and does not retain the callbacks.
+
+Klee applies operators in list order. Within a single operator, callbacks must
+not depend on the order in which Klee evaluates the fields. Klee constructs
+:code:`named_operators` before :code:`shapes`, and each :code:`ref` reuses the
+referenced operator without evaluating its callbacks again.
+
+To let Klee compute the translation when it constructs the operator, replace
+the :code:`translate` entry in the preceding example with this callback.
+
+.. code-block:: lua
+
+    {
+      translate = function()
+        if dim == 2 then
+          return {r, z}
+        end
+        return {x, y, z}
+      end
+    }
+
+Only the following operator fields accept callbacks.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 65 35
+
+   * - Fields
+     - Return type
+   * - :code:`translate`, :code:`axis`, :code:`center`, :code:`scale`,
+       :code:`slice.origin`, :code:`slice.normal`, :code:`slice.up`
+     - Numeric table or :code:`Vector.new(...)`
+   * - :code:`rotate`, :code:`slice.x`, :code:`slice.y`, :code:`slice.z`
+     - Number
+   * - :code:`convert_units_to`, :code:`ref`
+     - String
+
+Klee applies the same operator checks to callback results and literal values.
+A 3D rotation axis and the normal and up vectors of a slice must have finite,
+nonzero lengths that allow normalization. The slice normal and up vectors
+must be perpendicular. A :code:`ref` must name an operator whose input
+dimension matches the geometry at that step. A :code:`convert_units_to`
+callback must return a recognized unit name.
+
+Numeric tables returned by callbacks must have consecutive integer keys
+starting at one and no other entries. The component count must match the
+operator's input dimension.
+For uniform scaling in Lua, use a one-entry table such as :code:`{2.0}`.
+Returning the number :code:`2.0` alone is invalid.
+
+Error reporting
+***************
 
 Common Lua input errors are reported as Klee parsing errors.
 A Lua input file read without Lua support reports:
@@ -139,11 +195,22 @@ Unsupported file extensions are rejected before parsing, and unexpected top-leve
 or syntax errors are reported during Inlet verification or Lua evaluation.
 Unknown nested fields follow the same Inlet schema strictness rules as YAML input.
 
-Error Reporting
-***************
 Klee validates user-provided YAML and Lua input files while reading them.
 When validation fails, Klee reports the problem by throwing an exception,
 usually :code:`axom::klee::KleeError`.
+
+During :code:`readShapeSet`, Klee converts errors delivered to the active
+SLIC logger's error stream into :code:`KleeError`. These include Lua execution
+and return-type errors reported by Inlet. Klee preserves the caller's abort settings.
+Warnings continue to follow the caller's logging policy.
+
+.. important::
+
+   If your application initializes SLIC, enable error logging on the active
+   logger before reading input. For example, after :code:`axom::slic::initialize()`,
+   call :code:`axom::slic::setLoggingMsgLevel(axom::slic::message::Error)`
+   or choose a more verbose level. With error logging disabled, Klee cannot
+   intercept SLIC errors and the caller's abort policy applies.
 
 Using exceptions lets Klee return detailed feedback at the point where the invalid input is detected, 
 including the input path reported by Inlet.
@@ -152,6 +219,15 @@ Callers that read input files should catch :code:`axom::klee::KleeError` and dis
 or inspect :code:`getErrors()` when multiple verification errors are available.
 Klee may still throw standard exceptions such as :code:`std::logic_error` or :code:`std::invalid_argument`
 for programming errors or inconsistent manually constructed objects.
+
+If a callback fails, the diagnostic identifies the field, owning shape or
+named operator, and operator location. For example, calling
+:code:`error("missing offset")` in the translation callback above produces
+a message like this.
+
+.. code-block:: text
+
+    Error evaluating callback for 'translate' in shape 'part' operator 1: [Inlet] Lua function call failed: part.lua:21: missing offset
 
 Paths
 *****
@@ -225,10 +301,10 @@ will match that of the (global or per-shape) `dimensions`.
 
 Overlay Rules
 -------------
-Shapes are added to meshes in the order in which they appear in the YAML
-file. By default, each one replaces all materials that occupy the space
-specified by its geometry file. This can be overridden by using the
-:code:`replaces` and :code:`does_not_replace` properties.
+Shapes are added to meshes in the order in which they appear in the input file.
+By default, each one replaces all materials that occupy the space specified by
+its geometry file. This can be overridden by using the :code:`replaces`
+and :code:`does_not_replace` properties.
 
 .. code-block:: yaml
 
@@ -333,7 +409,7 @@ Supported Operators
 The supported operators are listed below. Unless otherwise specified,
 the only difference between the 2D and 3D versions are that whenever points
 or vectors are expected, the points and vectors must be of the dimensionality
-specified by the shape file.
+specified by the Klee input.
 
 Operators take the form of :code:`operator_name: value`, where
 :code:`operator_name` is the name of the operator, and
@@ -358,7 +434,7 @@ Operators may also have additional required or optional parameters.
   :value: an angle, in degrees by which the shape will be rotated
     counterclockwise.
   :additional required parameters:
-    :axis: (3D only) the axis of rotation
+    :axis: (3D only) the nonzero axis of rotation
   :optional arguments:
     :center: a point specifying the center of rotation
   :example:
@@ -480,6 +556,10 @@ object. This is a list where each entry has the following values:
   last operator is specified. It is an error if the units aren't properly
   converted to `end_units` after applying all operations.
 
+Lua named operators accept the same callback fields as shape operators.
+Klee constructs them before shapes and shares the resulting operators through :code:`ref`.
+Their callbacks cannot depend on the shape that later uses them.
+
 The example below demonstrates how to create and then use a named operator.
 Notice how we can use multiple :code:`ref` entries in the list of
 operators and we can intermix these with other operators as needed.
@@ -545,7 +625,8 @@ the transformation was defined when you use it.
 
 In addition to using :code:`ref` in an individual shape's operators, you
 can also use it in other named operators. The only restriction is that it
-be defined in the list before it is used.
+be defined in the list before it is used. For Lua input, this restriction also
+applies when a :code:`ref` callback returns the operator name.
 
 .. code-block:: yaml
 
