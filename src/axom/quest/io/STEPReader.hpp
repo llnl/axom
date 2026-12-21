@@ -61,32 +61,38 @@ public:
   /// Returns the file's length unit, or an empty string if this rank has no BRep.
   std::string getFileUnits() const;
 
+  /*!
+   * \brief Returns one patch per source face, in face order.
+   *
+   * Skipped faces leave empty patches so later faces keep their indices.
+   * Use \c patch.getControlPoints().empty() to identify and skip these patches before evaluation.
+   */
   PatchArray& getPatchArray() { return m_patches; }
+
+  /// Returns the patches in source face order, including empty entries for skipped faces.
   const PatchArray& getPatchArray() const { return m_patches; }
 
-  /// Get the number of patches in the read file
+  /// Returns the number of patch slots, including skipped faces.
   int numPatches() const { return m_patches.size(); }
 
-  /*!
-   * \brief Returns a 0-based patch id per entry in \a getPatchArray()
-   *
-   * This id corresponds to the face index in the input STEP file enumeration.
-   * If consumers skip patches, these ids will be non-contiguous.
-   */
+  /// Returns the zero-based source face index for each entry in getPatchArray().
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
-   * \brief Returns the 0-based wire index for each extracted trimming curve
+   * \brief Returns the wire index for each trimming curve on the patch.
    *
-   * The i-th entry corresponds to `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`
-   * and stores the 0-based wire index from the input face enumeration.
+   * Wire indices start at zero on each source face. Entry \a i identifies the
+   * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
+   * The view is empty for skipped faces and invalid indices.
    */
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in u for this patch
+  /// Returns true if the converted Open Cascade spline was periodic in u before clamping.
+  /// Returns false for skipped faces.
   bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in v for this patch
+  /// Returns true if the converted Open Cascade spline was periodic in v before clamping.
+  /// Returns false for skipped faces.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
   /// Returns patch and trim statistics, or an empty string if this rank has no BRep.
