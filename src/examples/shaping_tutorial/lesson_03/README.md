@@ -306,6 +306,25 @@ Run the validator from the standalone tutorial build directory.
 ./bin/lesson_03_klee_operators_and_validation ../lesson_03/ice_cream.lua
 ```
 
+#### Supply values and callbacks at runtime
+
+You can split the same example into two files.
+[`ice_cream_initialization.lua`](ice_cream_initialization.lua) returns a table
+with the dimension, the three heights, and the functions `offset` and `scoop_scale`.
+Klee runs this file first and makes the table entries available as globals
+in [`ice_cream_initialized.lua`](ice_cream_initialized.lua).
+The deck can reassign these globals. The scale callback still has access to
+the initialization file's local `scoop_radius`.
+
+Run the validator from the same directory. You should see the same four
+shapes and replacement rules as in the self-contained example.
+
+```bash
+./bin/lesson_03_klee_operators_and_validation \
+  ../lesson_03/ice_cream_initialized.lua \
+  --initialization-file ../lesson_03/ice_cream_initialization.lua
+```
+
 ### Replacement Rules
 Replacement rules give users some extra control in how shapes get overlaid. By default, a new shape of a given material will replace all other shapes.
 
@@ -411,11 +430,30 @@ and then prints out details about the geometric setup.
 
 ### Load and validate the Klee input
 
+The validator passes the Lua source and its filename to Klee.
+The filename identifies the chunk in error messages.
+Without `--initialization-file`, the options stay empty
+and Klee reads the YAML or Lua file as usual.
+
 ```cpp
 axom::klee::ShapeSet shapeSet;
 try
 {
-  shapeSet = axom::klee::readShapeSet(inputFilename);
+  axom::klee::LuaInputOptions options;
+  if(!luaInitializationFilename.empty())
+  {
+    std::ifstream stream {luaInitializationFilename};
+    if(!stream)
+    {
+      throw axom::klee::KleeError(
+        {axom::Path {luaInitializationFilename}, "Could not read Lua initialization file"});
+    }
+
+    options.initialization = axom::klee::LuaInitializationChunk {
+      std::string {std::istreambuf_iterator<char> {stream}, {}},
+      luaInitializationFilename};
+  }
+  shapeSet = axom::klee::readShapeSet(inputFilename, options);
 }
 catch(const axom::klee::KleeError& error)
 {

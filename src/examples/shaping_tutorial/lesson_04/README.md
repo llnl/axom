@@ -486,6 +486,28 @@ ring as in the YAML example.
   -m ../src/examples/shaping_tutorial/lesson_04/circle_input.lua
 ```
 
+#### Change the radii at runtime
+
+Use `--lua-init-file` to supply the radii separately from the shape definitions.
+[`circles_initialization.lua`](circles_initialization.lua) returns a table with
+`outer_radius = 4.0` and `inner_radius_mm = 20.0`. The scale callbacks in
+[`circles_initialized.lua`](circles_initialized.lua) read these globals.
+After unit conversion, the steel ring extends from 2 cm to 4 cm on the same mesh.
+
+```bash
+./bin/shaping_tutorial_lesson_04_quest_sampling_shaper \
+  -k ../src/examples/shaping_tutorial/lesson_04/circles_initialized.lua \
+  -m ../src/examples/shaping_tutorial/lesson_04/circle_input.lua \
+  --lua-init-file ../src/examples/shaping_tutorial/lesson_04/circles_initialization.lua
+```
+
+The initialization file applies only to the Klee deck (`-k`).
+The mesh metadata (`-m`) can still use either format.
+Pairing `--lua-init-file` with a YAML Klee deck produces a validation error.
+
+On Windows, use forward slashes in the path passed to `-k`
+so Quest can locate `unit_circle.mesh` relative to the deck.
+
 ### Ice cream example revisited
 
 Next, we return to our ice cream example from `lesson_03`.

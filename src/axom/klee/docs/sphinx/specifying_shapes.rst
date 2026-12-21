@@ -123,8 +123,9 @@ the translation has two or three components depending on :code:`dim`.
       }
     }
 
-Use :code:`local` for helper functions and constants. Klee checks global names
-against its input schema.
+Use :code:`local` for helper functions and constants defined in the deck.
+Klee checks global names against its input schema, preloaded globals,
+and names explicitly exported by the initialization chunk.
 
 Operator callbacks
 ^^^^^^^^^^^^^^^^^^
@@ -180,6 +181,78 @@ starting at one and no other entries. The component count must match the
 operator's input dimension.
 For uniform scaling in Lua, use a one-entry table such as :code:`{2.0}`.
 Returning the number :code:`2.0` alone is invalid.
+
+Lua initialization
+^^^^^^^^^^^^^^^^^^
+Use :code:`axom::klee::LuaInputOptions` to supply values and helper functions
+from the calling application. Each call to :code:`readShapeSet` runs the
+initialization chunk once before evaluating the Lua deck. The chunk must
+return a table whose entries become mutable globals in the deck.
+
+The following example exports a dimension and a callback that captures
+the local variable :code:`lift`. The optional label :code:`runtime_initialization`
+identifies the chunk in error messages.
+
+.. code-block:: c++
+
+    axom::klee::LuaInputOptions options;
+    options.initialization = axom::klee::LuaInitializationChunk {
+      R"(
+        local lift = 3.0
+
+        return {
+          dimensions = 3,
+          offset = function() return {0.0, lift, 0.0} end
+        }
+      )",
+      "runtime_initialization"
+    };
+    auto shapeSet = axom::klee::readShapeSet("shape.lua", options);
+
+The file :code:`shape.lua` can now use :code:`offset` directly as a translation
+callback. The chunk supplies :code:`dimensions`, so the deck can omit it.
+
+.. code-block:: lua
+
+    shapes = {
+      {
+        name = "part",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "part.stl",
+          units = "cm",
+          operators = {
+            { translate = offset }
+          }
+        }
+      }
+    }
+
+This example translates the part by 3 cm along the y-axis.
+The deck can reassign exported globals and modify exported tables.
+Assigning a global in the chunk, even through :code:`_G`,
+leaves it private to the chunk unless the chunk exports it.
+Exported functions retain access to the chunk's local variables and environment.
+
+Export names must be ASCII Lua identifiers. Lua keywords and preloaded
+globals such as :code:`math`, :code:`package`, and :code:`Vector` are reserved.
+Exported values keep their Lua types, including integers and userdata
+such as :code:`Vector.new(1, 2)`, even inside tables. Klee validates field
+values and callback results as usual.
+
+For streams, pass :code:`axom::klee::InputFormat::Lua` before the options.
+Supplying an initialization chunk for YAML input raises :code:`KleeError`.
+
+.. warning::
+
+   Only use trusted chunks and decks. The chunk runs in a separate environment,
+   but both environments share preloaded objects. Assigning :code:`math = {}`
+   in the chunk changes only its own binding. Assigning :code:`math.x = 1`
+   changes the table visible to the deck. See :ref:`Inlet's Lua input warning <inlet_readers_label>`.
+
+Each read starts with fresh Lua state. If every MPI rank must produce the same shapes,
+supply the same chunk and deck on every rank and ensure both evaluate deterministically.
 
 Error reporting
 ***************

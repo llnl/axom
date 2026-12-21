@@ -30,6 +30,8 @@ using klee::Dimensions;
 using klee::InputFormat;
 using klee::KleeError;
 using klee::LengthUnit;
+using klee::LuaInitializationChunk;
+using klee::LuaInputOptions;
 using klee::Rotation;
 using klee::Scale;
 using klee::ShapeSet;
@@ -58,6 +60,14 @@ ShapeSet readShapeSetFromString(const std::string& input, InputFormat format)
 {
   std::istringstream istream(input);
   return klee::readShapeSet(istream, format);
+}
+
+ShapeSet readShapeSetFromString(const std::string& input,
+                                InputFormat format,
+                                const LuaInputOptions& options)
+{
+  std::istringstream istream(input);
+  return klee::readShapeSet(istream, format, options);
 }
 
 #ifdef AXOM_USE_LUA
@@ -540,6 +550,42 @@ TEST(IOTest, readShapeSet_streamDefaultsToYaml)
   }
 }
 
+TEST(IOTest, readShapeSet_yamlAcceptsEmptyLuaOptions)
+{
+  const std::string deck = "dimensions: 2\nshapes: []";
+  const LuaInputOptions options {};
+  EXPECT_EQ(Dimensions::Two,
+            readShapeSetFromString(deck, InputFormat::YAML, options).getDimensions());
+
+  axom::utilities::filesystem::TempFile input {"emptyOptions", "yaml"};
+  input.write(deck);
+  const auto shapeSet = klee::readShapeSet(input.getPath(), options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  EXPECT_EQ(input.getPath(), shapeSet.getPath());
+}
+
+TEST(IOTest, readShapeSet_yamlRejectsLuaInitialization)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dimensions = 2}"};
+
+  try
+  {
+    readShapeSetFromString(R"(
+      dimensions: 2
+      shapes: []
+    )",
+                           InputFormat::YAML,
+                           options);
+    FAIL() << "Should have thrown";
+  }
+  catch(const KleeError& err)
+  {
+    EXPECT_THAT(err.what(), HasSubstr("Lua initialization"));
+    EXPECT_THAT(err.what(), HasSubstr("Lua input decks"));
+  }
+}
+
 #ifndef AXOM_USE_LUA
 TEST(IOTest, readShapeSet_luaUnavailableDiagnostic)
 {
@@ -636,10 +682,14 @@ TEST(IOTest, readShapeSet_explicitLuaOverridesFileExtension)
 {
   axom::utilities::filesystem::TempFile input {"explicitLua", "yaml"};
   input.write(R"(
-    dimensions = 2
+    dimensions = dimensions or 3
     shapes = {})");
 
-  auto shapeSet = klee::readShapeSet(input.getPath(), InputFormat::Lua);
+  EXPECT_EQ(Dimensions::Three, klee::readShapeSet(input.getPath(), InputFormat::Lua).getDimensions());
+
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dimensions = 2}"};
+  auto shapeSet = klee::readShapeSet(input.getPath(), InputFormat::Lua, options);
   EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
   EXPECT_EQ(input.getPath(), shapeSet.getPath());
 }
@@ -661,6 +711,18 @@ TEST(IOTest, readShapeSet_luaFileCallbackErrorIncludesContext)
     EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
     EXPECT_THAT(error.what(), HasSubstr("file callback failure"));
   }
+}
+
+TEST(IOTest, readShapeSet_inferredLuaAcceptsInitializationOptions)
+{
+  axom::utilities::filesystem::TempFile input {"inferredLua", "lua"};
+  input.write("shapes = {}");
+
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dimensions = 2}"};
+  auto shapeSet = klee::readShapeSet(input.getPath(), options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  EXPECT_EQ(input.getPath(), shapeSet.getPath());
 }
 
 TEST(IOTest, readShapeSet_malformedLuaReportsParseFailure)
@@ -702,6 +764,475 @@ TEST(IOTest, readShapeSet_luaStreamMinimalShapeList)
   EXPECT_EQ("test_format", shape.getGeometry().getFormat());
   EXPECT_EQ("path/to/file.format", shape.getGeometry().getPath());
   EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+}
+
+TEST(IOTest, readShapeSet_luaInitializationProvidesDimensionAndOperator)
+{
+  LuaInitializationChunk initialization {R"(
+    local dim = 2
+    local lift = 3.0
+
+    return {
+      dimensions = dim,
+      shape_suffix = "2d",
+      lift = lift,
+      enabled = true
+    }
+  )",
+                                         "runtime_initialization"};
+  LuaInputOptions options;
+  options.initialization = initialization;
+
+  auto shapeSet = readShapeSetFromString(R"(
+    local function shape_path()
+      return "part_" .. shape_suffix .. ".stl"
+    end
+
+    shapes = {
+      {
+        name = "controlled",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = enabled and shape_path() or "disabled.stl",
+          units = "cm",
+          operators = {
+            { translate = (dimensions == 2) and {1.0, lift} or {1.0, 0.0, lift} }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua,
+                                         options);
+
+  ASSERT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  ASSERT_EQ(1u, shapeSet.getShapes().size());
+  const auto& geometry = shapeSet.getShapes()[0].getGeometry();
+  EXPECT_EQ("part_2d.stl", geometry.getPath());
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(geometry.getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(1u, composite->getOperators().size());
+  auto translation = std::dynamic_pointer_cast<const Translation>(composite->getOperators()[0]);
+  ASSERT_TRUE(translation);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1.0, 3.0, 0.0}));
+}
+
+TEST(IOTest, readShapeSet_luaInitializationExportsMutableGlobals)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    return {
+      dimensions = 2,
+      settings = {
+        lift = 3.0
+      }
+    }
+  )"};
+
+  auto shapeSet = readShapeSetFromString(R"(
+    assert(dimensions == 2 and settings.lift == 3.0)
+    dimensions = 3
+    settings.lift = 7.0
+
+    shapes = {
+      {
+        name = "overridden",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "part.stl",
+          units = "cm",
+          operators = {
+            { translate = {1.0, 2.0, settings.lift} }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua,
+                                         options);
+
+  ASSERT_EQ(Dimensions::Three, shapeSet.getDimensions());
+  ASSERT_EQ(1u, shapeSet.getShapes().size());
+  const auto& geometry = shapeSet.getShapes()[0].getGeometry();
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(geometry.getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(1u, composite->getOperators().size());
+  auto translation = std::dynamic_pointer_cast<const Translation>(composite->getOperators()[0]);
+  ASSERT_TRUE(translation);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1.0, 2.0, 7.0}));
+}
+
+TEST(IOTest, readShapeSet_luaInitializationExportsVectorValues)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    return {
+      offset = Vector.new(1, 2),
+      settings = {offset = Vector.new(3, 4)}
+    }
+  )"};
+
+  auto shapeSet = readShapeSetFromString(R"(
+    assert(type(offset) == "userdata" and type(settings.offset) == "userdata")
+    dimensions = 2
+    shapes = {
+      {
+        name = "vector_exports",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "part.stl",
+          units = "cm",
+          operators = {
+            { translate = function() return offset end },
+            { translate = function() return settings.offset end }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua,
+                                         options);
+
+  ASSERT_EQ(1u, shapeSet.getShapes().size());
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(
+    shapeSet.getShapes()[0].getGeometry().getGeometryOperator());
+  ASSERT_TRUE(composite);
+  const std::array<Vector3D, 2> expectedOffsets {{{1, 2, 0}, {3, 4, 0}}};
+  ASSERT_EQ(expectedOffsets.size(), composite->getOperators().size());
+  for(std::size_t i = 0; i < expectedOffsets.size(); ++i)
+  {
+    SCOPED_TRACE(i);
+    auto translation = std::dynamic_pointer_cast<const Translation>(composite->getOperators()[i]);
+    ASSERT_TRUE(translation);
+    EXPECT_THAT(translation->getOffset(), AlmostEqVector(expectedOffsets[i]));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationExportsCyclicHelper)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    local settings = {dim = 2}
+    settings.self = settings
+    return {settings = settings}
+  )"};
+
+  const auto shapeSet = readShapeSetFromString(R"(
+    assert(settings.self == settings)
+    dimensions = settings.self.dim
+    shapes = {}
+  )",
+                                               InputFormat::Lua,
+                                               options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  EXPECT_TRUE(shapeSet.getShapes().empty());
+}
+
+TEST(IOTest, readShapeSet_luaInitializationIsolatesUnexportedGlobals)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    unexported_value = "private"
+    _G.also_unexported = "private"
+    math = {sqrt = function() return -1 end}
+    return {exported_value = 2}
+  )"};
+
+  const auto shapeSet = readShapeSetFromString(R"(
+    assert(unexported_value == nil and also_unexported == nil)
+    assert(math.sqrt(9) == 3)
+    dimensions = exported_value
+    shapes = {}
+  )",
+                                               InputFormat::Lua,
+                                               options);
+
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+}
+
+TEST(IOTest, readShapeSet_luaInitializationCannotSetSchemaGlobalsWithoutExporting)
+{
+  for(const char* source : {"dimensions = 2; return {}", "_G.dimensions = 2; return {}"})
+  {
+    SCOPED_TRACE(source);
+    LuaInputOptions options;
+    options.initialization = LuaInitializationChunk {source};
+    try
+    {
+      readShapeSetFromString("shapes = {}", InputFormat::Lua, options);
+      FAIL() << "Expected missing dimensions";
+    }
+    catch(const KleeError& err)
+    {
+      EXPECT_THAT(err.what(), HasSubstr("dimensions"));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationClosureRetainsEnvironment)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    local base_offset = 1.5
+    private_offset = 3.5
+
+    return {
+      dimensions = 2,
+      offset = function()
+        return {base_offset, private_offset}
+      end
+    }
+  )"};
+
+  auto shapeSet = readShapeSetFromString(R"(
+    assert(base_offset == nil and private_offset == nil)
+    shapes = {
+      {
+        name = "closure",
+        material = "steel",
+        geometry = {
+          format = "stl",
+          path = "closure.stl",
+          units = "cm",
+          operators = {
+            { translate = offset }
+          }
+        }
+      }
+    }
+  )",
+                                         InputFormat::Lua,
+                                         options);
+
+  ASSERT_EQ(1u, shapeSet.getShapes().size());
+  const auto& geometry = shapeSet.getShapes()[0].getGeometry();
+  auto composite = std::dynamic_pointer_cast<const CompositeOperator>(geometry.getGeometryOperator());
+  ASSERT_TRUE(composite);
+  ASSERT_EQ(1u, composite->getOperators().size());
+  auto translation = std::dynamic_pointer_cast<const Translation>(composite->getOperators()[0]);
+  ASSERT_TRUE(translation);
+  EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1.5, 3.5, 0.0}));
+}
+
+TEST(IOTest, readShapeSet_luaInitializationCallbackErrorIncludesLabel)
+{
+  LuaInputOptions options;
+  options.initialization =
+    LuaInitializationChunk {"return {angle = function() error('bad angle') end}", "rotation.lua"};
+
+  try
+  {
+    readShapeSetFromString(makeLuaRotationCallbackInput("rotate = angle, axis = {0, 0, 1}"),
+                           InputFormat::Lua,
+                           options);
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+    EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+    EXPECT_THAT(error.what(), HasSubstr("rotation.lua"));
+    EXPECT_THAT(error.what(), HasSubstr("bad angle"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationHelperErrorUsesDefaultLabel)
+{
+  LuaInputOptions options;
+  options.initialization =
+    LuaInitializationChunk {"return {dim = function() error('missing dimension') end}", ""};
+
+  try
+  {
+    readShapeSetFromString("dimensions = dim(); shapes = {}", InputFormat::Lua, options);
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ(axom::Path {"<stream>"}, error.getErrors()[0].path);
+    EXPECT_THAT(error.what(), HasSubstr("<lua initialization>"));
+    EXPECT_THAT(error.what(), HasSubstr("missing dimension"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationPreservesLuaInteger)
+{
+  // 2^53 + 1 loses precision if a Lua integer passes through a C++ double.
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {exact_integer = 9007199254740993}"};
+
+  const auto shapeSet = readShapeSetFromString(R"(
+    assert(exact_integer == 9007199254740993)
+    dimensions = 2
+    shapes = {}
+  )",
+                                               InputFormat::Lua,
+                                               options);
+
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+}
+
+TEST(IOTest, readShapeSet_luaInitializationIsolationIsShallow)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {R"(
+    math.initialization_count = (math.initialization_count or 0) + 1
+    return {}
+  )"};
+
+  // The chunk and deck share math, but each read starts with fresh Lua state.
+  for(int i = 0; i < 2; ++i)
+  {
+    SCOPED_TRACE(i);
+    const auto shapeSet = readShapeSetFromString(R"(
+      assert(math.initialization_count == 1)
+      dimensions = 2
+      shapes = {}
+    )",
+                                                 InputFormat::Lua,
+                                                 options);
+    EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidChunks)
+{
+  struct FailureCase
+  {
+    const char* source;
+    const char* expectedMessage;
+  };
+  const std::array<FailureCase, 8> cases {{
+    {"", "empty"},
+    {"return {", "syntax error"},
+    {"error('initialization boom')", "initialization boom"},
+    {"error({})", "runtime error"},
+    {"local value = 2", "must return a table"},
+    {"return 2", "must return a table"},
+    {"return Vector.new(1, 2)", "must return a table"},
+    {"return {[1] = 2}", "string keys"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.source);
+    LuaInputOptions options;
+    options.initialization = LuaInitializationChunk {testCase.source, "init.lua"};
+    try
+    {
+      readShapeSetFromString("dimensions = 2; shapes = {}", InputFormat::Lua, options);
+      FAIL() << "Expected initialization to fail";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(axom::Path {"init.lua"}, err.getErrors()[0].path);
+      EXPECT_THAT(err.what(), HasSubstr("init.lua"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationAcceptsUnderscoresAndDigits)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {_shape_dim2 = 2}"};
+
+  const auto shapeSet =
+    readShapeSetFromString("dimensions = _shape_dim2; shapes = {}", InputFormat::Lua, options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+}
+
+TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidExportNames)
+{
+  struct FailureCase
+  {
+    const char* name;
+    const char* expectedMessage;
+  };
+  const std::array<FailureCase, 7> cases {{
+    {"", "Lua identifiers"},
+    {"shape-dim", "Lua identifiers"},
+    {"2dim", "Lua identifiers"},
+    {"function", "Reserved Lua keywords"},
+    {"math", "conflicts with an existing Lua global"},
+    {"Vector", "conflicts with an existing Lua global"},
+    {"_G", "conflicts with an existing Lua global"},
+  }};
+
+  for(const auto& testCase : cases)
+  {
+    SCOPED_TRACE(testCase.name);
+    const std::string source = std::string {"return {['"} + testCase.name + "'] = 2}";
+    LuaInputOptions options;
+    options.initialization = LuaInitializationChunk {source, "init.lua"};
+    try
+    {
+      readShapeSetFromString("dimensions = 2; shapes = {}", InputFormat::Lua, options);
+      FAIL() << "Expected invalid export name";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(axom::Path {std::string {"init.lua/"} + testCase.name}, err.getErrors()[0].path);
+      EXPECT_THAT(err.what(), HasSubstr("init.lua"));
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"'"} + testCase.name + "'"));
+      EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
+    }
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationAllowsOnlyExportedHelperNames)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dim = 2}"};
+  try
+  {
+    readShapeSetFromString("dimensions = dim; extra = dim; shapes = {}", InputFormat::Lua, options);
+    FAIL() << "Expected an unexpected global";
+  }
+  catch(const KleeError& err)
+  {
+    ASSERT_EQ(1u, err.getErrors().size());
+    EXPECT_EQ(axom::Path {"extra"}, err.getErrors()[0].path);
+    EXPECT_THAT(err.what(), HasSubstr("Unexpected global variable 'extra'"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationScopesAllowedGlobalsToOneRead)
+{
+  // Both reads define a valid deck, but only initialization permits the global dim.
+  const std::string deck = "dim = dim or 3; dimensions = dim; shapes = {}";
+  axom::utilities::filesystem::TempFile input {"allowedGlobals", "lua"};
+  input.write(deck);
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {dim = 2}"};
+
+  for(bool fromFile : {false, true})
+  {
+    SCOPED_TRACE(fromFile ? "file" : "stream");
+    const auto read = [&](const LuaInputOptions& opts) {
+      return fromFile ? klee::readShapeSet(input.getPath(), opts)
+                      : readShapeSetFromString(deck, InputFormat::Lua, opts);
+    };
+    EXPECT_EQ(Dimensions::Two, read(options).getDimensions());
+    try
+    {
+      read(LuaInputOptions {});
+      FAIL() << "Expected an unexpected global";
+    }
+    catch(const KleeError& err)
+    {
+      ASSERT_EQ(1u, err.getErrors().size());
+      EXPECT_EQ(axom::Path {"dim"}, err.getErrors()[0].path);
+      EXPECT_THAT(err.what(), HasSubstr("Unexpected global variable 'dim'"));
+    }
+  }
 }
 
 TEST(IOTest, readShapeSet_luaFileExtension)

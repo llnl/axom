@@ -22,6 +22,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <vector>
 #include <unordered_map>
@@ -142,9 +143,13 @@ int main(int argc, char** argv)
   // CLI
   axom::CLI::App app {"Klee Input Validator and Summary"};
   std::string inputFilename;
+  std::string luaInitializationFilename;
   app.add_option("input", inputFilename)
     ->description("Klee input file")
     ->required()
+    ->check(axom::CLI::ExistingFile);
+  app.add_option("--initialization-file", luaInitializationFilename)
+    ->description("Path to a Lua file that returns a table of globals for the Lua deck")
     ->check(axom::CLI::ExistingFile);
 
   CLI11_PARSE(app, argc, argv);
@@ -153,7 +158,21 @@ int main(int argc, char** argv)
   axom::klee::ShapeSet shapeSet;
   try
   {
-    shapeSet = axom::klee::readShapeSet(inputFilename);
+    axom::klee::LuaInputOptions options;
+    if(!luaInitializationFilename.empty())
+    {
+      std::ifstream stream {luaInitializationFilename};
+      if(!stream)
+      {
+        throw axom::klee::KleeError(
+          {axom::Path {luaInitializationFilename}, "Could not read Lua initialization file"});
+      }
+
+      options.initialization = axom::klee::LuaInitializationChunk {
+        std::string {std::istreambuf_iterator<char> {stream}, {}},
+        luaInitializationFilename};
+    }
+    shapeSet = axom::klee::readShapeSet(inputFilename, options);
   }
   catch(const axom::klee::KleeError& error)
   {
