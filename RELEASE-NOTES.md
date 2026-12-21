@@ -55,6 +55,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Klee: Adds zero-argument Lua callbacks for supported geometry-operator fields, including translation,
   rotation, scaling, slicing, unit conversion, and named-operator references. Klee evaluates callbacks
   once per field during parsing and validates their results like concrete values.
+- Klee: Adds `LuaInputOptions` for initializing Lua decks with values and helper functions.
+  Its initialization chunk returns a table of globals for the deck.
 
 ### Removed
 
