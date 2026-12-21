@@ -494,8 +494,8 @@ public:
           {chunkPath, chunkMessage(axom::fmt::format("Failed to evaluate chunk: {}", err.what()))});
       }
 
-      axom::sol::optional<axom::sol::table> tableOption = result;
-      if(!tableOption)
+      // Sol also accepts userdata as a table, but Lua table iteration requires a real table.
+      if(result.return_count() == 0 || result.get_type() != axom::sol::type::table)
       {
         throw KleeError({chunkPath, chunkMessage("Chunk must return a table of exported globals.")});
       }
@@ -503,7 +503,8 @@ public:
       std::unordered_set<std::string> exportedNames;
       auto exportPath = [&](const std::string& name) { return Path::join({chunkPath, Path {name}}); };
 
-      for(const auto& entry : tableOption.value())
+      const auto exports = result.get<axom::sol::table>();
+      for(const auto& entry : exports)
       {
         if(entry.first.get_type() != axom::sol::type::string)
         {

@@ -1050,12 +1050,13 @@ TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidChunks)
     const char* source;
     const char* expectedMessage;
   };
-  const std::array<FailureCase, 6> cases {{
+  const std::array<FailureCase, 7> cases {{
     {"", "empty"},
     {"return {", "Failed to evaluate"},
     {"error('initialization boom')", "initialization boom"},
     {"local value = 2", "must return a table"},
     {"return 2", "must return a table"},
+    {"return Vector.new(1, 2)", "must return a table"},
     {"return {[1] = 2}", "string keys"},
   }};
 
