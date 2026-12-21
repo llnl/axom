@@ -47,7 +47,9 @@
   #error Shaping functionality requires Axom to be configured with Conduit and MFEM
 #endif
 
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -307,6 +309,7 @@ int main(int argc, char** argv)
   axom::CLI::App app {"Shaping pipeline using separate Inlet mesh metadata and Klee shapes"};
   std::string inputFilename;
   std::string kleeFilename;
+  std::string luaInitializationFilename;
   bool verbose = false;
 
   const std::vector<std::string> supported_extensions = []() {
@@ -340,6 +343,9 @@ int main(int argc, char** argv)
   app.add_option("-k,--klee_file", kleeFilename)
     ->description(axom::fmt::format("Klee input file; supported formats: {}", supported_extensions))
     ->required()
+    ->check(axom::CLI::ExistingFile);
+  app.add_option("--lua-init-file", luaInitializationFilename)
+    ->description("Path to a Lua file that returns a table of globals for the Lua deck")
     ->check(axom::CLI::ExistingFile);
   app.add_flag("-v,--verbose", verbose)->description("Enable verbose (debug) logging");
 
@@ -413,7 +419,21 @@ int main(int argc, char** argv)
   klee::ShapeSet shapeSet;
   try
   {
-    shapeSet = klee::readShapeSet(kleeFilename);
+    klee::LuaInputOptions options;
+    if(!luaInitializationFilename.empty())
+    {
+      std::ifstream stream {luaInitializationFilename};
+      if(!stream)
+      {
+        throw klee::KleeError(
+          {axom::Path {luaInitializationFilename}, "Could not read Lua initialization file"});
+      }
+
+      options.initialization =
+        klee::LuaInitializationChunk {std::string {std::istreambuf_iterator<char> {stream}, {}},
+                                      luaInitializationFilename};
+    }
+    shapeSet = klee::readShapeSet(kleeFilename, options);
   }
   catch(klee::KleeError& error)
   {
