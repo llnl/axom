@@ -18,14 +18,17 @@
 #include "axom/slic.hpp"
 #ifdef AXOM_USE_LUA
   #include "axom/inlet/LuaReader.hpp"
+  #include "axom/sol.hpp"
 #endif
 
+#include <algorithm>
 #include <exception>
 #include <functional>
 #include <iterator>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -98,8 +101,8 @@ private:
 };
 
 // Because we can't have context-aware validation when extracting the
-// data from Inlet, we need a set of structs that parallels the real
-// classes. These are used to do some basic validation, and then we convert
+// data from Inlet, we need a set of structs that parallels the real classes.
+// These are used to do some basic validation, and then we convert
 // them to the real classes, doing more thorough validation.
 
 struct GeometryData
@@ -414,22 +417,175 @@ InputFormat inferInputFormat(const std::string& filePath)
                        extension)});
 }
 
+#ifdef AXOM_USE_LUA
+/// Return whether the name is a reserved Lua keyword.
+bool isLuaKeyword(const std::string& name)
+{
+  static const std::unordered_set<std::string> keywords {
+    "and",      "break",  "do",   "else", "elseif", "end",   "false", "for",
+    "function", "goto",   "if",   "in",   "local",  "nil",   "not",   "or",
+    "repeat",   "return", "then", "true", "until",  "while",
+  };
+  return keywords.find(name) != keywords.end();
+}
+
+/// Check the ASCII spelling of an identifier. Keywords are diagnosed separately.
+bool isLuaIdentifier(const std::string& name)
+{
+  const auto isNameStart = [](char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';
+  };
+  return !name.empty() && isNameStart(name.front()) &&
+    std::all_of(name.begin() + 1, name.end(), [&](char ch) {
+      return isNameStart(ch) || (ch >= '0' && ch <= '9');
+    });
+}
+
+class KleeLuaReader : public inlet::LuaReader
+{
+  /// Return the current top-level Lua global names.
+  std::unordered_set<std::string> topLevelGlobalNames()
+  {
+    std::unordered_set<std::string> names;
+    auto lua = solState();
+    for(const auto& entry : lua->globals())
+    {
+      if(entry.first.get_type() == axom::sol::type::string)
+      {
+        names.insert(entry.first.as<std::string>());
+      }
+    }
+    return names;
+  }
+
+public:
+  /**
+   * Evaluate an initialization chunk and install its exported values as globals.
+   *
+   * \param initialization the source and diagnostic label for the chunk
+   * \return the names exported by the chunk
+   * \throws KleeError if evaluation fails or the returned exports are invalid
+   */
+  std::unordered_set<std::string> applyInitializationChunk(const LuaInitializationChunk& initialization)
+  {
+    auto lua = solState();
+    const std::string chunkName =
+      initialization.label.empty() ? "<lua initialization>" : initialization.label;
+    const auto chunkPath = Path {chunkName};
+    const auto chunkMessage = [&](const std::string& message) {
+      return axom::fmt::format("Klee Lua initialization chunk '{}': {}", chunkName, message);
+    };
+    if(initialization.source.empty())
+    {
+      throw KleeError({chunkPath, chunkMessage("Chunk is empty.")});
+    }
+
+    try
+    {
+      const auto reservedNames = topLevelGlobalNames();
+      // Isolate global assignments while sharing the preloaded Lua libraries.
+      axom::sol::environment initializationEnvironment {*lua, axom::sol::create, lua->globals()};
+      initializationEnvironment["_G"] = initializationEnvironment;
+      auto result = lua->script(initialization.source, initializationEnvironment);
+      if(!result.valid())
+      {
+        axom::sol::error err = result;
+        throw KleeError(
+          {chunkPath, chunkMessage(axom::fmt::format("Failed to evaluate chunk: {}", err.what()))});
+      }
+
+      axom::sol::optional<axom::sol::table> tableOption = result;
+      if(!tableOption)
+      {
+        throw KleeError({chunkPath, chunkMessage("Chunk must return a table of exported globals.")});
+      }
+
+      std::unordered_set<std::string> exportedNames;
+      auto exportPath = [&](const std::string& name) { return Path::join({chunkPath, Path {name}}); };
+
+      for(const auto& entry : tableOption.value())
+      {
+        if(entry.first.get_type() != axom::sol::type::string)
+        {
+          throw KleeError({chunkPath, chunkMessage("Export table must contain only string keys.")});
+        }
+
+        const std::string name = entry.first.as<std::string>();
+        const bool keyword = isLuaKeyword(name);
+        if(keyword || !isLuaIdentifier(name))
+        {
+          const auto reason = keyword
+            ? "Reserved Lua keywords cannot be used as exported global names."
+            : "Exported global names must be Lua identifiers.";
+          throw KleeError(
+            {exportPath(name),
+             chunkMessage(
+               axom::fmt::format("Invalid exported Lua global name '{}'. {}", name, reason))});
+        }
+        if(reservedNames.find(name) != reservedNames.end())
+        {
+          throw KleeError({exportPath(name),
+                           chunkMessage(axom::fmt::format(
+                             "Exported Lua global name '{}' conflicts with an existing Lua global.",
+                             name))});
+        }
+        // Preserve the original Lua representation. In particular, copying a
+        // Lua integer through a C++ double can silently lose precision.
+        (*lua)[name] = entry.second;
+        exportedNames.insert(name);
+      }
+
+      return exportedNames;
+    }
+    catch(const KleeError&)
+    {
+      throw;
+    }
+    catch(const std::exception& ex)
+    {
+      throw KleeError(
+        {chunkPath, chunkMessage(axom::fmt::format("Failed to evaluate chunk: {}", ex.what()))});
+    }
+  }
+};
+#endif
+
 /**
  * Create an Inlet reader for a Klee input format.
  *
  * \param format the input file format to read
+ * \param options optional initialization for Lua input evaluation
+ * \param allowedGlobals receives external names permitted in the input
  * \return a reader for \a format
- * \throws KleeError if \a format is unsupported or Lua support was not enabled
+ * \throws KleeError if \a format is unsupported, Lua support was not enabled,
+ *         or the external Lua initialization is invalid for the selected format
  */
-std::unique_ptr<inlet::Reader> createReader(InputFormat format)
+std::unique_ptr<inlet::Reader> createReader(InputFormat format,
+                                            const LuaInputOptions& options,
+                                            std::unordered_set<std::string>& allowedGlobals)
 {
+  allowedGlobals.clear();
+  if(format != InputFormat::Lua && options.initialization)
+  {
+    throw KleeError(
+      {Path {"<unknown path>"}, "Klee Lua initialization is only supported for Lua input decks."});
+  }
+
   switch(format)
   {
   case InputFormat::YAML:
     return std::make_unique<inlet::YAMLReader>();
   case InputFormat::Lua:
 #ifdef AXOM_USE_LUA
-    return std::make_unique<inlet::LuaReader>();
+  {
+    auto reader = std::make_unique<KleeLuaReader>();
+    if(options.initialization)
+    {
+      // Permit exported names in the deck's unexpected-global check.
+      allowedGlobals = reader->applyInitializationChunk(*options.initialization);
+    }
+    return reader;
+  }
 #else
     throw KleeError(
       {Path {"<unknown path>"},
@@ -490,12 +646,20 @@ void parseOrThrow(Parse&& parse,
   }
 }
 
+/**
+ * Append errors for unexpected top-level Lua globals.
+ *
+ * \param doc the verified Inlet document
+ * \param errors receives errors for unexpected globals
+ * \param allowedGlobals caller-provided globals that are permitted in the deck
+ */
 void appendUnexpectedGlobalErrors(const inlet::Inlet& doc,
-                                  std::vector<inlet::VerificationError>& errors)
+                                  std::vector<inlet::VerificationError>& errors,
+                                  const std::unordered_set<std::string>& allowedGlobals)
 {
   for(const auto& name : doc.unexpectedNames())
   {
-    if(name.find('/') == std::string::npos)
+    if(name.find('/') == std::string::npos && allowedGlobals.find(name) == allowedGlobals.end())
     {
       errors.push_back({Path {name},
                         axom::fmt::format("Unexpected global variable '{}' in Lua input file. "
@@ -510,10 +674,13 @@ void appendUnexpectedGlobalErrors(const inlet::Inlet& doc,
  *
  * \param reader the parsed Inlet reader
  * \param format the input format used by the reader
+ * \param allowedGlobals external Lua globals permitted in the input
  * \return the parsed and verified ShapeSet
  * \throws KleeError if schema verification or semantic validation fails
  */
-ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader, InputFormat format)
+ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader,
+                                InputFormat format,
+                                const std::unordered_set<std::string>& allowedGlobals)
 {
   const bool isLuaInput = format == InputFormat::Lua;
   sidre::DataStore dataStore;
@@ -523,7 +690,7 @@ ShapeSet readShapeSetFromReader(std::unique_ptr<inlet::Reader> reader, InputForm
   bool verified = doc.verify(&errors);
   if(isLuaInput)
   {
-    appendUnexpectedGlobalErrors(doc, errors);
+    appendUnexpectedGlobalErrors(doc, errors, allowedGlobals);
     verified = verified && errors.empty();
   }
   if(!verified)
@@ -550,15 +717,21 @@ ShapeSet readShapeSet(std::istream& stream) { return readShapeSet(stream, InputF
 
 ShapeSet readShapeSet(std::istream& stream, InputFormat format)
 {
+  return readShapeSet(stream, format, LuaInputOptions {});
+}
+
+ShapeSet readShapeSet(std::istream& stream, InputFormat format, const LuaInputOptions& options)
+{
   ScopedInputErrors inputErrors {Path {"<stream>"}};
   std::string contents {std::istreambuf_iterator<char>(stream), {}};
 
-  auto reader = createReader(format);
+  std::unordered_set<std::string> allowedGlobals;
+  auto reader = createReader(format, options, allowedGlobals);
   parseOrThrow([&]() { return reader->parseString(contents); },
                format,
                Path {"<stream>"},
                "from stream");
-  return readShapeSetFromReader(std::move(reader), format);
+  return readShapeSetFromReader(std::move(reader), format, allowedGlobals);
 }
 
 ShapeSet readShapeSet(const std::string& filePath)
@@ -568,13 +741,24 @@ ShapeSet readShapeSet(const std::string& filePath)
 
 ShapeSet readShapeSet(const std::string& filePath, InputFormat format)
 {
+  return readShapeSet(filePath, format, LuaInputOptions {});
+}
+
+ShapeSet readShapeSet(const std::string& filePath, const LuaInputOptions& options)
+{
+  return readShapeSet(filePath, inferInputFormat(filePath), options);
+}
+
+ShapeSet readShapeSet(const std::string& filePath, InputFormat format, const LuaInputOptions& options)
+{
   ScopedInputErrors inputErrors {Path {filePath}};
-  auto reader = createReader(format);
+  std::unordered_set<std::string> allowedGlobals;
+  auto reader = createReader(format, options, allowedGlobals);
   parseOrThrow([&]() { return reader->parseFile(filePath); },
                format,
                Path {filePath},
                axom::fmt::format("from file '{}'", filePath));
-  auto shapeSet = readShapeSetFromReader(std::move(reader), format);
+  auto shapeSet = readShapeSetFromReader(std::move(reader), format, allowedGlobals);
   shapeSet.setPath(filePath);
   return shapeSet;
 }
