@@ -441,6 +441,46 @@ bool isLuaIdentifier(const std::string& name)
     });
 }
 
+/// Attach the chunk label and, when available, the offending export name.
+KleeError initializationError(const std::string& chunkName,
+                              const std::string& message,
+                              const std::string& exportName = {})
+{
+  return KleeError({Path::join({Path {chunkName}, Path {exportName}}),
+                    axom::fmt::format("Klee Lua initialization chunk '{}': {}", chunkName, message)});
+}
+
+/// Return the global name or throw a KleeError identifying the invalid key.
+std::string validatedExportName(const axom::sol::object& key,
+                                const std::unordered_set<std::string>& reservedNames,
+                                const std::string& chunkName)
+{
+  if(key.get_type() != axom::sol::type::string)
+  {
+    throw initializationError(chunkName, "Export table must contain only string keys.");
+  }
+
+  const auto name = key.as<std::string>();
+  const bool keyword = isLuaKeyword(name);
+  if(keyword || !isLuaIdentifier(name))
+  {
+    const auto reason = keyword ? "Reserved Lua keywords cannot be used as exported global names."
+                                : "Exported global names must be Lua identifiers.";
+    throw initializationError(
+      chunkName,
+      axom::fmt::format("Invalid exported Lua global name '{}'. {}", name, reason),
+      name);
+  }
+  if(reservedNames.find(name) != reservedNames.end())
+  {
+    throw initializationError(
+      chunkName,
+      axom::fmt::format("Exported Lua global name '{}' conflicts with an existing Lua global.", name),
+      name);
+  }
+  return name;
+}
+
 class KleeLuaReader : public inlet::LuaReader
 {
   /// Return the current top-level Lua global names.
@@ -468,88 +508,53 @@ public:
    */
   std::unordered_set<std::string> applyInitializationChunk(const LuaInitializationChunk& initialization)
   {
-    auto lua = solState();
     const std::string chunkName =
       initialization.label.empty() ? "<lua initialization>" : initialization.label;
-    const auto chunkPath = Path {chunkName};
-    const auto chunkMessage = [&](const std::string& message) {
-      return axom::fmt::format("Klee Lua initialization chunk '{}': {}", chunkName, message);
-    };
     if(initialization.source.empty())
     {
-      throw KleeError({chunkPath, chunkMessage("Chunk is empty.")});
+      throw initializationError(chunkName, "Chunk is empty.");
     }
 
-    try
+    auto lua = solState();
+    const auto reservedNames = topLevelGlobalNames();
+    // Isolate global assignments while sharing the preloaded Lua libraries.
+    axom::sol::environment initializationEnvironment {*lua, axom::sol::create, lua->globals()};
+    initializationEnvironment["_G"] = initializationEnvironment;
+
+    // Lua uses the name after '@' for source locations in exported functions.
+    auto result = lua->safe_script(initialization.source,
+                                   initializationEnvironment,
+                                   axom::sol::script_pass_on_error,
+                                   "@" + chunkName);
+    if(!result.valid())
     {
-      const auto reservedNames = topLevelGlobalNames();
-      // Isolate global assignments while sharing the preloaded Lua libraries.
-      axom::sol::environment initializationEnvironment {*lua, axom::sol::create, lua->globals()};
-      initializationEnvironment["_G"] = initializationEnvironment;
-
-      // Lua uses the name after '@' for source locations in exported functions.
-      const std::string luaChunkName = "@" + chunkName;
-      auto result = lua->script(initialization.source, initializationEnvironment, luaChunkName);
-      if(!result.valid())
-      {
-        axom::sol::error err = result;
-        throw KleeError(
-          {chunkPath, chunkMessage(axom::fmt::format("Failed to evaluate chunk: {}", err.what()))});
-      }
-
-      // Sol also accepts userdata as a table, but Lua table iteration requires a real table.
-      if(result.return_count() == 0 || result.get_type() != axom::sol::type::table)
-      {
-        throw KleeError({chunkPath, chunkMessage("Chunk must return a table of exported globals.")});
-      }
-
-      std::unordered_set<std::string> exportedNames;
-      auto exportPath = [&](const std::string& name) { return Path::join({chunkPath, Path {name}}); };
-
-      const auto exports = result.get<axom::sol::table>();
-      for(const auto& entry : exports)
-      {
-        if(entry.first.get_type() != axom::sol::type::string)
-        {
-          throw KleeError({chunkPath, chunkMessage("Export table must contain only string keys.")});
-        }
-
-        const std::string name = entry.first.as<std::string>();
-        const bool keyword = isLuaKeyword(name);
-        if(keyword || !isLuaIdentifier(name))
-        {
-          const auto reason = keyword
-            ? "Reserved Lua keywords cannot be used as exported global names."
-            : "Exported global names must be Lua identifiers.";
-          throw KleeError(
-            {exportPath(name),
-             chunkMessage(
-               axom::fmt::format("Invalid exported Lua global name '{}'. {}", name, reason))});
-        }
-        if(reservedNames.find(name) != reservedNames.end())
-        {
-          throw KleeError({exportPath(name),
-                           chunkMessage(axom::fmt::format(
-                             "Exported Lua global name '{}' conflicts with an existing Lua global.",
-                             name))});
-        }
-        // Preserve the original Lua representation. In particular, copying a
-        // Lua integer through a C++ double can silently lose precision.
-        (*lua)[name] = entry.second;
-        exportedNames.insert(name);
-      }
-
-      return exportedNames;
+      // Lua can raise any value. Only convert a string error to sol::error.
+      const std::string detail = result.get_type() == axom::sol::type::string
+        ? result.get<axom::sol::error>().what()
+        : "Lua raised a non-string error.";
+      throw initializationError(chunkName,
+                                axom::fmt::format("Failed to evaluate chunk: {} error: {}",
+                                                  axom::sol::to_string(result.status()),
+                                                  detail));
     }
-    catch(const KleeError&)
+
+    // Sol also accepts userdata as a table, but Lua table iteration requires a real table.
+    if(result.return_count() == 0 || result.get_type() != axom::sol::type::table)
     {
-      throw;
+      throw initializationError(chunkName, "Chunk must return a table of exported globals.");
     }
-    catch(const std::exception& ex)
+
+    std::unordered_set<std::string> exportedNames;
+    const auto exports = result.get<axom::sol::table>();
+    for(const auto& [key, value] : exports)
     {
-      throw KleeError(
-        {chunkPath, chunkMessage(axom::fmt::format("Failed to evaluate chunk: {}", ex.what()))});
+      const auto name = validatedExportName(key, reservedNames, chunkName);
+      // Preserve the original Lua representation.
+      // In particular, copying a Lua integer through a C++ double can silently lose precision.
+      (*lua)[name] = value;
+      exportedNames.insert(name);
     }
+    return exportedNames;
   }
 };
 #endif

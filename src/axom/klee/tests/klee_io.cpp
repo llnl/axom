@@ -1093,10 +1093,11 @@ TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidChunks)
     const char* source;
     const char* expectedMessage;
   };
-  const std::array<FailureCase, 7> cases {{
+  const std::array<FailureCase, 8> cases {{
     {"", "empty"},
-    {"return {", "Failed to evaluate"},
+    {"return {", "syntax error"},
     {"error('initialization boom')", "initialization boom"},
+    {"error({})", "runtime error"},
     {"local value = 2", "must return a table"},
     {"return 2", "must return a table"},
     {"return Vector.new(1, 2)", "must return a table"},
@@ -1123,6 +1124,16 @@ TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidChunks)
   }
 }
 
+TEST(IOTest, readShapeSet_luaInitializationAcceptsUnderscoresAndDigits)
+{
+  LuaInputOptions options;
+  options.initialization = LuaInitializationChunk {"return {_shape_dim2 = 2}"};
+
+  const auto shapeSet =
+    readShapeSetFromString("dimensions = _shape_dim2; shapes = {}", InputFormat::Lua, options);
+  EXPECT_EQ(Dimensions::Two, shapeSet.getDimensions());
+}
+
 TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidExportNames)
 {
   struct FailureCase
@@ -1130,7 +1141,8 @@ TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidExportNames)
     const char* name;
     const char* expectedMessage;
   };
-  const std::array<FailureCase, 6> cases {{
+  const std::array<FailureCase, 7> cases {{
+    {"", "Lua identifiers"},
     {"shape-dim", "Lua identifiers"},
     {"2dim", "Lua identifiers"},
     {"function", "Reserved Lua keywords"},
@@ -1155,7 +1167,7 @@ TEST(IOTest, readShapeSet_luaInitializationRejectsInvalidExportNames)
       ASSERT_EQ(1u, err.getErrors().size());
       EXPECT_EQ(axom::Path {std::string {"init.lua/"} + testCase.name}, err.getErrors()[0].path);
       EXPECT_THAT(err.what(), HasSubstr("init.lua"));
-      EXPECT_THAT(err.what(), HasSubstr(testCase.name));
+      EXPECT_THAT(err.what(), HasSubstr(std::string {"'"} + testCase.name + "'"));
       EXPECT_THAT(err.what(), HasSubstr(testCase.expectedMessage));
     }
   }
