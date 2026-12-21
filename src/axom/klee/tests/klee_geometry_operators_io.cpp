@@ -399,6 +399,17 @@ TEST(GeometryOperatorsIO, readRotation_wrongCenterDimensions)
   }
 }
 
+TEST(GeometryOperatorsIO, readRotation_3D_smallAxis)
+{
+  const TransformableGeometryProperties props {Dimensions::Three, LengthUnit::cm};
+  const auto rotation = readSingleOperator<Rotation>(props, R"(
+      rotate: 45
+      axis: [0, 1.0e-9, 0]
+    )");
+  const Rotation expected {45, Point3D {0, 0, 0}, Vector3D {0, 1, 0}, props};
+  EXPECT_THAT(rotation.toMatrix(), AlmostEqMatrix(expected.toMatrix()));
+}
+
 TEST(GeometryOperatorsIO, readRotation_3D_zeroAxis)
 {
   try
@@ -691,6 +702,16 @@ TEST(GeometryOperatorsIO, readSlice_zeroNormal)
   }
 }
 
+TEST(GeometryOperatorsIO, readSlice_zeroUp)
+{
+  EXPECT_THROW(readSingleOperator<SliceOperator>({Dimensions::Three, LengthUnit::cm}, R"(
+      slice:
+        x: 1
+        up: [0, 0, 0]
+    )"),
+               KleeError);
+}
+
 TEST(GeometryOperatorsIO, readSlice_upAndNormalNotNormal)
 {
   try
@@ -786,6 +807,23 @@ TEST(GeometryOperatorsIO, readMultiple_unknownOperator)
   }
 }
 
+TEST(GeometryOperatorsIO, readMultiple_missingOperatorNamesParameters)
+{
+  try
+  {
+    readOperators({Dimensions::Three, LengthUnit::cm}, R"(
+      - center: [1, 2, 3]
+        axis: [0, 1, 0]
+    )");
+    FAIL() << "Expected a missing operator error";
+  }
+  catch(const KleeError& error)
+  {
+    EXPECT_THAT(error.what(), HasSubstr("Invalid transformation"));
+    EXPECT_THAT(error.what(), HasSubstr("axis, center"));
+  }
+}
+
 TEST(GeometryOperatorsIO, readRef_missing)
 {
   try
@@ -849,6 +887,12 @@ CompositeOperator RefIoUnitsMismatchTest::readOperator(
       ref: op1
   )",
                                                namedOperators);
+}
+
+TEST_F(RefIoUnitsMismatchTest, incompatibleDimensions)
+{
+  // Reject the reference before adding any automatic unit conversions.
+  EXPECT_THROW(readOperator({Dimensions::Two, LengthUnit::inches}), KleeError);
 }
 
 TEST_F(RefIoUnitsMismatchTest, startUnitMismatch)

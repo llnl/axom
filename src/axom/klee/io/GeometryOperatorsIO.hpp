@@ -18,7 +18,7 @@ namespace axom::klee
 {
 class GeometryOperator;
 struct TransformableGeometryProperties;
-}
+}  // namespace axom::klee
 
 namespace axom::klee::internal
 {

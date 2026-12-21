@@ -11,13 +11,13 @@
 #include "axom/klee/Geometry.hpp"
 #include "axom/klee/GeometryOperators.hpp"
 #include "axom/klee/KleeError.hpp"
+#include "axom/primal/constants.hpp"
 
 #include "axom/fmt.hpp"
 
-#include <functional>
+#include <cmath>
+#include <set>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -26,11 +26,9 @@ namespace axom::klee::internal
 namespace
 {
 using OpPtr = CompositeOperator::OpPtr;
-using OperatorParser =
-  std::function<OpPtr(const inlet::Container&, const TransformableGeometryProperties&, const std::string&)>;
 using primal::Point3D;
 using primal::Vector3D;
-using FieldSet = std::unordered_set<std::string>;
+using FieldSet = std::set<std::string>;
 
 std::string childName(const inlet::Container& container, const std::string& name)
 {
@@ -58,14 +56,15 @@ Path fieldPath(const inlet::Container& container, char const* fieldName)
  * Prefix callback errors with the field, operator, and owning shape or named operator.
  * Leave messages for concrete values unchanged.
  */
-std::string fieldMessage(const inlet::Container& container,
-                         char const* fieldName,
-                         const std::string& ownerLabel,
-                         const std::string& message)
+KleeError fieldError(const inlet::Container& container,
+                     char const* fieldName,
+                     const std::string& ownerLabel,
+                     const std::string& message)
 {
+  const auto pathToField = fieldPath(container, fieldName);
   if(!hasCallback(container, fieldName))
   {
-    return message;
+    return KleeError({pathToField, message});
   }
 
   const Path path {container.name()};
@@ -74,7 +73,9 @@ std::string fieldMessage(const inlet::Container& container,
   const auto operatorLabel = operatorIndex.empty() ? std::string {"operator at "} + container.name()
                                                    : std::string {"operator "} + operatorIndex;
   const auto owner = ownerLabel.empty() ? operatorLabel : ownerLabel + " " + operatorLabel;
-  return axom::fmt::format("Error evaluating callback for '{}' in {}: {}", fieldName, owner, message);
+  return KleeError(
+    {pathToField,
+     axom::fmt::format("Error evaluating callback for '{}' in {}: {}", fieldName, owner, message)});
 }
 
 /// Read either form, adding the field path and owner to callback failures.
@@ -89,8 +90,7 @@ Result evaluateField(const inlet::Container& container,
   }
   catch(const KleeError& ex)
   {
-    throw KleeError(
-      {fieldPath(container, fieldName), fieldMessage(container, fieldName, ownerLabel, ex.what())});
+    throw fieldError(container, fieldName, ownerLabel, ex.what());
   }
 }
 
@@ -105,19 +105,17 @@ void checkVectorSize(const std::vector<double>& values,
   auto expectedSize = static_cast<std::size_t>(expectedDims);
   if(actualSize != expectedSize)
   {
-    throw KleeError(
-      {fieldPath(container, fieldName),
-       fieldMessage(
-         container,
-         fieldName,
-         ownerLabel,
-         fmt::format("Wrong size for {}. Expected {}. Got {}.", fieldName, expectedSize, actualSize))});
+    throw fieldError(
+      container,
+      fieldName,
+      ownerLabel,
+      fmt::format("Wrong size for {}. Expected {}. Got {}.", fieldName, expectedSize, actualSize));
   }
 }
 
 /// Read a point or vector and check its dimension before converting to \a T.
 template <typename T>
-T toArrayLike(const inlet::Container& parent,
+T readArrayAs(const inlet::Container& parent,
               char const* fieldName,
               Dimensions expectedDims,
               const std::string& ownerLabel)
@@ -129,7 +127,7 @@ T toArrayLike(const inlet::Container& parent,
 
 /// Read a point or vector, or return \a defaultValue if neither form is present.
 template <typename T>
-T toArrayLike(const inlet::Container& parent,
+T readArrayAs(const inlet::Container& parent,
               char const* fieldName,
               Dimensions expectedDims,
               const T& defaultValue,
@@ -137,53 +135,22 @@ T toArrayLike(const inlet::Container& parent,
 {
   if(parent.contains(fieldName))
   {
-    return toArrayLike<T>(parent, fieldName, expectedDims, ownerLabel);
+    return readArrayAs<T>(parent, fieldName, expectedDims, ownerLabel);
   }
   return defaultValue;
 }
 
-/// Read a required point field.
-Point3D getPoint(const inlet::Container& parent,
-                 char const* fieldName,
-                 Dimensions expectedDims,
-                 const std::string& ownerLabel)
+/// Match Vector::unitVector()'s lower bound and reject non-finite lengths.
+bool canNormalize(const Vector3D& direction)
 {
-  return toArrayLike<Point3D>(parent, fieldName, expectedDims, ownerLabel);
-}
-
-/// Read a point field, or return \a defaultValue if absent.
-Point3D getPoint(const inlet::Container& parent,
-                 char const* fieldName,
-                 Dimensions expectedDims,
-                 const Point3D& defaultValue,
-                 const std::string& ownerLabel)
-{
-  return toArrayLike(parent, fieldName, expectedDims, defaultValue, ownerLabel);
-}
-
-/// Read a required vector field.
-Vector3D getVector(const inlet::Container& parent,
-                   char const* fieldName,
-                   Dimensions expectedDims,
-                   const std::string& ownerLabel)
-{
-  return toArrayLike<Vector3D>(parent, fieldName, expectedDims, ownerLabel);
-}
-
-/// Read a vector field, or return \a defaultValue if absent.
-Vector3D getVector(const inlet::Container& parent,
-                   char const* fieldName,
-                   Dimensions expectedDims,
-                   const Vector3D& defaultValue,
-                   const std::string& ownerLabel)
-{
-  return toArrayLike(parent, fieldName, expectedDims, defaultValue, ownerLabel);
+  const double lengthSquared = direction.squared_norm();
+  return std::isfinite(lengthSquared) && lengthSquared >= primal::PRIMAL_TINY;
 }
 
 /// Get the names of all the children in the given container.
-std::unordered_set<std::string> getChildNames(const inlet::Container& container)
+FieldSet getChildNames(const inlet::Container& container)
 {
-  std::unordered_set<std::string> allChildren;
+  FieldSet allChildren;
 
   std::vector<std::string> unexpectedNames = container.unexpectedNames();
   allChildren.insert(unexpectedNames.begin(), unexpectedNames.end());
@@ -241,7 +208,7 @@ void verifyObjectFields(const inlet::Container& containerToTest,
                         const FieldSet& additionalRequiredFields,
                         const FieldSet& optionalFields)
 {
-  std::unordered_set<std::string> requiredFields {additionalRequiredFields};
+  FieldSet requiredFields {additionalRequiredFields};
   requiredFields.insert(name);
 
   for(auto& requiredField : requiredFields)
@@ -283,9 +250,9 @@ OpPtr parseTranslate(const inlet::Container& opContainer,
                      const TransformableGeometryProperties& startProperties,
                      const std::string& ownerLabel)
 {
-  verifyObjectFields(opContainer, "translate", FieldSet {}, FieldSet {});
+  verifyObjectFields(opContainer, "translate", {}, {});
   return std::make_shared<Translation>(
-    getVector(opContainer, "translate", startProperties.dimensions, ownerLabel),
+    readArrayAs<Vector3D>(opContainer, "translate", startProperties.dimensions, ownerLabel),
     startProperties);
 }
 
@@ -302,40 +269,34 @@ OpPtr parseRotate(const inlet::Container& opContainer,
                   const TransformableGeometryProperties& startProperties,
                   const std::string& ownerLabel)
 {
-  switch(startProperties.dimensions)
-  {
-  case Dimensions::Two:
-  {
-    verifyObjectFields(opContainer, "rotate", FieldSet {}, {"center"});
-    const auto angle = evaluateField<double>(opContainer, "rotate", ownerLabel);
-    const auto center =
-      getPoint(opContainer, "center", Dimensions::Two, Point3D {0, 0, 0}, ownerLabel);
-    Vector3D axis {0, 0, 1};
-    return std::make_shared<Rotation>(angle, center, axis, startProperties);
-  }
-  break;
-  case Dimensions::Three:
+  const auto dims = startProperties.dimensions;
+  Vector3D axis {0, 0, 1};
+  if(dims == Dimensions::Three)
   {
     verifyObjectFields(opContainer, "rotate", {"axis"}, {"center"});
-    const auto angle = evaluateField<double>(opContainer, "rotate", ownerLabel);
-    const auto center =
-      getPoint(opContainer, "center", Dimensions::Three, Point3D {0, 0, 0}, ownerLabel);
-    const auto axis = getVector(opContainer, "axis", Dimensions::Three, ownerLabel);
-    if(axis.is_zero())
+    axis = readArrayAs<Vector3D>(opContainer, "axis", dims, ownerLabel);
+    if(!canNormalize(axis))
     {
-      throw KleeError({fieldPath(opContainer, "axis"),
-                       fieldMessage(opContainer,
-                                    "axis",
-                                    ownerLabel,
-                                    "The 'axis' vector must not be a zero vector")});
+      throw fieldError(
+        opContainer,
+        "axis",
+        ownerLabel,
+        "The 'axis' vector is zero, too small to normalize or has non-finite length");
     }
-    return std::make_shared<Rotation>(angle, center, axis, startProperties);
   }
-  break;
-  default:
-  case Dimensions::Unspecified:
+  else if(dims == Dimensions::Two)
+  {
+    verifyObjectFields(opContainer, "rotate", {}, {"center"});
+  }
+  else
+  {
     throw KleeError({opContainer.name(), "Rotations can only be applied to 2D or 3D shapes"});
   }
+
+  const auto angle = evaluateField<double>(opContainer, "rotate", ownerLabel);
+  const auto center =
+    readArrayAs<Point3D>(opContainer, "center", dims, Point3D {0, 0, 0}, ownerLabel);
+  return std::make_shared<Rotation>(angle, center, axis, startProperties);
 }
 
 /**
@@ -347,6 +308,7 @@ OpPtr parseRotate(const inlet::Container& opContainer,
  * \param startProperties the properties before the slice
  * \param sliceContainer the Inlet container describing the slice
  * \param ownerLabel a description of the owning shape or named operator
+ * \param planeNormal required direction for an axis-aligned slice, if any
  * \return the created operator
  * \throws KleeError if any value is invalid
  */
@@ -355,20 +317,37 @@ OpPtr makeCheckedSlice(Point3D origin,
                        Vector3D up,
                        const TransformableGeometryProperties& startProperties,
                        const inlet::Container& sliceContainer,
-                       const std::string& ownerLabel)
+                       const std::string& ownerLabel,
+                       const Vector3D* planeNormal = nullptr)
 {
   // Keep the slice path for literal inputs and identify the field for callback failures.
   const auto sliceError = [&](const char* field, const std::string& message) {
-    const auto path = hasCallback(sliceContainer, field) ? fieldPath(sliceContainer, field)
-                                                         : Path {sliceContainer.name()};
-    return KleeError({path, fieldMessage(sliceContainer, field, ownerLabel, message)});
+    if(hasCallback(sliceContainer, field))
+    {
+      return fieldError(sliceContainer, field, ownerLabel, message);
+    }
+    return KleeError({sliceContainer.name(), message});
   };
 
-  if(normal.is_zero())
+  if(!canNormalize(normal))
   {
-    throw sliceError("normal", "The 'normal' vector must not be a zero vector");
+    throw sliceError(
+      "normal",
+      "The 'normal' vector is zero, too small to normalize or has non-finite length");
   }
-  if(!utilities::isNearlyEqual(normal.dot(up), 0.))
+  if(!canNormalize(up))
+  {
+    throw sliceError("up",
+                     "The 'up' vector is zero, too small to normalize or has non-finite length");
+  }
+
+  // Test directions independently of the lengths supplied in the deck.
+  const auto unitNormal = normal.unitVector();
+  if(planeNormal && !Vector3D::cross_product(unitNormal, *planeNormal).is_zero())
+  {
+    throw fieldError(sliceContainer, "normal", ownerLabel, "Invalid normal for the slice plane");
+  }
+  if(!utilities::isNearlyEqual(unitNormal.dot(up.unitVector()), 0.))
   {
     const char* field = hasCallback(sliceContainer, "up") ? "up" : "normal";
     throw sliceError(field, "The 'normal' and 'up' vectors must be perpendicular");
@@ -409,47 +388,17 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
     return defaultOrigin;
   }
 
-  primal::Point3D givenOrigin = getPoint(sliceContainer, "origin", Dimensions::Three, ownerLabel);
-  if(givenOrigin[nonZeroIndex] != axisIntercept)
+  primal::Point3D givenOrigin =
+    readArrayAs<Point3D>(sliceContainer, "origin", Dimensions::Three, ownerLabel);
+  if(!utilities::isNearlyEqual(givenOrigin[nonZeroIndex], axisIntercept))
   {
     // Report the intercept callback when the origin is a literal.
     const char* field =
       !hasCallback(sliceContainer, "origin") && hasCallback(sliceContainer, planeName) ? planeName
                                                                                        : "origin";
-    throw KleeError(
-      {fieldPath(sliceContainer, field),
-       fieldMessage(sliceContainer, field, ownerLabel, "The origin must be on the slice plane")});
+    throw fieldError(sliceContainer, field, ownerLabel, "The origin must be on the slice plane");
   }
   return givenOrigin;
-}
-
-/**
- * Get the normal vector to use for a perpendicular slice.
- *
- * \param sliceContainer the Container describing the slice
- * \param defaultNormal the default normal vector
- * \param ownerLabel description of the owning shape or named operator
- * \return the vector to use as the normal
- * \throws KleeError if the specified normal is not parallel to the slice plane normal
- */
-primal::Vector3D getPerpendicularSliceNormal(const inlet::Container& sliceContainer,
-                                             const primal::Vector3D& defaultNormal,
-                                             const std::string& ownerLabel)
-{
-  if(!sliceContainer.contains("normal"))
-  {
-    return defaultNormal;
-  }
-
-  primal::Vector3D givenNormal = getVector(sliceContainer, "normal", Dimensions::Three, ownerLabel);
-  auto cross = primal::Vector3D::cross_product(givenNormal, defaultNormal);
-  bool parallel = cross.is_zero();
-  if(!parallel)
-  {
-    throw KleeError({fieldPath(sliceContainer, "normal"),
-                     fieldMessage(sliceContainer, "normal", ownerLabel, "Invalid normal")});
-  }
-  return givenNormal;
 }
 
 /**
@@ -471,14 +420,14 @@ OpPtr readPerpendicularSlice(const inlet::Container& sliceContainer,
                              const TransformableGeometryProperties& startProperties,
                              const std::string& ownerLabel)
 {
-  verifyObjectFields(sliceContainer, planeName, FieldSet {}, {"origin", "normal", "up"});
-  const primal::Vector3D defaultNormalVec {defaultNormal.data()};
-
-  auto origin = getPerpendicularSliceOrigin(sliceContainer, planeName, defaultNormalVec, ownerLabel);
-  auto normal = getPerpendicularSliceNormal(sliceContainer, defaultNormalVec, ownerLabel);
-  auto up = getVector(sliceContainer, "up", Dimensions::Three, defaultUp, ownerLabel);
-
-  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer, ownerLabel);
+  verifyObjectFields(sliceContainer, planeName, {}, {"origin", "normal", "up"});
+  const auto origin =
+    getPerpendicularSliceOrigin(sliceContainer, planeName, defaultNormal, ownerLabel);
+  const auto normal =
+    readArrayAs<Vector3D>(sliceContainer, "normal", Dimensions::Three, defaultNormal, ownerLabel);
+  const auto up =
+    readArrayAs<Vector3D>(sliceContainer, "up", Dimensions::Three, defaultUp, ownerLabel);
+  return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer, ownerLabel, &defaultNormal);
 }
 
 /**
@@ -498,7 +447,7 @@ OpPtr parseSlice(const inlet::Container& opContainer,
   {
     throw KleeError({opContainer.name(), "Cannot do a slice from 2D"});
   }
-  verifyObjectFields(opContainer, "slice", FieldSet {}, FieldSet {});
+  verifyObjectFields(opContainer, "slice", {}, {});
   auto& sliceContainer = *opContainer.getChildContainers().at(opContainer.name() + "/slice").get();
   if(sliceContainer.contains("x"))
   {
@@ -513,11 +462,11 @@ OpPtr parseSlice(const inlet::Container& opContainer,
     return readPerpendicularSlice(sliceContainer, "z", {0, 0, 1}, {0, 1, 0}, startProperties, ownerLabel);
   }
 
-  verifyObjectFields(sliceContainer, "origin", {"normal", "up"}, FieldSet {});
+  verifyObjectFields(sliceContainer, "origin", {"normal", "up"}, {});
 
-  auto origin = getPoint(sliceContainer, "origin", Dimensions::Three, ownerLabel);
-  auto normal = getVector(sliceContainer, "normal", Dimensions::Three, ownerLabel);
-  auto up = getVector(sliceContainer, "up", Dimensions::Three, ownerLabel);
+  auto origin = readArrayAs<Point3D>(sliceContainer, "origin", Dimensions::Three, ownerLabel);
+  auto normal = readArrayAs<Vector3D>(sliceContainer, "normal", Dimensions::Three, ownerLabel);
+  auto up = readArrayAs<Vector3D>(sliceContainer, "up", Dimensions::Three, ownerLabel);
   return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer, ownerLabel);
 }
 
@@ -534,11 +483,14 @@ OpPtr parseScale(const inlet::Container& opContainer,
                  const TransformableGeometryProperties& startProperties,
                  const std::string& ownerLabel)
 {
-  verifyObjectFields(opContainer, "scale", FieldSet {}, FieldSet {"center"});
+  verifyObjectFields(opContainer, "scale", {}, {"center"});
   auto factors = evaluateField<std::vector<double>>(opContainer, "scale", ownerLabel);
 
-  const auto center =
-    getPoint(opContainer, "center", startProperties.dimensions, Point3D {0, 0, 0}, ownerLabel);
+  const auto center = readArrayAs<Point3D>(opContainer,
+                                           "center",
+                                           startProperties.dimensions,
+                                           Point3D {0, 0, 0},
+                                           ownerLabel);
   if(factors.size() == 1)
   {
     return std::make_shared<Scale>(factors[0], factors[0], factors[0], center, startProperties);
@@ -565,7 +517,7 @@ OpPtr parseConvertUnits(const inlet::Container& opContainer,
                         const TransformableGeometryProperties& startProperties,
                         const std::string& ownerLabel)
 {
-  verifyObjectFields(opContainer, "convert_units_to", FieldSet {}, FieldSet {});
+  verifyObjectFields(opContainer, "convert_units_to", {}, {});
   const auto unitName = evaluateField<std::string>(opContainer, "convert_units_to", ownerLabel);
   const auto path = fieldPath(opContainer, "convert_units_to");
   LengthUnit endUnits;
@@ -575,7 +527,7 @@ OpPtr parseConvertUnits(const inlet::Container& opContainer,
   }
   catch(const KleeError& err)
   {
-    throw KleeError({path, fieldMessage(opContainer, "convert_units_to", ownerLabel, err.what())});
+    throw fieldError(opContainer, "convert_units_to", ownerLabel, err.what());
   }
   return std::make_shared<UnitConverter>(endUnits, startProperties);
 }
@@ -588,25 +540,36 @@ OpPtr parseConvertUnits(const inlet::Container& opContainer,
  * \param namedOperators a map of named operators from which to get referenced operators
  * \param ownerLabel description of the owning shape or named operator
  * \return the created operator
- * \throws KleeError if the reference is missing or the operator fields are invalid
+ * \throws KleeError if the reference is missing, its dimensions differ or the fields are invalid
  */
 OpPtr parseRef(const inlet::Container& opContainer,
                const TransformableGeometryProperties& startProperties,
                const NamedOperatorMap& namedOperators,
                const std::string& ownerLabel)
 {
-  verifyObjectFields(opContainer, "ref", FieldSet {}, FieldSet {});
+  verifyObjectFields(opContainer, "ref", {}, {});
   const auto operatorName = evaluateField<std::string>(opContainer, "ref", ownerLabel);
   auto opIter = namedOperators.find(operatorName);
   if(opIter == namedOperators.end())
   {
     const auto message = axom::fmt::format("No operator named '{}'", operatorName);
-    throw KleeError(
-      {fieldPath(opContainer, "ref"), fieldMessage(opContainer, "ref", ownerLabel, message)});
+    throw fieldError(opContainer, "ref", ownerLabel, message);
   }
-  auto referencedOperator = opIter->second;
-  bool startUnitsMatch = startProperties.units == referencedOperator->getStartProperties().units;
-  bool endUnitsMatch = startProperties.units == referencedOperator->getEndProperties().units;
+  const auto& referencedOperator = opIter->second;
+  const auto& required = referencedOperator->getStartProperties();
+  if(startProperties.dimensions != required.dimensions)
+  {
+    throw fieldError(opContainer,
+                     "ref",
+                     ownerLabel,
+                     axom::fmt::format("Operator '{}' requires {}D input but the geometry is {}D",
+                                       operatorName,
+                                       static_cast<int>(required.dimensions),
+                                       static_cast<int>(startProperties.dimensions)));
+  }
+
+  const bool startUnitsMatch = startProperties.units == required.units;
+  const bool endUnitsMatch = startProperties.units == referencedOperator->getEndProperties().units;
 
   if(startUnitsMatch && endUnitsMatch)
   {
@@ -617,8 +580,7 @@ OpPtr parseRef(const inlet::Container& opContainer,
   if(!startUnitsMatch)
   {
     compositeWithConversions->addOperator(
-      std::make_shared<UnitConverter>(referencedOperator->getStartProperties().units,
-                                      startProperties));
+      std::make_shared<UnitConverter>(required.units, startProperties));
   }
   compositeWithConversions->addOperator(referencedOperator);
   if(!endUnitsMatch)
@@ -644,29 +606,39 @@ OpPtr convertOperator(SingleOperatorData const& data,
                       const NamedOperatorMap& namedOperators,
                       const std::string& ownerLabel)
 {
-  std::unordered_map<std::string, OperatorParser> parsers {
-    {"translate", parseTranslate},
-    {"rotate", parseRotate},
-    {"slice", parseSlice},
-    {"scale", parseScale},
-    {"convert_units_to", parseConvertUnits},
-    {"ref",
-     [&namedOperators](const inlet::Container& opContainer,
-                       const TransformableGeometryProperties& startProperties,
-                       const std::string& ownerLabel) {
-       return parseRef(opContainer, startProperties, namedOperators, ownerLabel);
-     }},
-  };
-
-  for(auto& entry : parsers)
+  const auto& op = *data.m_container;
+  if(op.contains("translate"))
   {
-    if(data.m_container->contains(entry.first))
-    {
-      return entry.second(*data.m_container, startProperties, ownerLabel);
-    }
+    return parseTranslate(op, startProperties, ownerLabel);
+  }
+  if(op.contains("rotate"))
+  {
+    return parseRotate(op, startProperties, ownerLabel);
+  }
+  if(op.contains("slice"))
+  {
+    return parseSlice(op, startProperties, ownerLabel);
+  }
+  if(op.contains("scale"))
+  {
+    return parseScale(op, startProperties, ownerLabel);
+  }
+  if(op.contains("convert_units_to"))
+  {
+    return parseConvertUnits(op, startProperties, ownerLabel);
+  }
+  if(op.contains("ref"))
+  {
+    return parseRef(op, startProperties, namedOperators, ownerLabel);
   }
 
-  throw KleeError({data.m_container->name(), "Invalid transformation"});
+  const auto fields = getChildNames(op);
+  std::string message = "Invalid transformation";
+  if(!fields.empty())
+  {
+    message += axom::fmt::format(". Found parameters: {}", axom::fmt::join(fields, ", "));
+  }
+  throw KleeError({op.name(), message});
 }
 
 }  // namespace
@@ -679,7 +651,7 @@ GeometryOperatorData::GeometryOperatorData(const Path& path)
 GeometryOperatorData::GeometryOperatorData(const Path& path,
                                            std::vector<SingleOperatorData>&& singleOperatorData)
   : m_path {path}
-  , m_singleOperatorData {singleOperatorData}
+  , m_singleOperatorData {std::move(singleOperatorData)}
 { }
 
 inlet::Container& GeometryOperatorData::defineSchema(inlet::Container& parent,
@@ -747,14 +719,11 @@ void NamedOperatorData::defineSchema(inlet::Container& container, bool enableLua
                     "The units (both start and end) of the operator",
                     "The start units of the operator",
                     "The end units of the operator");
-  GeometryOperatorData::defineSchema(container,
-                                     "value",
-                                     "The operation to apply",
-                                     enableLuaCallbacks);  //.required();
+  GeometryOperatorData::defineSchema(container, "value", "The operation to apply", enableLuaCallbacks);
 }
 
 NamedOperatorMapData::NamedOperatorMapData(std::vector<NamedOperatorData>&& operatorData)
-  : m_operatorData {operatorData}
+  : m_operatorData {std::move(operatorData)}
 { }
 
 void NamedOperatorMapData::defineSchema(inlet::Container& parent,

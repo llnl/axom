@@ -168,12 +168,16 @@ Only the following operator fields accept callbacks.
    * - :code:`convert_units_to`, :code:`ref`
      - String
 
-Klee validates callback results just as it validates literal values. For example,
-a 3D rotation requires a nonzero axis and :code:`convert_units_to` requires a
-recognized unit name.
+Klee applies the same operator checks to callback results and literal values.
+A 3D rotation axis and the normal and up vectors of a slice must have finite,
+nonzero lengths that allow normalization. The slice normal and up vectors
+must be perpendicular. A :code:`ref` must name an operator whose input
+dimension matches the geometry at that step. A :code:`convert_units_to`
+callback must return a recognized unit name.
 
-Numeric tables must have consecutive integer keys starting at one and no other
-entries. The component count must match the operator's input dimension.
+Numeric tables returned by callbacks must have consecutive integer keys
+starting at one and no other entries. The component count must match the
+operator's input dimension.
 For uniform scaling in Lua, use a one-entry table such as :code:`{2.0}`.
 Returning the number :code:`2.0` alone is invalid.
 
@@ -195,11 +199,18 @@ Klee validates user-provided YAML and Lua input files while reading them.
 When validation fails, Klee reports the problem by throwing an exception,
 usually :code:`axom::klee::KleeError`.
 
-While :code:`readShapeSet` is active, a SLIC error-stream callback converts
-:code:`SLIC_ERROR` diagnostics into :code:`KleeError`, including Lua execution
-and return-type errors reported by Inlet. It is inactive outside input reading
-and does not change the caller's SLIC abort settings. Warnings continue to follow
-the caller's logging policy.
+During :code:`readShapeSet`, Klee converts errors delivered to the active
+SLIC logger's error stream into :code:`KleeError`. These include Lua execution
+and return-type errors reported by Inlet. Klee preserves the caller's abort settings.
+Warnings continue to follow the caller's logging policy.
+
+.. important::
+
+   If your application initializes SLIC, enable error logging on the active
+   logger before reading input. For example, after :code:`axom::slic::initialize()`,
+   call :code:`axom::slic::setLoggingMsgLevel(axom::slic::message::Error)`
+   or choose a more verbose level. With error logging disabled, Klee cannot
+   intercept SLIC errors and the caller's abort policy applies.
 
 Using exceptions lets Klee return detailed feedback at the point where the invalid input is detected, 
 including the input path reported by Inlet.
