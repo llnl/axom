@@ -486,7 +486,10 @@ public:
       // Isolate global assignments while sharing the preloaded Lua libraries.
       axom::sol::environment initializationEnvironment {*lua, axom::sol::create, lua->globals()};
       initializationEnvironment["_G"] = initializationEnvironment;
-      auto result = lua->script(initialization.source, initializationEnvironment);
+
+      // Lua uses the name after '@' for source locations in exported functions.
+      const std::string luaChunkName = "@" + chunkName;
+      auto result = lua->script(initialization.source, initializationEnvironment, luaChunkName);
       if(!result.valid())
       {
         axom::sol::error err = result;

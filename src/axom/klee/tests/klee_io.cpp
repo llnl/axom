@@ -1003,6 +1003,49 @@ TEST(IOTest, readShapeSet_luaInitializationClosureRetainsEnvironment)
   EXPECT_THAT(translation->getOffset(), AlmostEqVector(Vector3D {1.5, 3.5, 0.0}));
 }
 
+TEST(IOTest, readShapeSet_luaInitializationCallbackErrorIncludesLabel)
+{
+  LuaInputOptions options;
+  options.initialization =
+    LuaInitializationChunk {"return {angle = function() error('bad angle') end}", "rotation.lua"};
+
+  try
+  {
+    readShapeSetFromString(makeLuaRotationCallbackInput("rotate = angle, axis = {0, 0, 1}"),
+                           InputFormat::Lua,
+                           options);
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ("rotate", error.getErrors()[0].path.baseName());
+    EXPECT_THAT(error.what(), HasSubstr("shape 'rotation_callback' operator 1"));
+    EXPECT_THAT(error.what(), HasSubstr("rotation.lua"));
+    EXPECT_THAT(error.what(), HasSubstr("bad angle"));
+  }
+}
+
+TEST(IOTest, readShapeSet_luaInitializationHelperErrorUsesDefaultLabel)
+{
+  LuaInputOptions options;
+  options.initialization =
+    LuaInitializationChunk {"return {dim = function() error('missing dimension') end}", ""};
+
+  try
+  {
+    readShapeSetFromString("dimensions = dim(); shapes = {}", InputFormat::Lua, options);
+    FAIL() << "Expected KleeError";
+  }
+  catch(const KleeError& error)
+  {
+    ASSERT_EQ(1u, error.getErrors().size());
+    EXPECT_EQ(axom::Path {"<stream>"}, error.getErrors()[0].path);
+    EXPECT_THAT(error.what(), HasSubstr("<lua initialization>"));
+    EXPECT_THAT(error.what(), HasSubstr("missing dimension"));
+  }
+}
+
 TEST(IOTest, readShapeSet_luaInitializationPreservesLuaInteger)
 {
   // 2^53 + 1 loses precision if a Lua integer passes through a C++ double.
