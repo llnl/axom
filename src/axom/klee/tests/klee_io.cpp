@@ -892,7 +892,7 @@ TEST(IOTest, readShapeSet_geometryOperators_scaleWithCenter)
             path: path/to/file.format
             units: m
             operators:
-              - scale: [1.5, 2.5]
+              - scale: [1.5]
                 center: [10, 20]
     )");
   auto& shapes = shapeSet.getShapes();
@@ -907,8 +907,8 @@ TEST(IOTest, readShapeSet_geometryOperators_scaleWithCenter)
   auto scale = dynamic_cast<const Scale*>(composite->getOperators()[0].get());
   ASSERT_NE(scale, nullptr);
   EXPECT_DOUBLE_EQ(1.5, scale->getXFactor());
-  EXPECT_DOUBLE_EQ(2.5, scale->getYFactor());
-  EXPECT_DOUBLE_EQ(1.0, scale->getZFactor());
+  EXPECT_DOUBLE_EQ(1.5, scale->getYFactor());
+  EXPECT_DOUBLE_EQ(1.5, scale->getZFactor());
   EXPECT_THAT(scale->getCenter(), AlmostEqPoint(Point3D {10, 20, 0}));
 }
 

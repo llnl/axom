@@ -16,9 +16,10 @@
 
 #include <functional>
 #include <string>
-#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace axom
 {
@@ -31,7 +32,6 @@ namespace
 using OpPtr = CompositeOperator::OpPtr;
 using OperatorParser =
   std::function<OpPtr(const inlet::Container&, const TransformableGeometryProperties&)>;
-using internal::toDoubleVector;
 using primal::Point3D;
 using primal::Vector3D;
 using FieldSet = std::unordered_set<std::string>;
@@ -44,6 +44,80 @@ std::string childName(const inlet::Container& container, const std::string& name
     result = result.substr(1);
   }
   return result;
+}
+
+/// Return the field's full input path.
+Path fieldPath(const inlet::Container& container, char const* fieldName)
+{
+  return Path::join({Path {container.name()}, Path {std::string {fieldName}}});
+}
+
+/// Check the dimension of an operator field before using its components.
+void checkVectorSize(const std::vector<double>& values,
+                     const inlet::Container& container,
+                     char const* fieldName,
+                     Dimensions expectedDims)
+{
+  const auto expectedSize = static_cast<std::size_t>(expectedDims);
+  if(values.size() != expectedSize)
+  {
+    throw KleeError(
+      {fieldPath(container, fieldName),
+       fmt::format("Wrong size for {}. Expected {}. Got {}.", fieldName, expectedSize, values.size())});
+  }
+}
+
+/// Read a point or vector and check its dimension before converting to \a T.
+template <typename T>
+T toArrayLike(const inlet::Container& parent, char const* fieldName, Dimensions expectedDims)
+{
+  auto values = parent[fieldName].get<std::vector<double>>();
+  checkVectorSize(values, parent, fieldName, expectedDims);
+  return T {values.data(), static_cast<int>(expectedDims)};
+}
+
+/// Read a point or vector, or return \a defaultValue if the field is absent.
+template <typename T>
+T toArrayLike(const inlet::Container& parent,
+              char const* fieldName,
+              Dimensions expectedDims,
+              const T& defaultValue)
+{
+  if(parent.contains(fieldName))
+  {
+    return toArrayLike<T>(parent, fieldName, expectedDims);
+  }
+  return defaultValue;
+}
+
+/// Read a required point field.
+Point3D getPoint(const inlet::Container& parent, char const* fieldName, Dimensions expectedDims)
+{
+  return toArrayLike<Point3D>(parent, fieldName, expectedDims);
+}
+
+/// Read a point field, or return \a defaultValue if absent.
+Point3D getPoint(const inlet::Container& parent,
+                 char const* fieldName,
+                 Dimensions expectedDims,
+                 const Point3D& defaultValue)
+{
+  return toArrayLike(parent, fieldName, expectedDims, defaultValue);
+}
+
+/// Read a required vector field.
+Vector3D getVector(const inlet::Container& parent, char const* fieldName, Dimensions expectedDims)
+{
+  return toArrayLike<Vector3D>(parent, fieldName, expectedDims);
+}
+
+/// Read a vector field, or return \a defaultValue if absent.
+Vector3D getVector(const inlet::Container& parent,
+                   char const* fieldName,
+                   Dimensions expectedDims,
+                   const Vector3D& defaultValue)
+{
+  return toArrayLike(parent, fieldName, expectedDims, defaultValue);
 }
 
 /**
@@ -145,7 +219,7 @@ void verifyObjectFields(const inlet::Container& containerToTest,
     }
 
     throw KleeError({containerToTest.name(),
-                     axom::fmt::format("Unexpected parameter '{}' for operator '{}'", name, child)});
+                     axom::fmt::format("Unexpected parameter '{}' for operator '{}'", child, name)});
   }
 }
 
@@ -161,8 +235,9 @@ OpPtr parseTranslate(const inlet::Container& opContainer,
                      const TransformableGeometryProperties& startProperties)
 {
   verifyObjectFields(opContainer, "translate", FieldSet {}, FieldSet {});
-  return std::make_shared<Translation>(toVector(opContainer, "translate", startProperties.dimensions),
-                                       startProperties);
+  return std::make_shared<Translation>(
+    getVector(opContainer, "translate", startProperties.dimensions),
+    startProperties);
 }
 
 /**
@@ -184,7 +259,7 @@ OpPtr parseRotate(const inlet::Container& opContainer,
     Vector3D axis {0, 0, 1};
     return std::make_shared<Rotation>(
       opContainer["rotate"].get<double>(),
-      toPoint(opContainer, "center", Dimensions::Two, Point3D {0, 0, 0}),
+      getPoint(opContainer, "center", Dimensions::Two, Point3D {0, 0, 0}),
       axis,
       startProperties);
   }
@@ -192,11 +267,15 @@ OpPtr parseRotate(const inlet::Container& opContainer,
   case Dimensions::Three:
   {
     verifyObjectFields(opContainer, "rotate", {"axis"}, {"center"});
-    return std::make_shared<Rotation>(
-      opContainer["rotate"].get<double>(),
-      toPoint(opContainer, "center", Dimensions::Three, Point3D {0, 0, 0}),
-      toVector(opContainer, "axis", Dimensions::Three),
-      startProperties);
+    const auto angle = opContainer["rotate"].get<double>();
+    const auto center = getPoint(opContainer, "center", Dimensions::Three, Point3D {0, 0, 0});
+    const auto axis = getVector(opContainer, "axis", Dimensions::Three);
+    if(axis.is_zero())
+    {
+      throw KleeError(
+        {fieldPath(opContainer, "axis"), "The 'axis' vector must not be a zero vector"});
+    }
+    return std::make_shared<Rotation>(angle, center, axis, startProperties);
   }
   break;
   default:
@@ -264,7 +343,7 @@ primal::Point3D getPerpendicularSliceOrigin(const inlet::Container& sliceContain
     return defaultOrigin;
   }
 
-  primal::Point3D givenOrigin = toPoint(sliceContainer, "origin", Dimensions::Three);
+  primal::Point3D givenOrigin = getPoint(sliceContainer, "origin", Dimensions::Three);
   if(givenOrigin[nonZeroIndex] != axisIntercept)
   {
     throw KleeError({sliceContainer["origin"].name(), "The origin must be on the slice plane"});
@@ -288,7 +367,7 @@ primal::Vector3D getPerpendicularSliceNormal(const inlet::Container& sliceContai
     return defaultNormal;
   }
 
-  primal::Vector3D givenNormal = toVector(sliceContainer, "normal", Dimensions::Three);
+  primal::Vector3D givenNormal = getVector(sliceContainer, "normal", Dimensions::Three);
   auto cross = primal::Vector3D::cross_product(givenNormal, defaultNormal);
   bool parallel = cross.is_zero();
   if(!parallel)
@@ -320,7 +399,7 @@ OpPtr readPerpendicularSlice(const inlet::Container& sliceContainer,
 
   auto origin = getPerpendicularSliceOrigin(sliceContainer, planeName, defaultNormalVec);
   auto normal = getPerpendicularSliceNormal(sliceContainer, defaultNormalVec);
-  auto up = toVector(sliceContainer, "up", Dimensions::Three, defaultUp);
+  auto up = getVector(sliceContainer, "up", Dimensions::Three, defaultUp);
 
   return makeCheckedSlice(origin, normal, up, startProperties, sliceContainer.name());
 }
@@ -357,9 +436,9 @@ OpPtr parseSlice(const inlet::Container& opContainer,
 
   verifyObjectFields(sliceContainer, "origin", {"normal", "up"}, FieldSet {});
 
-  return makeCheckedSlice(toPoint(sliceContainer, "origin", Dimensions::Three),
-                          toVector(sliceContainer, "normal", Dimensions::Three),
-                          toVector(sliceContainer, "up", Dimensions::Three),
+  return makeCheckedSlice(getPoint(sliceContainer, "origin", Dimensions::Three),
+                          getVector(sliceContainer, "normal", Dimensions::Three),
+                          getVector(sliceContainer, "up", Dimensions::Three),
                           startProperties,
                           sliceContainer.name());
 }
@@ -377,21 +456,17 @@ OpPtr parseScale(const inlet::Container& opContainer,
 {
   verifyObjectFields(opContainer, "scale", FieldSet {}, FieldSet {"center"});
   auto factors = opContainer["scale"].get<std::vector<double>>();
+  const auto center = getPoint(opContainer, "center", startProperties.dimensions, Point3D {0, 0, 0});
   if(factors.size() == 1)
   {
-    return std::make_shared<Scale>(factors[0], factors[0], factors[0], startProperties);
+    return std::make_shared<Scale>(factors[0], factors[0], factors[0], center, startProperties);
   }
-  factors = toDoubleVector(opContainer["scale"], startProperties.dimensions, "scale");
+
+  checkVectorSize(factors, opContainer, "scale", startProperties.dimensions);
   if(startProperties.dimensions == Dimensions::Two)
   {
     factors.emplace_back(1.0);
   }
-  Point3D center {0., 0., 0.};
-  if(opContainer.contains("center"))
-  {
-    center = toPoint(opContainer, "center", startProperties.dimensions, Point3D {0, 0, 0});
-  }
-
   return std::make_shared<Scale>(factors[0], factors[1], factors[2], center, startProperties);
 }
 
