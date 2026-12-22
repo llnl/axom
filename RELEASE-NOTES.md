@@ -81,6 +81,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 
 ### Fixed
 - Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
+- Primal: `intersect()` for two 3D `OrientedBoundingBox` objects no longer misses or reports false intersections
+  for boxes with non-cubic extents; the edge-edge separating axis tests used the wrong extents and unsigned rotation terms.
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
 - Spin:`BVH::getBounds()` now returns an invalid bounding box instead of one that covers the whole coordinate range,
   when an empty BVH is constructed.

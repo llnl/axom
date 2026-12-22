@@ -1189,14 +1189,16 @@ bool intersect_obb3D_obb3D(const OrientedBoundingBox<T, 3>& b1,
   const Vector<T, 3>* u1 = b1.getAxes();
   const Vector<T, 3>* u2 = b2.getAxes();
 
-  // compute r and r^T here:
+  // compute the rotation matrix R (signed), r = |R| and r^T here:
+  T R[3][3];
   Vector<T, 3> r[3];
   Vector<T, 3> rt[3];
   for(int i = 0; i < 3; ++i)
   {
     for(int j = 0; j < 3; ++j)
     {
-      r[i][j] = utilities::abs<T>(u1[i].dot(u2[j]));
+      R[i][j] = u1[i].dot(u2[j]);
+      r[i][j] = utilities::abs<T>(R[i][j]);
       rt[i][j] = utilities::abs<T>(u1[j].dot(u2[i]));
     }
   }
@@ -1218,15 +1220,20 @@ bool intersect_obb3D_obb3D(const OrientedBoundingBox<T, 3>& b1,
     }
   }
 
-  // check for separating planes with normals parallel to cross product of edges
+  // check for separating planes with normals parallel to cross product of edges,
+  // i.e. the axes L = u1[i] x u2[j]. The projected center distance uses the
+  // signed rotation matrix R, while the projected radii use |R|.
   for(int i = 0; i < 3; ++i)
   {
+    const int i1 = (i + 1) % 3;
+    const int i2 = (i + 2) % 3;
     for(int j = 0; j < 3; ++j)
     {
-      T left = utilities::abs<T>(d.dot(u1[(i + 2) % 3]) * r[(i + 1) % 3][j] -
-                                 (d.dot(u1[(i + 1) % 3]) * r[(i + 2) % 3][j]));
-      T right = (e1[(i + 1) % 3] * r[(i + 2) % 3][j] + e1[(i + 2) % 3] * r[(i + 1) % 3][j]);
-      right += (e2[(i + 1) % 3] * r[i][(j + 2) % 3] + e2[(i + 2) % 3] * r[i][(j + 1) % 3]);
+      const int j1 = (j + 1) % 3;
+      const int j2 = (j + 2) % 3;
+      T left = utilities::abs<T>(d.dot(u1[i2]) * R[i1][j] - d.dot(u1[i1]) * R[i2][j]);
+      T right = (e1[i1] * r[i2][j] + e1[i2] * r[i1][j]);
+      right += (e2[j1] * r[i][j2] + e2[j2] * r[i][j1]);
       if(left > right + EPS)
       {
         return false;

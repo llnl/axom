@@ -2097,6 +2097,46 @@ TEST(primal_intersect, obb_obb_test_intersection3D)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_intersect, obb_obb_test_intersection3D_noncubic)
+{
+  // Exercises the edge-edge separating axes (u1[i] x u2[j]) of the 3D OBB test
+  // with non-cubic extents and a general relative rotation
+  const int DIM = 3;
+  using CoordType = double;
+  using QPoint = primal::Point<CoordType, DIM>;
+  using QVector = primal::Vector<CoordType, DIM>;
+  using QOBBox = primal::OrientedBoundingBox<CoordType, DIM>;
+
+  const double s = std::sqrt(0.5);
+
+  // unit cube centered at the origin
+  QVector u1[DIM] = {QVector {1., 0., 0.}, QVector {0., 1., 0.}, QVector {0., 0., 1.}};
+  QOBBox obbox1(QPoint(0.), u1, QVector(1.));
+
+  // rotated by 45 degrees about the z-axis, then by 45 degrees about the new x-axis
+  QVector u2[DIM] = {QVector {s, s, 0.}, QVector {-0.5, 0.5, s}, QVector {0.5, -0.5, s}};
+  const QVector e2 {1., 1., 0.5};
+
+  // These boxes overlap: the point below is inside both of them
+  {
+    QOBBox obbox2(QPoint {-2., 0., 1.5}, u2, e2);
+    const QPoint common {-0.975736, -0.175736, 0.934315};
+    EXPECT_TRUE(obbox1.contains(common));
+    EXPECT_TRUE(obbox2.contains(common, 1e-5));
+
+    EXPECT_TRUE(axom::primal::intersect(obbox1, obbox2));
+    EXPECT_TRUE(axom::primal::intersect(obbox2, obbox1));
+  }
+
+  // These boxes are separated (by more than 0.05) along an edge-edge axis
+  {
+    QOBBox obbox2(QPoint {-2., -0.5, -2.}, u2, e2);
+    EXPECT_FALSE(axom::primal::intersect(obbox1, obbox2));
+    EXPECT_FALSE(axom::primal::intersect(obbox2, obbox1));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_intersect, plane_bb_test_intersection)
 {
   constexpr int DIM = 3;
