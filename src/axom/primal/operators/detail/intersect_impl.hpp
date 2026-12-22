@@ -1116,16 +1116,9 @@ bool intersect_obb1D_obb1D(const OrientedBoundingBox<T, 1>& b1, const OrientedBo
   T e1 = b1.getExtents()[0];
   T e2 = b2.getExtents()[0];
 
-  if(c1 + e1 > c2 - e2)
-  {
-    return true;
-  }
-  if(c2 + e2 > c1 - e1)
-  {
-    return true;
-  }
-
-  return false;
+  // The boxes are the intervals [c1 - e1, c1 + e1] and [c2 - e2, c2 + e2],
+  // which overlap iff the distance between their centers is at most e1 + e2
+  return utilities::abs<T>(c1 - c2) <= e1 + e2;
 }
 
 /*!
