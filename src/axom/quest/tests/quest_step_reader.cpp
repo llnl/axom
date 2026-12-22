@@ -273,12 +273,13 @@ TEST(quest_step_reader, repeated_reads)
   {
     const char* filename;
     int patches;
+    int trimming_curves;
     axom::Array<int> periodic_v_faces;
     axom::Array<int> multi_wire_faces;
   };
-  const axom::Array<TestCase> test_cases = {{"bobbin.step", 18, {13, 14, 15, 16}, {4, 5, 8, 17}},
-                                            {"nut.step", 15, {}, {7, 8}},
-                                            {"tet.step", 4, {}, {}}};
+  const axom::Array<TestCase> test_cases = {{"bobbin.step", 18, 76, {13, 14, 15, 16}, {4, 5, 8, 17}},
+                                            {"nut.step", 15, 66, {}, {7, 8}},
+                                            {"tet.step", 4, 12, {}, {}}};
   fs::TempFile empty_file("axom_step_reuse_empty_", "step");
   quest::STEPReader reader;
   for(bool validate : {false, true})
@@ -294,7 +295,16 @@ TEST(quest_step_reader, repeated_reads)
       ASSERT_EQ(reader.numPatches(), test_case.patches);
       ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
       EXPECT_FALSE(reader.getFileUnits().empty());
-      EXPECT_FALSE(reader.getBRepStats().empty());
+      const auto stats = reader.getBRepStats();
+      const auto totals =
+        axom::fmt::format("Mesh has {} patches with a total of {} trimming curves",
+                          test_case.patches,
+                          test_case.trimming_curves);
+      EXPECT_NE(stats.find(totals), std::string::npos) << stats;
+      EXPECT_EQ(stats.find("originally periodic in u"), std::string::npos) << stats;
+      EXPECT_EQ(stats.find("originally periodic in v") != std::string::npos,
+                !test_case.periodic_v_faces.empty())
+        << stats;
       EXPECT_TRUE(reader.getBRepBoundingBox().isValid());
 
       axom::Array<int> periodic_v_faces;
