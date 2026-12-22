@@ -678,13 +678,7 @@ T allreduce_val(T localVal, MPI_Op op)
 }
 
 // utility function to help with MPI_Allreduce calls on booleans
-bool allreduce_bool(bool localBool, MPI_Op op)
-{
-  const int localInt = localBool ? 1 : 0;
-  int result = 0;
-  MPI_Allreduce(&localInt, &result, 1, axom::mpi_traits<int>::type, op, MPI_COMM_WORLD);
-  return result ? true : false;
-}
+bool allreduce_bool(bool localBool, MPI_Op op) { return allreduce_val(localBool ? 1 : 0, op) != 0; }
 
 // utility function to compare a value across ranks
 template <typename T>
@@ -718,25 +712,26 @@ bool compare_bool_across_ranks(bool localVal, const std::string& check_str)
 }
 
 /// Validates consistency of patch data across all ranks
-bool validate_patches(const axom::Array<NURBSPatch>& patches)
+bool validate_patches(const axom::quest::STEPReader& reader,
+                      const axom::quest::STEPReader::IndexArray& nonempty)
 {
   bool is_valid = true;
 
-  // First, check that all ranks have the same number of patches
-  axom::IndexType localNumPatches = patches.size();
-  if(!compare_across_ranks(localNumPatches, "number of patches"))
+  if(!compare_across_ranks(reader.numPatches(), "number of patch slots") ||
+     !compare_across_ranks(nonempty.size(), "number of nonempty patches"))
   {
     return false;
   }
-  // If no patches (and consistent), nothing more to check
-  if(localNumPatches == 0)
-  {
-    return is_valid;
-  }
 
-  for(const auto& patch : patches)
+  for(const int index : nonempty)
   {
-    // check that all patches are valid
+    // All ranks must be validating the same face.
+    if(!compare_across_ranks(index, "patch index"))
+    {
+      return false;
+    }
+
+    const auto& patch = reader.getPatchArray()[index];
     if(!allreduce_bool(patch.isValidNURBS(), MPI_LAND))
     {
       SLIC_WARNING("patch validation failed: patch is not valid on this rank");
@@ -1030,9 +1025,6 @@ int main(int argc, char** argv)
   SLIC_INFO_ROOT_IF(verbosity,
                     "Current working directory: " << axom::utilities::filesystem::getCWD());
 
-  using NURBSPatch = axom::primal::NURBSPatch<double, 3>;
-  using PatchArray = axom::Array<NURBSPatch>;
-
 #ifdef AXOM_USE_MPI
   axom::quest::PSTEPReader stepReader(MPI_COMM_WORLD);
 #else
@@ -1054,37 +1046,11 @@ int main(int argc, char** argv)
     SLIC_INFO(stepReader.getBRepStats());
   }
 
-  PatchArray& patches = stepReader.getPatchArray();
-
-  auto should_skip_patchwise_outputs = [&](const NURBSPatch& p) -> bool {
-    if(!skip_boring_patches)
-    {
-      return false;
-    }
-
-    // Skip untrimmed patches (no trimming curves).
-    if(!p.isTrimmed() && p.getNumTrimmingCurves() == 0)
-    {
-      return true;
-    }
-
-    // Skip trimmed patches with no trimming curves (empty visible region).
-    if(p.isInvisible())
-    {
-      return true;
-    }
-
-    // Skip trimmed patches whose trimming curves coincide with the patch boundary.
-    if(p.isTriviallyTrimmed())
-    {
-      return true;
-    }
-
-    return false;
-  };
+  const auto& patches = stepReader.getPatchArray();
+  const auto nonempty = stepReader.getNonemptyPatchIndices();
 
 #ifdef AXOM_USE_MPI
-  if(validate_model && !validate_patches(patches))
+  if(validate_model && !validate_patches(stepReader, nonempty))
   {
     rc = RETURN_INVALID;
   }
@@ -1200,6 +1166,21 @@ int main(int argc, char** argv)
     }
   }
 
+  // Keep the original face numbering in all patch-wise outputs.
+  const int numPatches = stepReader.numPatches();
+  const int numFillZeros = (numPatches > 0) ? static_cast<int>(std::log10(numPatches)) + 1 : 1;
+  auto for_each_output_patch = [&](auto write_patch) {
+    for(const int index : nonempty)
+    {
+      const auto& patch = patches[index];
+      if(skip_boring_patches && (patch.getNumTrimmingCurves() == 0 || patch.isTriviallyTrimmed()))
+      {
+        continue;
+      }
+      write_patch(index, patch);
+    }
+  };
+
   //---------------------------------------------------------------------------
   // Optionally output an SVG for each patch, only on root rank
   //---------------------------------------------------------------------------
@@ -1209,23 +1190,15 @@ int main(int argc, char** argv)
       "Generating SVG meshes for patches and their trimming curves in '{}' directory",
       output_dir));
 
-    const int numPatches = patches.size();
-    const int numFillZeros = (numPatches > 0) ? static_cast<int>(std::log10(numPatches)) + 1 : 1;
-
     PatchParametricSpaceProcessor patchProcessor;
     patchProcessor.setUnits(stepReader.getFileUnits());
     patchProcessor.setVerbosity(verbosity);
     patchProcessor.setOutputDirectory(output_dir);
     patchProcessor.setNumFillZeros(numFillZeros);
 
-    for(int index = 0; index < numPatches; ++index)
-    {
-      if(should_skip_patchwise_outputs(patches[index]))
-      {
-        continue;
-      }
-      patchProcessor.generateSVGForPatch(index, patches[index]);
-    }
+    for_each_output_patch([&](int index, const NURBSPatch& patch) {
+      patchProcessor.generateSVGForPatch(index, patch);
+    });
   }
 
   //---------------------------------------------------------------------------
@@ -1242,25 +1215,16 @@ int main(int argc, char** argv)
     SLIC_INFO(
       axom::fmt::format("Generating MFEM meshes for patch trimming curves in '{}' directory", outDir));
 
-    const int numPatches = patches.size();
-    const int numFillZeros = (numPatches > 0) ? static_cast<int>(std::log10(numPatches)) + 1 : 1;
-
     PatchMFEMTrimmingCurveWriter writer;
     writer.setVerbosity(verbosity);
     writer.setOutputDirectory(output_dir);
     writer.setNumFillZeros(numFillZeros);
 
-    for(int index = 0; index < numPatches; ++index)
-    {
+    for_each_output_patch([&](int index, const NURBSPatch& patch) {
       const int patch_id = stepReader.getPatchIds()[index];
       const auto wire_ids = stepReader.getTrimmingCurveWireIds(index);
-      if(should_skip_patchwise_outputs(patches[index]))
-      {
-        continue;
-      }
-
-      writer.writeMFEMForPatch(patch_id, patches[index], wire_ids);
-    }
+      writer.writeMFEMForPatch(patch_id, patch, wire_ids);
+    });
   }
 
   //---------------------------------------------------------------------------
@@ -1277,28 +1241,20 @@ int main(int argc, char** argv)
     SLIC_INFO(
       axom::fmt::format("Generating JSON trim-curve stats for patches in '{}' directory", outDir));
 
-    const int numPatches = patches.size();
-    const int numFillZeros = (numPatches > 0) ? static_cast<int>(std::log10(numPatches)) + 1 : 1;
-
     PatchTrimmingCurveStatsWriter stats_writer;
     stats_writer.setVerbosity(verbosity);
     stats_writer.setOutputDirectory(output_dir);
     stats_writer.setNumFillZeros(numFillZeros);
 
-    for(int index = 0; index < numPatches; ++index)
-    {
+    for_each_output_patch([&](int index, const NURBSPatch& patch) {
       const int patch_id = stepReader.getPatchIds()[index];
       const auto wire_ids = stepReader.getTrimmingCurveWireIds(index);
-      if(should_skip_patchwise_outputs(patches[index]))
-      {
-        continue;
-      }
       stats_writer.writeStatsForPatch(patch_id,
-                                      patches[index],
+                                      patch,
                                       wire_ids,
                                       stepReader.patchWasOriginallyPeriodic_u(index),
                                       stepReader.patchWasOriginallyPeriodic_v(index));
-    }
+    });
   }
 
   return rc;

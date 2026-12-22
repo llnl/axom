@@ -154,19 +154,11 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
   stepReader.setFileName(fileName);
 
   constexpr bool validate = false;
-  const int ret = stepReader.read(validate);
-  if(ret != 0)
-  {
-    SLIC_ERROR(axom::fmt::format("Failed to read STEP file '{}'", fileName));
-  }
+  ASSERT_EQ(stepReader.read(validate), 0) << fileName;
+  ASSERT_GT(stepReader.numPatches(), 0) << fileName;
+  ASSERT_EQ(stepReader.getNonemptyPatchIndices().size(), stepReader.numPatches()) << fileName;
 
   const auto& patches = stepReader.getPatchArray();
-  EXPECT_GT(patches.size(), 0) << "No NURBS patches were extracted from '" << fileName << "'";
-  if(patches.empty())
-  {
-    return;
-  }
-
   const auto shapeBbox = stepReader.getBRepBoundingBox().scale(1.1);
   const auto bboxDiag = shapeBbox.range();
 
@@ -237,8 +229,11 @@ namespace
 void expectEmptyReader(quest::STEPReader& reader)
 {
   EXPECT_TRUE(reader.getPatchArray().empty());
+  EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
   EXPECT_TRUE(reader.getPatchIds().empty());
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(0));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
   EXPECT_TRUE(reader.getFileUnits().empty());
   EXPECT_TRUE(reader.getBRepStats().empty());
   EXPECT_FALSE(reader.getBRepBoundingBox().isValid());
@@ -309,8 +304,11 @@ TEST(quest_step_reader, repeated_reads)
 
       axom::Array<int> periodic_v_faces;
       axom::Array<int> multi_wire_faces;
-      for(int i = 0; i < reader.numPatches(); ++i)
+      const auto nonempty = reader.getNonemptyPatchIndices();
+      ASSERT_EQ(nonempty.size(), reader.numPatches());
+      for(int i = 0; i < nonempty.size(); ++i)
       {
+        EXPECT_EQ(nonempty[i], i);
         SCOPED_TRACE(i);
         EXPECT_EQ(reader.getPatchIds()[i], i);
         EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(i));
@@ -346,8 +344,11 @@ TEST(quest_step_reader, exported_patch_statistics)
   reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", "tet.step"));
   ASSERT_EQ(reader.read(false), 0);
   ASSERT_EQ(reader.numPatches(), 4);
+  EXPECT_EQ(reader.getNonemptyPatchIndices().size(), 4);
   EXPECT_FALSE(reader.hasPatchGeometry(-1));
   EXPECT_FALSE(reader.hasPatchGeometry(reader.numPatches()));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(-1));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(-1));
 
   // Replace one imported patch with an empty slot and append geometry without metadata.
   auto& patches = reader.getPatchArray();
@@ -357,8 +358,13 @@ TEST(quest_step_reader, exported_patch_statistics)
   patches[1] = quest::STEPReader::NURBSPatch {};
   patches.push_back(extra);
   EXPECT_EQ(reader.numPatches(), 5);
+  EXPECT_EQ(reader.getPatchIds().size(), 4);
   EXPECT_FALSE(reader.hasPatchGeometry(1));
   EXPECT_TRUE(reader.hasPatchGeometry(4));
+  EXPECT_TRUE(reader.getTrimmingCurveWireIds(4).empty());
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(4));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(4));
+  EXPECT_EQ(reader.getNonemptyPatchIndices(), (quest::STEPReader::IndexArray {0, 2, 3, 4}));
 
   const auto stats = reader.getBRepStats();
   EXPECT_NE(stats.find("Mesh has 4 patches with a total of 13 trimming curves"), std::string::npos)
@@ -373,6 +379,7 @@ TEST(quest_step_reader, exported_patch_statistics)
   {
     patch = quest::STEPReader::NURBSPatch {};
   }
+  EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
   const auto empty = reader.getBRepStats();
   EXPECT_NE(empty.find("Mesh has 0 patches with a total of 0 trimming curves"), std::string::npos)
     << empty;

@@ -488,14 +488,12 @@ void check_step_file_evaluation()
   step_reader.setFileName(fileName);
 
   constexpr bool validate = false;
-  const int ret = step_reader.read(validate);
-  if(ret != 0)
-  {
-    SLIC_ERROR(axom::fmt::format("Failed to read STEP file '{}'", fileName));
-  }
+  ASSERT_EQ(step_reader.read(validate), 0) << fileName;
+  ASSERT_GT(step_reader.numPatches(), 0);
+  ASSERT_EQ(step_reader.getNonemptyPatchIndices().size(), step_reader.numPatches()) << fileName;
 
   // Get patches from the shape
-  const auto patches = step_reader.getPatchArray();
+  const auto& patches = step_reader.getPatchArray();
 
   // Get a triangulation of the shape
   axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE> tri_mesh(3, axom::mint::TRIANGLE);
