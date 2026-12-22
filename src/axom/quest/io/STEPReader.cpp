@@ -56,7 +56,10 @@
 #include "opencascade/TopoDS_Wire.hxx"
 #include "opencascade/TopoDS.hxx"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <utility>
@@ -73,7 +76,6 @@ struct PatchData
   bool wasOriginallyPeriodic_v {false};
   bool was_reversed_u {false};
   axom::primal::BoundingBox<double, 2> parametricBBox;
-  axom::primal::BoundingBox<double, 3> physicalBBox;
   axom::Array<bool> trimmingCurves_originallyPeriodic;
 };
 
@@ -704,7 +706,6 @@ public:
         patchData.wasOriginallyPeriodic_v = patchProcessor.patchWasOriginallyPeriodic_v();
         patchData.was_reversed_u = (face.Orientation() != TopAbs_FORWARD);
         patchData.parametricBBox = faceBoundingBox(face);
-        patchData.physicalBBox = patches[patchIndex].boundingBox();
 
         // Apply the face orientation to the Axom patch so that normals are
         // consistent with the original B-Rep.
@@ -1248,255 +1249,154 @@ axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchArrayInd
   return m_trimmingCurveWireIds[patchArrayIndex].view();
 }
 
+namespace
+{
+// Accumulate the integer measurements in the BRep report without storing each sample.
+struct CountStatistics
+{
+  axom::IndexType count {0};
+  axom::IndexType min {0};
+  axom::IndexType max {0};
+  double sum {0.};
+  double sumSquared {0.};
+
+  void add(axom::IndexType value)
+  {
+    min = count == 0 ? value : std::min(min, value);
+    max = count == 0 ? value : std::max(max, value);
+    ++count;
+    const double sample = static_cast<double>(value);
+    sum += sample;
+    sumSquared += sample * sample;
+  }
+
+  double mean() const { return count == 0 ? 0. : sum / count; }
+
+  double stddev() const
+  {
+    const double avg = mean();
+    return count == 0 ? 0. : std::sqrt(std::max(0., sumSquared / count - avg * avg));
+  }
+};
+}  // namespace
+
 std::string STEPReader::getBRepStats() const
 {
-  // early return if the step file has not been loaded
-  // (or, e.g. for the derived PSTEPReader class, if it's not loaded on this rank)
   if(!m_stepProcessor)
   {
     return "";
   }
 
-  // Helper struct for simple stats over a collection of integers
-  struct AccumStatistics
+  struct PatchCounts
   {
-    int min;
-    int max;
-    double mean;
-    double stddev;
+    axom::IndexType total {0};
+    axom::IndexType rational {0};
+    axom::IndexType periodic_u {0};
+    axom::IndexType periodic_v {0};
+  };
+  struct CurveCounts
+  {
+    axom::IndexType total {0};
+    axom::IndexType rational {0};
+    axom::IndexType periodic {0};
   };
 
-  // Lambda to generate AccumStatistics for a list of integers
-  auto computeStatistics = [](const std::vector<int>& data) -> AccumStatistics {
-    if(data.empty())
-    {
-      return {};
-    }
-
-    AccumStatistics stats;
-    stats.min = *std::min_element(data.begin(), data.end());
-    stats.max = *std::max_element(data.begin(), data.end());
-
-    const double sum = std::accumulate(data.begin(), data.end(), 0.0);
-    const double sumSquared =
-      std::accumulate(data.begin(), data.end(), 0.0, [](double a, double b) { return a + b * b; });
-    stats.mean = sum / data.size();
-    stats.stddev = std::sqrt(sumSquared / data.size() - stats.mean * stats.mean);
-    return stats;
-  };
-
+  internal::StepFileProcessor::BBox3D meshBBox;
+  std::map<std::pair<int, int>, PatchCounts> patchHistogram;
+  std::map<int, CurveCounts> curveHistogram;
+  CountStatistics uSpans, vSpans, trimsPerPatch, curveDegree, spansPerCurve;
   const auto patchData = m_stepProcessor->getPatchData();
+  for(axom::IndexType i = 0; i < m_patches.size(); ++i)
+  {
+    const auto& patch = m_patches[i];
+    meshBBox.addBox(patch.boundingBox());
+    uSpans.add(patch.getKnots_u().getNumKnotSpans());
+    vSpans.add(patch.getKnots_v().getNumKnotSpans());
+    trimsPerPatch.add(patch.getNumTrimmingCurves());
+
+    // Skipped faces retain their slots but have no degree to report.
+    // Callers can also add patches or trims without source metadata.
+    axom::ArrayView<const bool> periodicTrims;
+    if(i < patchData.size() && patchData[i].converted)
+    {
+      const auto& data = patchData[i];
+      auto& counts = patchHistogram[{patch.getDegree_u(), patch.getDegree_v()}];
+      ++counts.total;
+      counts.rational += patch.isRational();
+      counts.periodic_u += data.wasOriginallyPeriodic_u;
+      counts.periodic_v += data.wasOriginallyPeriodic_v;
+      periodicTrims = data.trimmingCurves_originallyPeriodic.view();
+    }
+
+    const auto& curves = patch.getTrimmingCurves();
+    for(axom::IndexType j = 0; j < curves.size(); ++j)
+    {
+      const auto& curve = curves[j];
+      const int degree = curve.getDegree();
+      auto& counts = curveHistogram[degree];
+      ++counts.total;
+      counts.rational += curve.isRational();
+      counts.periodic += j < periodicTrims.size() && periodicTrims[j];
+      curveDegree.add(degree);
+      spansPerCurve.add(curve.getKnots().getNumKnotSpans());
+    }
+  }
+
   axom::fmt::memory_buffer out;
+  auto dest = std::back_inserter(out);
+  auto writeStats = [&](const char* label, const CountStatistics& stats) {
+    axom::fmt::format_to(dest,
+                         " - Number of {}:  min: {}, max: {}, mean: {:.2f} (stdev: {:.2f})\n",
+                         label,
+                         stats.min,
+                         stats.max,
+                         stats.mean(),
+                         stats.stddev());
+  };
+  auto periodicLabel = [](axom::IndexType count, const char* direction = "") {
+    return count > 0 ? axom::fmt::format("; {} originally periodic{}", count, direction) : "";
+  };
 
-  axom::fmt::format_to(std::back_inserter(out), "Details about loaded mesh:\n");
+  axom::fmt::format_to(dest,
+                       "Details about loaded mesh:\n"
+                       " - Mesh has {} patches with a total of {} trimming curves\n"
+                       " - Bounding box of the mesh in physical space (in {}): {}\n",
+                       m_patches.size(),
+                       curveDegree.count,
+                       getFileUnits(),
+                       meshBBox);
 
-  // summarize the number of patches and trimming curves
+  axom::fmt::format_to(dest, " - Patch degree histogram:\n");
+  for(const auto& [degrees, counts] : patchHistogram)
   {
-    int totalTrimmingCurves = 0;
-    for(const auto& patch : m_patches)
-    {
-      totalTrimmingCurves += patch.getNumTrimmingCurves();
-    }
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Mesh has {} patches with a total of {} trimming curves\n",
-                         m_patches.size(),
-                         totalTrimmingCurves);
+    axom::fmt::format_to(dest,
+                         "   - Degree (u={}, v={}): {} patches ({} rational{}{})\n",
+                         degrees.first,
+                         degrees.second,
+                         counts.total,
+                         counts.rational,
+                         periodicLabel(counts.periodic_u, " in u"),
+                         periodicLabel(counts.periodic_v, " in v"));
   }
+  writeStats("u-spans per patch", uSpans);
+  writeStats("v-spans per patch", vSpans);
+  writeStats("trimming curves per patch", trimsPerPatch);
 
-  // compute and print the bounding box of the mesh in physical space
+  axom::fmt::format_to(dest, " - Mesh trimming curve degree histogram:\n");
+  for(const auto& [degree, counts] : curveHistogram)
   {
-    typename internal::StepFileProcessor::BBox3D meshBBox;
-    for(const auto& value : patchData)
-    {
-      meshBBox.addBox(value.physicalBBox);
-    }
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Bounding box of the mesh in physical space (in {}): {}\n",
-                         this->getFileUnits(),
-                         meshBBox);
+    axom::fmt::format_to(dest,
+                         "   - Degree {}: {} curves ({} rational{})\n",
+                         degree,
+                         counts.total,
+                         counts.rational,
+                         periodicLabel(counts.periodic));
   }
-
-  // compute a histogram of the patch degrees w/ some additional info
-  {
-    struct Counts
-    {
-      int total {0};
-      int rational {0};
-      int periodic_u {0};
-      int periodic_v {0};
-    };
-
-    std::map<std::pair<int, int>, Counts> patchDegrees;
-    for(axom::IndexType i = 0; i < patchData.size(); ++i)
-    {
-      const auto& value = patchData[i];
-      if(!value.converted)
-      {
-        continue;
-      }
-      const auto& patch = m_patches[i];
-      auto& c = patchDegrees[{patch.getDegree_u(), patch.getDegree_v()}];
-      c.total++;
-      if(patch.isRational())
-      {
-        c.rational++;
-      }
-      if(value.wasOriginallyPeriodic_u)
-      {
-        c.periodic_u++;
-      }
-      if(value.wasOriginallyPeriodic_v)
-      {
-        c.periodic_v++;
-      }
-    }
-
-    axom::fmt::format_to(std::back_inserter(out), " - Patch degree histogram:\n");
-    for(const auto& [degs, counts] : patchDegrees)
-    {
-      axom::fmt::format_to(
-        std::back_inserter(out),
-        "   - Degree (u={}, v={}): {} patches ({} rational{}{})\n",
-        degs.first,   // degree u
-        degs.second,  // degree v
-        counts.total,
-        counts.rational,
-        counts.periodic_u > 0 ? axom::fmt::format("; {} originally periodic in u", counts.periodic_u)
-                              : "",
-        counts.periodic_v > 0 ? axom::fmt::format("; {} originally periodic in v", counts.periodic_v)
-                              : "");
-    }
-  }
-
-  // Compute statistics on the number of spans per patch
-  {
-    std::vector<int> uSpansPerPatch;
-    std::vector<int> vSpansPerPatch;
-    for(const auto& patch : m_patches)
-    {
-      uSpansPerPatch.push_back(patch.getKnots_u().getNumKnotSpans());
-      vSpansPerPatch.push_back(patch.getKnots_v().getNumKnotSpans());
-    }
-
-    AccumStatistics uSpansStats = computeStatistics(uSpansPerPatch);
-    AccumStatistics vSpansStats = computeStatistics(vSpansPerPatch);
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Number of u-spans per patch:  min: {}, max: {}, "
-                         "mean: {:.2f} (stdev: {:.2f})\n",
-                         uSpansStats.min,
-                         uSpansStats.max,
-                         uSpansStats.mean,
-                         uSpansStats.stddev);
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Number of v-spans per patch:  min: {}, max: {}, "
-                         "mean: {:.2f} (stdev: {:.2f})\n",
-                         vSpansStats.min,
-                         vSpansStats.max,
-                         vSpansStats.mean,
-                         vSpansStats.stddev);
-  }
-
-  // Compute statistics on the number of trimming curves per patch
-  {
-    std::vector<int> trimmingCurvesPerPatch;
-    for(const auto& patch : m_patches)
-    {
-      trimmingCurvesPerPatch.push_back(patch.getNumTrimmingCurves());
-    }
-
-    AccumStatistics trimmingCurvesStats = computeStatistics(trimmingCurvesPerPatch);
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Number of trimming curves per patch:  min: {}, "
-                         "max: {}, mean: {:.2f} (stdev: {:.2f})\n",
-                         trimmingCurvesStats.min,
-                         trimmingCurvesStats.max,
-                         trimmingCurvesStats.mean,
-                         trimmingCurvesStats.stddev);
-  }
-
-  // Compute statistics on the degrees of the trimming curves in the mesh
-  {
-    struct Counts
-    {
-      int total {0};
-      int rational {0};
-      int periodic {0};
-    };
-
-    std::map<int, Counts> curveDegreeCounts;
-    std::vector<int> curveDegreeList;
-    for(axom::IndexType i = 0; i < patchData.size(); ++i)
-    {
-      const auto& value = patchData[i];
-      const auto& patch = m_patches[i];
-
-      int idx = 0;
-      for(const auto& curve : patch.getTrimmingCurves())
-      {
-        const int degree = curve.getDegree();
-        auto& c = curveDegreeCounts[degree];
-        c.total++;
-        if(curve.isRational())
-        {
-          c.rational++;
-        }
-        if(value.trimmingCurves_originallyPeriodic[idx])
-        {
-          c.periodic++;
-        }
-
-        curveDegreeList.push_back(degree);
-        ++idx;
-      }
-    }
-
-    AccumStatistics curveDegreeStats = computeStatistics(curveDegreeList);
-
-    // Output the results for curve orders
-    axom::fmt::format_to(std::back_inserter(out), " - Mesh trimming curve degree histogram:\n");
-    for(const auto& [deg, counts] : curveDegreeCounts)
-    {
-      axom::fmt::format_to(
-        std::back_inserter(out),
-        "   - Degree {}: {} curves ({} rational{})\n",
-        deg,
-        counts.total,
-        counts.rational,
-        counts.periodic > 0 ? axom::fmt::format("; {} originally periodic", counts.periodic) : "");
-    }
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         "   - Average trimming curve order: {:.2f} (stdev: {:.2f})\n",
-                         curveDegreeStats.mean,
-                         curveDegreeStats.stddev);
-  }
-
-  // Compute statistics on the number of spans in the trimming curves
-  {
-    std::vector<int> spansPerCurve;
-    for(const auto& patch : m_patches)
-    {
-      for(const auto& curve : patch.getTrimmingCurves())
-      {
-        spansPerCurve.push_back(curve.getKnots().getNumKnotSpans());
-      }
-    }
-
-    AccumStatistics spansStats = computeStatistics(spansPerCurve);
-
-    axom::fmt::format_to(std::back_inserter(out),
-                         " - Number of spans per trimming curve:  min: {}, "
-                         "max: {}, mean: {:.2f} (stdev: {:.2f})\n",
-                         spansStats.min,
-                         spansStats.max,
-                         spansStats.mean,
-                         spansStats.stddev);
-  }
+  axom::fmt::format_to(dest,
+                       "   - Average trimming curve order: {:.2f} (stdev: {:.2f})\n",
+                       curveDegree.mean(),
+                       curveDegree.stddev());
+  writeStats("spans per trimming curve", spansPerCurve);
 
   return axom::fmt::to_string(out);
 }
