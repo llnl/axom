@@ -27,6 +27,7 @@ void checkRead(quest::PSTEPReader& reader, const char* filename, bool validate)
   reader.setFileName(myRank == 0 ? path : "");
   ASSERT_EQ(reader.read(validate), 0);
   ASSERT_GT(reader.numPatches(), 0);
+  EXPECT_EQ(reader.getNonemptyPatchIndices().size(), reader.numPatches());
   EXPECT_EQ(reader.getFileUnits().empty(), myRank != 0);
   EXPECT_EQ(reader.getBRepStats().empty(), myRank != 0);
 
@@ -85,6 +86,7 @@ TEST(quest_step_reader_parallel, repeated_reads)
   reader.setFileName("missing_step_reader_parallel.step");
   EXPECT_NE(reader.read(false), 0);
   EXPECT_TRUE(reader.getPatchArray().empty());
+  EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
   EXPECT_TRUE(reader.getPatchIds().empty());
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
   EXPECT_TRUE(reader.getFileUnits().empty());
@@ -101,6 +103,7 @@ TEST(quest_step_reader_parallel, broadcast_preserves_skipped_face)
   ASSERT_EQ(reader.readWithSkippedFace(), 0);
   ASSERT_EQ(reader.numPatches(), 4);
   ASSERT_EQ(reader.getPatchIds().size(), 4);
+  EXPECT_EQ(reader.getNonemptyPatchIndices(), (quest::STEPReader::IndexArray {0, 2, 3}));
   for(int i = 0; i < reader.numPatches(); ++i)
   {
     SCOPED_TRACE(i);

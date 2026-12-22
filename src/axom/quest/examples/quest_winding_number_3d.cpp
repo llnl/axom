@@ -29,6 +29,7 @@
 
 #include "mfem.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace primal = axom::primal;
@@ -378,18 +379,8 @@ int main(int argc, char** argv)
 
     shape_bbox = step_reader.getBRepBoundingBox();
 
-    int num_trimming_curves = 0;
-    for(const auto& patch : step_reader.getPatchArray())
-    {
-      num_trimming_curves += patch.getNumTrimmingCurves();
-    }
-
     SLIC_INFO(step_reader.getBRepStats());
     SLIC_INFO(axom::fmt::format("STEP file units: {}", step_reader.getFileUnits()));
-    SLIC_INFO(axom::fmt::format(axom::utilities::locale(),
-                                "Loaded {} trimmed NURBS patches (with {} trimming curves)",
-                                step_reader.numPatches(),
-                                num_trimming_curves));
 
     if(input.triangulate)
     {
@@ -413,9 +404,31 @@ int main(int argc, char** argv)
                           input.angular_deflection,
                           tri_mesh.getNumberOfCells()));
     }
-    else
+    else if(!input.boxResolution.empty())
     {
-      patches = step_reader.getPatchArray();
+      const auto nonempty = step_reader.getNonemptyPatchIndices();
+      if(nonempty.empty())
+      {
+        SLIC_WARNING("No STEP patches are available for winding number queries.");
+        return 1;
+      }
+      if(nonempty.size() == step_reader.numPatches())
+      {
+        patches = std::move(step_reader.getPatchArray());
+      }
+      else
+      {
+        SLIC_WARNING(
+          axom::fmt::format("Computing winding numbers from {} of {} STEP faces. "
+                            "The remaining surface may be open.",
+                            nonempty.size(),
+                            step_reader.numPatches()));
+        patches.reserve(nonempty.size());
+        for(const int index : nonempty)
+        {
+          patches.push_back(step_reader.getPatchArray()[index]);
+        }
+      }
     }
   }
   else

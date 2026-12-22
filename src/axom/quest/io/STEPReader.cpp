@@ -1239,6 +1239,20 @@ std::string STEPReader::getFileUnits() const
   return m_stepProcessor ? m_stepProcessor->getFileUnits() : "";
 }
 
+STEPReader::IndexArray STEPReader::getNonemptyPatchIndices() const
+{
+  IndexArray indices;
+  indices.reserve(numPatches());
+  for(int i = 0; i < numPatches(); ++i)
+  {
+    if(hasPatchGeometry(i))
+    {
+      indices.push_back(i);
+    }
+  }
+  return indices;
+}
+
 axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchArrayIndex) const
 {
   if(patchArrayIndex < 0 || patchArrayIndex >= static_cast<int>(m_trimmingCurveWireIds.size()))
@@ -1444,14 +1458,14 @@ axom::primal::BoundingBox<double, 3> STEPReader::getBRepBoundingBox(bool useTria
 
 bool STEPReader::patchWasOriginallyPeriodic_u(int patchArrayIndex) const
 {
-  SLIC_ASSERT(patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_u.size());
-  return m_patchOriginallyPeriodic_u[patchArrayIndex] != 0;
+  return patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_u.size() &&
+    m_patchOriginallyPeriodic_u[patchArrayIndex] != 0;
 }
 
 bool STEPReader::patchWasOriginallyPeriodic_v(int patchArrayIndex) const
 {
-  SLIC_ASSERT(patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_v.size());
-  return m_patchOriginallyPeriodic_v[patchArrayIndex] != 0;
+  return patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_v.size() &&
+    m_patchOriginallyPeriodic_v[patchArrayIndex] != 0;
 }
 
 int STEPReader::read(bool validate_model)

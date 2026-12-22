@@ -53,6 +53,9 @@ public:
   /*!
    * \brief Reads the file specified by setFileName(), replacing the current model.
    *
+   * A successful read can leave empty slots for faces that could not be converted.
+   * Use getNonemptyPatchIndices() to iterate over faces with geometry.
+   *
    * \param[in] validate Adds validation tests on the model, when true
    * \return 0 on success. A nonzero return leaves the reader with no patches.
    */
@@ -65,7 +68,12 @@ public:
    * \brief Returns one patch slot per face, in face traversal order.
    *
    * Skipped faces leave empty patches so later faces keep their indices.
-   * Use hasPatchGeometry() to check for empty slots before evaluation.
+   * Use hasPatchGeometry() to check a single slot or getNonemptyPatchIndices()
+   * to iterate over all nonempty patches.
+   *
+   * Face IDs, wire IDs and original periodicity describe the imported geometry.
+   * Editing this array or its trimming curves does not update that metadata.
+   * Keep patches and trims in their original order when using these indices.
    */
   PatchArray& getPatchArray() { return m_patches; }
 
@@ -74,6 +82,16 @@ public:
 
   /// Returns the number of patch slots, including skipped faces.
   int numPatches() const { return m_patches.size(); }
+
+  /*!
+   * \brief Returns the indices of the patch slots that contain geometry, in increasing order.
+   *
+   * Each index identifies a slot in getPatchArray() and the matching face metadata.
+   * The result describes the patch array at the time of the call.
+   *
+   * \sa hasPatchGeometry()
+   */
+  IndexArray getNonemptyPatchIndices() const;
 
   /*!
    * \brief Returns true if the current patch slot contains control points.

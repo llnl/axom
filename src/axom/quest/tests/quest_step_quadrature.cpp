@@ -26,7 +26,12 @@ PatchArray read_step_patches(const std::string& file)
 {
   quest::STEPReader reader;
   reader.setFileName(file);
-  EXPECT_EQ(reader.read(false), 0);
+  EXPECT_EQ(reader.read(false), 0) << file;
+  if(reader.getNonemptyPatchIndices().size() != reader.numPatches())
+  {
+    ADD_FAILURE() << file << " is missing patch geometry";
+    return {};
+  }
   return reader.getPatchArray();
 }
 
@@ -99,7 +104,7 @@ void expect_matching_volume_values(const PatchArray& patches_a,
 TEST(quest_step_quadrature, tet_surface_and_volume)
 {
   auto patches = read_step_patches(std::string(AXOM_DATA_DIR) + "/quest/step/tet.step");
-  EXPECT_EQ(patches.size(), 4);
+  ASSERT_EQ(patches.size(), 4);
 
   auto const_integrand = [](Point3D /*x*/) -> double { return 1.0; };
 
@@ -119,9 +124,8 @@ TEST(quest_step_quadrature, sphere_models_match_unit_sphere_moments)
   auto revolved = read_step_patches(step_dir + "revolved_sphere.step");
   auto biquartic = read_step_patches(step_dir + "biquartic_sphere.step");
 
-  EXPECT_EQ(revolved.size(), 1);
-  EXPECT_FALSE(biquartic.empty());
-  EXPECT_EQ(biquartic.size(), 6);
+  ASSERT_EQ(revolved.size(), 1);
+  ASSERT_EQ(biquartic.size(), 6);
 
   // revolved_sphere.step is a radius-5 sphere, while the biquartic sphere patch is unit-radius.
   transform_patches(revolved, axom::numerics::transforms::scale(1.0 / 5.0, 4));
@@ -166,6 +170,8 @@ TEST(quest_step_quadrature, transformed_sphere_models_match_expected_moments)
   auto revolved = read_step_patches(step_dir + "revolved_sphere.step");
   auto biquartic = read_step_patches(step_dir + "biquartic_sphere.step");
 
+  ASSERT_EQ(revolved.size(), 1);
+  ASSERT_EQ(biquartic.size(), 6);
   transform_patches(revolved, axom::numerics::transforms::scale(1.0 / 5.0, 4));
 
   constexpr double sphere_scale = 1.7;

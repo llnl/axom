@@ -41,6 +41,7 @@ public:
    *
    * On success, all ranks get the same patches, trims, face and wire indices, and periodicity flags.
    * Skipped faces leave empty patches at the same indices on every rank.
+   * Use getNonemptyPatchIndices() on any rank to iterate over patches with geometry.
    * A failed read clears the patches on all ranks.
    *
    * \param[in] validate_model If true, rank 0 runs the checks in STEPReader::read().
