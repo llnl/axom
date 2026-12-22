@@ -1941,6 +1941,46 @@ TEST(primal_intersect, triangle_ray_intersection_unit_seg)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_intersect, obb_obb_test_intersection1D)
+{
+  const int DIM = 1;
+  using CoordType = double;
+  using QPoint = primal::Point<CoordType, DIM>;
+  using QVector = primal::Vector<CoordType, DIM>;
+  using QOBBox = primal::OrientedBoundingBox<CoordType, DIM>;
+
+  QVector u[DIM] = {QVector(1.)};
+  QVector e(1.);
+
+  // [-1, 1]
+  QOBBox obbox1(QPoint(0.), u, e);
+
+  // overlapping: [0.5, 2.5]
+  QOBBox obbox2(QPoint(1.5), u, e);
+  EXPECT_TRUE(axom::primal::intersect(obbox1, obbox2));
+  EXPECT_TRUE(axom::primal::intersect(obbox2, obbox1));
+
+  // touching: [1, 3]
+  QOBBox obbox3(QPoint(2.), u, e);
+  EXPECT_TRUE(axom::primal::intersect(obbox1, obbox3));
+  EXPECT_TRUE(axom::primal::intersect(obbox3, obbox1));
+
+  // contained: [-0.25, 0.25]
+  QOBBox obbox4(QPoint(0.), u, QVector(0.25));
+  EXPECT_TRUE(axom::primal::intersect(obbox1, obbox4));
+  EXPECT_TRUE(axom::primal::intersect(obbox4, obbox1));
+
+  // disjoint, on either side: [9, 11] and [-11, -9]
+  QOBBox obbox5(QPoint(10.), u, e);
+  EXPECT_FALSE(axom::primal::intersect(obbox1, obbox5));
+  EXPECT_FALSE(axom::primal::intersect(obbox5, obbox1));
+
+  QOBBox obbox6(QPoint(-10.), u, e);
+  EXPECT_FALSE(axom::primal::intersect(obbox1, obbox6));
+  EXPECT_FALSE(axom::primal::intersect(obbox6, obbox1));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_intersect, obb_obb_test_intersection2D)
 {
   const int DIM = 2;
