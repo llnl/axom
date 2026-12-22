@@ -16,6 +16,7 @@
 #include "axom/primal/geometry/Point.hpp"
 #include "axom/primal/geometry/Vector.hpp"
 #include "axom/primal/geometry/OrientedBoundingBox.hpp"
+#include "axom/primal/operators/squared_distance.hpp"
 
 namespace primal = axom::primal;
 
@@ -677,6 +678,41 @@ TEST(primal_OBBox, obb_test_furthest_point)
   pt4.array()[1] = 0.1;
   pt5.array()[1] = -1.;
   EXPECT_TRUE(obbox1.furthestPoint(pt4) == pt5);
+}
+
+TEST(primal_OBBox, obb_test_furthest_point_offcenter)
+{
+  constexpr int DIM = 3;
+  using CoordType = double;
+  using QPoint = primal::Point<CoordType, DIM>;
+  using QVector = primal::Vector<CoordType, DIM>;
+  using QOBBox = primal::OrientedBoundingBox<CoordType, DIM>;
+
+  // box with axes rotated by 45 degrees about z, centered away from the origin
+  const double s = std::sqrt(0.5);
+  QVector u[DIM] = {QVector {s, s, 0.}, QVector {-s, s, 0.}, QVector {0., 0., 1.}};
+  const QVector e {2., 1., 0.5};
+  const QPoint c {10., 20., 30.};
+  QOBBox obbox(c, u, e);
+
+  // the furthest point from the box center's +u0,+u1,+u2 side is the opposite vertex
+  const QPoint pt = c + 5. * u[0] + 5. * u[1] + 5. * u[2];
+  const QPoint expected = c - e[0] * u[0] - e[1] * u[1] - e[2] * u[2];
+
+  const QPoint far = obbox.furthestPoint(pt);
+  for(int i = 0; i < DIM; ++i)
+  {
+    EXPECT_NEAR(far[i], expected[i], 1e-12);
+  }
+  EXPECT_TRUE(obbox.contains(far, 1e-12));
+
+  // check against a brute force search over the box vertices
+  double maxDist = 0.;
+  for(const auto& v : obbox.vertices())
+  {
+    maxDist = axom::utilities::max(maxDist, primal::squared_distance(pt, v));
+  }
+  EXPECT_NEAR(primal::squared_distance(pt, far), maxDist, 1e-9);
 }
 
 int main(int argc, char* argv[])

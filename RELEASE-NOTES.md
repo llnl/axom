@@ -81,6 +81,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 
 ### Fixed
 - Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
+- Primal: `OrientedBoundingBox::furthestPoint()` now returns a point in world coordinates for boxes that are not
+  centered at the origin; it previously omitted the box centroid.
 - Sidre: Fixed `MFEMSidreDataCollection` parallel reload for workflows that save copied `ParMesh` and `ParGridFunction` objects backed by external strided coord/vector views.
 - Spin:`BVH::getBounds()` now returns an invalid bounding box instead of one that covers the whole coordinate range,
   when an empty BVH is constructed.
