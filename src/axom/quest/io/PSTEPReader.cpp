@@ -28,172 +28,129 @@ int PSTEPReader::read(bool validate_model)
 //------------------------------------------------------------------------------
 int PSTEPReader::broadcastReadResult(int rc)
 {
-  switch(m_my_rank)
+  if(m_num_ranks <= 1)
   {
-  // handle rank 0
-  case 0:
-    if(m_num_ranks <= 1)
-    {
-      return rc;
-    }
+    return rc;
+  }
 
-    bcast_int(rc);
-    if(rc == READER_SUCCESS)
+  const bool is_root = m_my_rank == 0;
+  if(!is_root)
+  {
+    clear();
+  }
+
+  rc = bcast_int(rc);
+  if(rc != READER_SUCCESS)
+  {
+    return rc;
+  }
+
+  const int num_patches = bcast_int(numPatches());
+  if(is_root)
+  {
+    for(auto& patch : m_patches)
     {
-      // broadcast number of patches, followed by patch data
-      bcast_int(m_patches.size());
-      for(auto& patch : m_patches)
+      // A patch can be marked as trimmed even when it has no trimming curves.
+      bcast_bool(patch.isTrimmed());
+
+      bcast_array(patch.getKnots_u().getArray());
+      bcast_array(patch.getKnots_v().getArray());
+      bcast_array(patch.getControlPoints());
+
+      const bool isRational = bcast_bool(patch.isRational());
+      if(isRational)
       {
-        // broadcast trimmed flag (independent from number of trimming curves)
-        const bool is_trimmed = bcast_bool(patch.isTrimmed());
+        bcast_array(patch.getWeights());
+      }
 
-        // broadcast u- and v- knot vector
-        bcast_array(patch.getKnots_u().getArray());
+      bcast_int(static_cast<int>(patch.getNumTrimmingCurves()));
+      for(auto& cur : patch.getTrimmingCurves())
+      {
+        bcast_array(cur.getKnots().getArray());
+        bcast_array(cur.getControlPoints());
 
-        // broadcast v- knot vector
-        bcast_array(patch.getKnots_v().getArray());
+        const bool curIsRational = bcast_bool(cur.isRational());
+        if(curIsRational)
+        {
+          bcast_array(cur.getWeights());
+        }
+      }
+    }
+  }
+  else
+  {
+    m_patches.reserve(num_patches);
+    for(int i = 0; i < num_patches; ++i)
+    {
+      const bool is_trimmed = bcast_bool();
 
-        // broadcast control points
-        bcast_array(patch.getControlPoints());
+      // Release the temporary surface data before receiving the trimming curves.
+      {
+        axom::Array<double> uKnotsArr, vKnotsArr;
+        NURBSPatch::CoordsMat ctrlPts;
+        bcast_array(uKnotsArr);
+        bcast_array(vKnotsArr);
+        bcast_array(ctrlPts);
 
-        // broadcast rational flag and weights
-        const bool isRational = bcast_bool(patch.isRational());
+        const bool isRational = bcast_bool();
         if(isRational)
         {
-          bcast_array(patch.getWeights());
+          NURBSPatch::WeightsMat weights;
+          bcast_array(weights);
+
+          m_patches.emplace_back(NURBSPatch {ctrlPts, weights, uKnotsArr, vKnotsArr});
         }
-
-        // broadcast the trimming curves for this patch
-        const int numTrimmingCurves = static_cast<int>(patch.getNumTrimmingCurves());
-        bcast_int(numTrimmingCurves);
-        for(auto& cur : patch.getTrimmingCurves())
+        else if(ctrlPts.empty())
         {
-          // broadcast the knot vector
-          bcast_array(cur.getKnots().getArray());
-
-          // broadcast the control points
-          bcast_array(cur.getControlPoints());
-
-          // broadcast the weights (if rational)
-          const bool curIsRational = cur.isRational();
-          bcast_bool(curIsRational);
-          if(curIsRational)
-          {
-            bcast_array(cur.getWeights());
-          }
+          // Preserve a skipped face's slot without constructing invalid empty knot vectors.
+          m_patches.emplace_back();
         }
-
-        // Preserve the trimmed state even when there are no trimming curves.
-        if(is_trimmed)
+        else
         {
-          patch.markAsTrimmed();
+          m_patches.emplace_back(NURBSPatch {ctrlPts, uKnotsArr, vKnotsArr});
         }
       }
 
-      // Broadcast stable ids that match the input STEP enumeration
-      bcast_array(m_patchIds);
-      for(auto& wire_ids : m_trimmingCurveWireIds)
+      const int numTrimmingCurves = bcast_int();
+      for(int j = 0; j < numTrimmingCurves; ++j)
       {
-        bcast_array(wire_ids);
+        axom::Array<double> curKnotsArr;
+        NURBSCurve::CoordsVec curControlPoints;
+        bcast_array(curKnotsArr);
+        bcast_array(curControlPoints);
+
+        const bool curIsRational = bcast_bool();
+        if(curIsRational)
+        {
+          NURBSCurve::WeightsVec curWeights;
+          bcast_array(curWeights);
+
+          m_patches[i].addTrimmingCurve(NURBSCurve {curControlPoints, curWeights, curKnotsArr});
+        }
+        else
+        {
+          m_patches[i].addTrimmingCurve(NURBSCurve {curControlPoints, curKnotsArr});
+        }
       }
 
-      // Broadcast periodicity flags for each patch
-      bcast_array(m_patchOriginallyPeriodic_u);
-      bcast_array(m_patchOriginallyPeriodic_v);
+      // Preserve the trimmed state even when there are no trimming curves.
+      if(is_trimmed)
+      {
+        m_patches[i].markAsTrimmed();
+      }
     }
-    break;
-  //handle other ranks
-  default:
-    clear();
-    rc = bcast_int();
-    if(rc == READER_SUCCESS)
-    {
-      // receive and reconstruct each NURBSPatch
-      const int numPatches = bcast_int();
-      m_patches.reserve(numPatches);
-      for(int i = 0; i < numPatches; ++i)
-      {
-        const bool is_trimmed = bcast_bool();
 
-        {
-          // receive the u-knotvector
-          axom::Array<double> uKnotsArr;
-          bcast_array(uKnotsArr);
-
-          // receive the v-knotvector
-          axom::Array<double> vKnotsArr;
-          bcast_array(vKnotsArr);
-
-          // receive control points data
-          NURBSPatch::CoordsMat ctrlPts;
-          bcast_array(ctrlPts);
-
-          // receive weights if rational
-          const bool isRational = bcast_bool();
-          if(isRational)
-          {
-            NURBSPatch::WeightsMat weights;
-            bcast_array(weights);
-
-            m_patches.emplace_back(NURBSPatch {ctrlPts, weights, uKnotsArr, vKnotsArr});
-          }
-          else if(ctrlPts.empty())
-          {
-            // Preserve a skipped face's slot without constructing invalid empty knot vectors.
-            m_patches.emplace_back();
-          }
-          else
-          {
-            m_patches.emplace_back(NURBSPatch {ctrlPts, uKnotsArr, vKnotsArr});
-          }
-        }
-
-        const int numTrimmingCurves = bcast_int();
-        for(int j = 0; j < numTrimmingCurves; ++j)
-        {
-          // receive the knot vector
-          axom::Array<double> curKnotsArr;
-          bcast_array(curKnotsArr);
-
-          // receive the control points
-          NURBSCurve::CoordsVec curControlPoints;
-          bcast_array(curControlPoints);
-
-          const bool curIsRational = bcast_bool();
-          if(curIsRational)
-          {
-            NURBSCurve::WeightsVec curWeights;
-            bcast_array(curWeights);
-
-            m_patches[i].addTrimmingCurve(NURBSCurve {curControlPoints, curWeights, curKnotsArr});
-          }
-          else
-          {
-            m_patches[i].addTrimmingCurve(NURBSCurve {curControlPoints, curKnotsArr});
-          }
-        }
-
-        // Preserve the trimmed state even when there are no trimming curves.
-        if(is_trimmed)
-        {
-          m_patches[i].markAsTrimmed();
-        }
-      }
-
-      // Receive stable ids that match the input STEP enumeration
-      bcast_array(m_patchIds);
-      m_trimmingCurveWireIds.resize(numPatches);
-      for(int i = 0; i < numPatches; ++i)
-      {
-        bcast_array(m_trimmingCurveWireIds[i]);
-      }
-
-      // Receive periodicity flags for each patch
-      bcast_array(m_patchOriginallyPeriodic_u);
-      bcast_array(m_patchOriginallyPeriodic_v);
-    }
-    break;
+    m_trimmingCurveWireIds.resize(num_patches);
   }
+
+  // Keep one metadata entry per patch slot, including skipped faces.
+  bcast_array(m_patchIds);
+  for(auto& wire_ids : m_trimmingCurveWireIds)
+  {
+    bcast_array(wire_ids);
+  }
+  bcast_array(m_patchOriginallyPeriodic_u);
+  bcast_array(m_patchOriginallyPeriodic_v);
 
   return rc;
 }

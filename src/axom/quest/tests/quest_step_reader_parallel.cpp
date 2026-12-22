@@ -27,6 +27,8 @@ void checkRead(quest::PSTEPReader& reader, const char* filename, bool validate)
   reader.setFileName(myRank == 0 ? path : "");
   ASSERT_EQ(reader.read(validate), 0);
   ASSERT_GT(reader.numPatches(), 0);
+  EXPECT_EQ(reader.getFileUnits().empty(), myRank != 0);
+  EXPECT_EQ(reader.getBRepStats().empty(), myRank != 0);
 
   // Rank 0 already used the serial reader. Check the reconstruction on each receiver.
   if(myRank == 0)
@@ -85,13 +87,15 @@ TEST(quest_step_reader_parallel, repeated_reads)
   EXPECT_TRUE(reader.getPatchArray().empty());
   EXPECT_TRUE(reader.getPatchIds().empty());
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
+  EXPECT_TRUE(reader.getFileUnits().empty());
+  EXPECT_TRUE(reader.getBRepStats().empty());
 
   checkRead(reader, "bearings.step", false);
 }
 
-TEST(quest_step_reader_parallel, skipped_face)
+TEST(quest_step_reader_parallel, broadcast_preserves_skipped_face)
 {
-  // Note: The SkippedFaceReader (above) artifically removes face 1 for testing
+  // SkippedFaceReader replaces patch 1 of the tetrahedron with an empty slot on rank 0.
   SkippedFaceReader reader(MPI_COMM_WORLD);
   reader.setFileName(fs::joinPath(AXOM_DATA_DIR, "quest/step/tet.step"));
   ASSERT_EQ(reader.readWithSkippedFace(), 0);
@@ -102,7 +106,7 @@ TEST(quest_step_reader_parallel, skipped_face)
     SCOPED_TRACE(i);
     const auto& patch = reader.getPatchArray()[i];
     EXPECT_EQ(reader.getPatchIds()[i], i);
-    EXPECT_EQ(patch.getControlPoints().empty(), i == 1);
+    EXPECT_EQ(reader.hasPatchGeometry(i), i != 1);
     EXPECT_EQ(patch.isValidNURBS(), i != 1);
     EXPECT_EQ(patch.getNumTrimmingCurves(), i == 1 ? 0 : 3);
     EXPECT_EQ(reader.getTrimmingCurveWireIds(i).size(), patch.getNumTrimmingCurves());
