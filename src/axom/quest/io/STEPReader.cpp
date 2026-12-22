@@ -68,7 +68,7 @@ namespace axom::quest
 {
 namespace internal
 {
-/// Metadata for one source face. Faces that could not be converted keep the defaults.
+/// Metadata for one face. Faces that could not be converted keep the defaults.
 struct PatchData
 {
   bool converted {false};
@@ -1306,25 +1306,30 @@ std::string STEPReader::getBRepStats() const
   std::map<int, CurveCounts> curveHistogram;
   CountStatistics uSpans, vSpans, trimsPerPatch, curveDegree, spansPerCurve;
   const auto patchData = m_stepProcessor->getPatchData();
-  for(axom::IndexType i = 0; i < m_patches.size(); ++i)
+  for(int i = 0; i < numPatches(); ++i)
   {
+    if(!hasPatchGeometry(i))
+    {
+      continue;
+    }
+
     const auto& patch = m_patches[i];
     meshBBox.addBox(patch.boundingBox());
     uSpans.add(patch.getKnots_u().getNumKnotSpans());
     vSpans.add(patch.getKnots_v().getNumKnotSpans());
     trimsPerPatch.add(patch.getNumTrimmingCurves());
 
-    // Skipped faces retain their slots but have no degree to report.
-    // Callers can also add patches or trims without source metadata.
+    auto& patchCounts = patchHistogram[{patch.getDegree_u(), patch.getDegree_v()}];
+    ++patchCounts.total;
+    patchCounts.rational += patch.isRational();
+
+    // Only original periodicity depends on import metadata, which caller-added geometry lacks.
     axom::ArrayView<const bool> periodicTrims;
     if(i < patchData.size() && patchData[i].converted)
     {
       const auto& data = patchData[i];
-      auto& counts = patchHistogram[{patch.getDegree_u(), patch.getDegree_v()}];
-      ++counts.total;
-      counts.rational += patch.isRational();
-      counts.periodic_u += data.wasOriginallyPeriodic_u;
-      counts.periodic_v += data.wasOriginallyPeriodic_v;
+      patchCounts.periodic_u += data.wasOriginallyPeriodic_u;
+      patchCounts.periodic_v += data.wasOriginallyPeriodic_v;
       periodicTrims = data.trimmingCurves_originallyPeriodic.view();
     }
 
@@ -1359,12 +1364,25 @@ std::string STEPReader::getBRepStats() const
 
   axom::fmt::format_to(dest,
                        "Details about loaded mesh:\n"
-                       " - Mesh has {} patches with a total of {} trimming curves\n"
-                       " - Bounding box of the mesh in physical space (in {}): {}\n",
-                       m_patches.size(),
-                       curveDegree.count,
-                       getFileUnits(),
-                       meshBBox);
+                       " - Mesh has {} patches with a total of {} trimming curves\n",
+                       trimsPerPatch.count,
+                       curveDegree.count);
+  const auto emptySlots = m_patches.size() - trimsPerPatch.count;
+  if(emptySlots > 0)
+  {
+    axom::fmt::format_to(dest, " - Empty patch slots: {}\n", emptySlots);
+  }
+  if(meshBBox.isValid())
+  {
+    axom::fmt::format_to(dest,
+                         " - Bounding box of the mesh in physical space (in {}): {}\n",
+                         getFileUnits(),
+                         meshBBox);
+  }
+  else
+  {
+    axom::fmt::format_to(dest, " - Bounding box of the mesh in physical space: unavailable\n");
+  }
 
   axom::fmt::format_to(dest, " - Patch degree histogram:\n");
   for(const auto& [degrees, counts] : patchHistogram)
@@ -1393,7 +1411,7 @@ std::string STEPReader::getBRepStats() const
                          periodicLabel(counts.periodic));
   }
   axom::fmt::format_to(dest,
-                       "   - Average trimming curve order: {:.2f} (stdev: {:.2f})\n",
+                       "   - Average trimming curve degree: {:.2f} (stdev: {:.2f})\n",
                        curveDegree.mean(),
                        curveDegree.stddev());
   writeStats("spans per trimming curve", spansPerCurve);
@@ -1454,7 +1472,7 @@ int STEPReader::read(bool validate_model)
   processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
   m_stepProcessor = std::move(processor);
 
-  // Patch indices match the input face enumeration, including skipped faces.
+  // Patch indices follow face traversal order, including skipped faces.
   m_patchIds.resize(m_patches.size());
   m_patchOriginallyPeriodic_u.resize(m_patches.size());
   m_patchOriginallyPeriodic_v.resize(m_patches.size());
