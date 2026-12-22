@@ -62,26 +62,38 @@ public:
   std::string getFileUnits() const;
 
   /*!
-   * \brief Returns one patch per source face, in face order.
+   * \brief Returns one patch slot per face, in face traversal order.
    *
    * Skipped faces leave empty patches so later faces keep their indices.
-   * Use \c patch.getControlPoints().empty() to identify and skip these patches before evaluation.
+   * Use hasPatchGeometry() to check for empty slots before evaluation.
    */
   PatchArray& getPatchArray() { return m_patches; }
 
-  /// Returns the patches in source face order, including empty entries for skipped faces.
+  /// Returns the patches in face traversal order, including empty entries for skipped faces.
   const PatchArray& getPatchArray() const { return m_patches; }
 
   /// Returns the number of patch slots, including skipped faces.
   int numPatches() const { return m_patches.size(); }
 
-  /// Returns the zero-based source face index for each entry in getPatchArray().
+  /*!
+   * \brief Returns true if the current patch slot contains control points.
+   *
+   * Returns false for empty slots and out-of-range indices. This check does
+   * not validate the NURBS representation or the trimming curves.
+   */
+  bool hasPatchGeometry(int patchArrayIndex) const
+  {
+    return patchArrayIndex >= 0 && patchArrayIndex < numPatches() &&
+      !m_patches[patchArrayIndex].getControlPoints().empty();
+  }
+
+  /// Returns the zero-based face index for each entry in getPatchArray().
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
    * \brief Returns the wire index for each trimming curve on the patch.
    *
-   * Wire indices start at zero on each source face. Entry \a i identifies the
+   * Wire indices start at zero on each face. Entry \a i identifies the
    * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
    * The view is empty for skipped faces and invalid indices.
    */
@@ -95,7 +107,7 @@ public:
   /// Returns false for skipped faces.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Returns patch and trim statistics, or an empty string if this rank has no BRep.
+  /// Reports statistics for nonempty patches, or an empty string if this rank has no BRep.
   std::string getBRepStats() const;
 
   /// Returns the axis-aligned bounds of the converted BRep,

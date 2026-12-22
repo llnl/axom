@@ -340,6 +340,46 @@ TEST(quest_step_reader, repeated_reads)
   }
 }
 
+TEST(quest_step_reader, exported_patch_statistics)
+{
+  quest::STEPReader reader;
+  reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", "tet.step"));
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 4);
+  EXPECT_FALSE(reader.hasPatchGeometry(-1));
+  EXPECT_FALSE(reader.hasPatchGeometry(reader.numPatches()));
+
+  // Replace one imported patch with an empty slot and append geometry without metadata.
+  auto& patches = reader.getPatchArray();
+  ASSERT_EQ(patches[0].getNumTrimmingCurves(), 3);
+  auto extra = patches[0];
+  extra.addTrimmingCurve(patches[0].getTrimmingCurves()[0]);
+  patches[1] = quest::STEPReader::NURBSPatch {};
+  patches.push_back(extra);
+  EXPECT_EQ(reader.numPatches(), 5);
+  EXPECT_FALSE(reader.hasPatchGeometry(1));
+  EXPECT_TRUE(reader.hasPatchGeometry(4));
+
+  const auto stats = reader.getBRepStats();
+  EXPECT_NE(stats.find("Mesh has 4 patches with a total of 13 trimming curves"), std::string::npos)
+    << stats;
+  EXPECT_NE(stats.find("Empty patch slots: 1"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Degree (u=1, v=1): 4 patches"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("trimming curves per patch:  min: 3, max: 4"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Degree 1: 13 curves"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Average trimming curve degree: 1.00"), std::string::npos) << stats;
+
+  for(auto& patch : patches)
+  {
+    patch = quest::STEPReader::NURBSPatch {};
+  }
+  const auto empty = reader.getBRepStats();
+  EXPECT_NE(empty.find("Mesh has 0 patches with a total of 0 trimming curves"), std::string::npos)
+    << empty;
+  EXPECT_NE(empty.find("Empty patch slots: 5"), std::string::npos) << empty;
+  EXPECT_NE(empty.find("physical space: unavailable"), std::string::npos) << empty;
+}
+
 //------------------------------------------------------------------------------
 // If the STEP file is read properly, then the resulting GWN should be integer-valued
 TEST(quest_step_reader, test_tet) { runStepFileTest("tet.step"); }
