@@ -114,7 +114,7 @@ NPatch toAxomPatch(const opencascade::handle<Geom_BSplineSurface>& surface)
   return NPatch(points, weights, uknots, vknots);
 }
 
-/// Converts a nonperiodic Open Cascade parametric curve to a NURBSCurve.
+/// Converts a nonperiodic Open Cascade 2D curve to a NURBSCurve.
 NCurve toAxomCurve(const opencascade::handle<Geom2d_BSplineCurve>& curve)
 {
   SLIC_ERROR_IF(curve->IsPeriodic(), "Axom's NURBSCurve only supports non-periodic curves");
@@ -168,16 +168,6 @@ void validateClamping(int patchIndex,
                                          patchIndex,
                                          sum));
 }
-
-/// Reflects a trimming curve in u to match a u-reversed patch parameterization.
-void reflectCurve_u(NCurve& curve, double umin, double umax)
-{
-  auto& ctrl = curve.getControlPoints();
-  for(int i = 0; i < ctrl.size(); ++i)
-  {
-    ctrl[i][0] = umin + umax - ctrl[i][0];
-  }
-}
 }  // namespace
 
 /**
@@ -185,7 +175,9 @@ void reflectCurve_u(NCurve& curve, double umin, double umax)
  * and convert the patches and trimming curves to Axom's NURBSPatch and NURBSCurve primitives.
  * 
  * Implementation note: Since Axom's primitives do not support periodic knots, 
- * we must convert the Open Cascade analogues to an open/clamped representation, when necessary.
+ * we must convert the Open Cascade analogues to a clamped representation, when necessary.
+ *
+ * \sa internal/STEPReaderConversion.hpp for the terminology
  */
 class StepFileProcessor
 {
@@ -276,32 +268,22 @@ private:
         validateClamping(patchIndex, clamped, splineSurface);
       }
 
-      // Apply the face orientation to the Axom patch so that normals are
-      // consistent with the original B-Rep.
+      SLIC_INFO_ROOT_IF(
+        m_verbose,
+        axom::fmt::format("[Patch {}]: BBox in parameter space: {}",
+                          patchIndex,
+                          BBox2D(PointType2D {patch.getMinKnot_u(), patch.getMinKnot_v()},
+                                 PointType2D {patch.getMaxKnot_u(), patch.getMaxKnot_v()})));
+
+      // Orient each pcurve along its wire to get a trimming curve. If the face is reversed,
+      // reverseOrientation_u() below will flip each trim, so attach it in the opposite direction.
       const bool reverseFace = face.Orientation() != TopAbs_FORWARD;
-      if(reverseFace)
-      {
-        patch.reverseOrientation_u();
-      }
-
-      const double umin = patch.getMinKnot_u();
-      const double umax = patch.getMaxKnot_u();
-      SLIC_INFO_ROOT_IF(m_verbose,
-                        axom::fmt::format("[Patch {}]: BBox in parametric space: {}",
-                                          patchIndex,
-                                          BBox2D(PointType2D {umin, patch.getMinKnot_v()},
-                                                 PointType2D {umax, patch.getMaxKnot_v()})));
-
       for(const auto& pcurve : conversion.collectPcurves(patchIndex, sourceFace))
       {
         auto curve = toAxomCurve(pcurve.curve);
         SLIC_ASSERT(curve.isValidNURBS());
         SLIC_ASSERT(curve.getDegree() == pcurve.curve->Degree());
-        if(reverseFace)
-        {
-          reflectCurve_u(curve, umin, umax);
-        }
-        if(pcurve.reversed)
+        if(pcurve.reversed != reverseFace)
         {
           curve.reverseOrientation();
         }
@@ -315,6 +297,12 @@ private:
                                             pcurve.wireIndex,
                                             pcurve.edgeIndex,
                                             curve));
+      }
+
+      // Reverse the patch and its trims together so that normals match the original B-Rep.
+      if(reverseFace)
+      {
+        patch.reverseOrientation_u();
       }
     }
   }

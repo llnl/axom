@@ -12,11 +12,22 @@
  * \brief Builds Open Cascade geometry for the STEP reader tests
  */
 
+#include "opencascade/BRepBuilderAPI_MakeEdge.hxx"
+#include "opencascade/BRepBuilderAPI_MakeFace.hxx"
+#include "opencascade/BRepBuilderAPI_MakeWire.hxx"
+#include "opencascade/BRepLib.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
 #include "opencascade/Geom_CylindricalSurface.hxx"
+#include "opencascade/Geom_Plane.hxx"
 #include "opencascade/Geom_RectangularTrimmedSurface.hxx"
+#include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/GeomConvert.hxx"
 #include "opencascade/gp_Ax3.hxx"
+#include "opencascade/gp_Pnt2d.hxx"
+#include "opencascade/TColgp_Array1OfPnt2d.hxx"
+#include "opencascade/TColStd_Array1OfInteger.hxx"
+#include "opencascade/TColStd_Array1OfReal.hxx"
+#include "opencascade/TopoDS_Face.hxx"
 
 #include <numbers>
 
@@ -30,6 +41,44 @@ inline opencascade::handle<Geom_BSplineSurface> makeSplineCylinder(double height
 {
   return GeomConvert::SurfaceToBSplineSurface(
     new Geom_RectangularTrimmedSurface(new Geom_CylindricalSurface(gp_Ax3(), 2.), 0., period, 0., height));
+}
+
+/// Returns a line segment from \a a to \a b as a spline curve over the interval [\a first, \a last].
+inline opencascade::handle<Geom2d_BSplineCurve> makeLinearPcurve(const gp_Pnt2d& a,
+                                                                 const gp_Pnt2d& b,
+                                                                 double first,
+                                                                 double last)
+{
+  TColgp_Array1OfPnt2d poles(1, 2);
+  poles(1) = a;
+  poles(2) = b;
+  TColStd_Array1OfReal knots(1, 2);
+  knots(1) = first;
+  knots(2) = last;
+  TColStd_Array1OfInteger multiplicities(1, 2);
+  multiplicities.Init(2);
+  return new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
+}
+
+/// Returns the unit square in the xy-plane, trimmed from a surface with parameters in [-2, 3]^2.
+/// Each edge interval is [0, 1], but its pcurve covers [-1, 2] and extends past both ends of the edge.
+/// The pcurves are splines, since a STEP file keeps the unused parts of a spline.
+inline TopoDS_Face makeExtendedPcurveFace()
+{
+  const auto surface = GeomConvert::SurfaceToBSplineSurface(
+    new Geom_RectangularTrimmedSurface(new Geom_Plane(gp_Ax3()), -2., 3., -2., 3.));
+  const gp_Pnt2d corners[] = {{0., 0.}, {1., 0.}, {1., 1.}, {0., 1.}};
+  BRepBuilderAPI_MakeWire wire;
+  for(int i = 0; i < 4; ++i)
+  {
+    const gp_XY a = corners[i].XY();
+    const gp_XY b = corners[(i + 1) % 4].XY();
+    const auto pcurve = makeLinearPcurve(2. * a - b, 2. * b - a, -1., 2.);
+    wire.Add(BRepBuilderAPI_MakeEdge(pcurve, surface, 0., 1.).Edge());
+  }
+  const auto face = BRepBuilderAPI_MakeFace(surface, wire.Wire()).Face();
+  BRepLib::BuildCurves3d(face);
+  return face;
 }
 
 }  // namespace axom::quest::testing::step
