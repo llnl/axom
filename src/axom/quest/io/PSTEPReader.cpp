@@ -102,7 +102,7 @@ int PSTEPReader::broadcastReadResult(int rc)
         }
         else if(ctrlPts.empty())
         {
-          // Preserve a skipped face's slot without constructing invalid empty knot vectors.
+          // Keep an empty patch at this index without constructing invalid empty knot vectors.
           m_patches.emplace_back();
         }
         else
@@ -143,7 +143,7 @@ int PSTEPReader::broadcastReadResult(int rc)
     m_trimmingCurveWireIds.resize(num_patches);
   }
 
-  // Keep one metadata entry per patch slot, including skipped faces.
+  // Every patch has an entry in these arrays, including empty patches.
   bcast_array(m_patchIds);
   for(auto& wire_ids : m_trimmingCurveWireIds)
   {

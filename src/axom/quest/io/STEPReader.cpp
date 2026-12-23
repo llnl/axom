@@ -71,7 +71,7 @@ namespace axom::quest
 {
 namespace internal
 {
-/// Metadata for one face. Faces that could not be converted keep the defaults.
+/// Data recorded for one face during a read. Faces that could not be converted keep the defaults.
 struct PatchData
 {
   bool converted {false};
@@ -1340,7 +1340,7 @@ std::string STEPReader::getBRepStats() const
     ++patchCounts.total;
     patchCounts.rational += patch.isRational();
 
-    // Only original periodicity depends on import metadata, which caller-added geometry lacks.
+    // Original periodicity is recorded during the read, so patches added afterwards have none.
     axom::ArrayView<const bool> periodicTrims;
     if(i < patchData.size() && patchData[i].converted)
     {
@@ -1384,10 +1384,10 @@ std::string STEPReader::getBRepStats() const
                        " - Mesh has {} patches with a total of {} trimming curves\n",
                        trimsPerPatch.count,
                        curveDegree.count);
-  const auto emptySlots = m_patches.size() - trimsPerPatch.count;
-  if(emptySlots > 0)
+  const auto emptyPatches = m_patches.size() - trimsPerPatch.count;
+  if(emptyPatches > 0)
   {
-    axom::fmt::format_to(dest, " - Empty patch slots: {}\n", emptySlots);
+    axom::fmt::format_to(dest, " - Faces without a patch: {}\n", emptyPatches);
   }
   if(meshBBox.isValid())
   {
@@ -1500,7 +1500,7 @@ int STEPReader::read(bool validate_model)
     processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
     m_stepProcessor = std::move(processor);
 
-    // Patch indices follow face traversal order, including skipped faces.
+    // Every face gets a patch index, including faces left with an empty patch.
     m_patchIds.resize(m_patches.size());
     m_patchOriginallyPeriodic_u.resize(m_patches.size());
     m_patchOriginallyPeriodic_v.resize(m_patches.size());

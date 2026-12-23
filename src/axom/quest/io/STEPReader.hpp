@@ -32,10 +32,14 @@ class StepFileProcessor;
  * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
  * consisting of trimmed NURBS patches.
  *
- * The reader converts the shape to trimmed NURBS patches, keeping one patch slot per face.
- * "Face traversal order" is the order in which Open Cascade visits the faces of the converted shape.
- * Indices into getPatchArray() correspond to the same face in getPatchIds(), getTrimmingCurveWireIds(),
- * the periodicity queries and the \c patch_index cell field from getTriangleMesh().
+ * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces.
+ * A patch's position in getPatchArray() is its patch index. The same index selects that face in
+ * getPatchIds(), getTrimmingCurveWireIds(), the periodicity queries and the \c patch_index cell field
+ * from getTriangleMesh().
+ *
+ * If the reader cannot convert a face, it leaves an empty patch (one with no control points)
+ * at that index, so the other patches keep their indices.
+ * Use hasPatchGeometry() or getNonemptyPatchIndices() to find the nonempy patches.
  */
 class STEPReader
 {
@@ -58,50 +62,45 @@ public:
   /*!
    * \brief Reads the file specified by setFileName(), replacing the current model.
    *
-   * A successful read can leave empty slots for faces that could not be converted.
-   * Use getNonemptyPatchIndices() to iterate over faces with geometry.
+   * A successful read can still leave empty patches for faces that could not be converted.
+   * Use getNonemptyPatchIndices() to iterate over the patches that are not empty.
    *
    * \param[in] validate Adds validation tests on the model, when true
    * \return 0 on success. A nonzero return leaves the reader with no patches.
    */
   [[nodiscard]] virtual int read(bool validate);
 
-  /// Returns the file's length unit, or an empty string if we have not read a BRep.
+  /// Returns the file's length unit, or an empty string if the reader holds no BRep.
   std::string getFileUnits() const;
 
   /*!
-   * \brief Returns one patch slot per face, in face traversal order.
+   * \brief Returns one patch per face, ordered by patch index. Some patches may be empty.
    *
-   * Skipped faces leave empty patches so later faces keep their indices.
-   * Use hasPatchGeometry() to check a single slot or getNonemptyPatchIndices()
-   * to iterate over all nonempty patches.
-   *
-   * Face IDs, wire IDs and original periodicity describe the imported geometry.
-   * Editing this array or its trimming curves does not update that metadata.
-   * Keep patches and trims in their original order when using these indices.
+   * The reader does not track changes made through this reference. getPatchIds(),
+   * getTrimmingCurveWireIds() and the periodicity queries keep describing the patches as read,
+   * so keep the patches and their trimming curves in order if you use those queries.
    */
   PatchArray& getPatchArray() { return m_patches; }
 
-  /// Returns the patches in face traversal order, including empty entries for skipped faces.
+  /// Returns one patch per face, ordered by patch index. Some patches may be empty.
   const PatchArray& getPatchArray() const { return m_patches; }
 
-  /// Returns the number of patch slots, including skipped faces.
+  /// Returns the number of patches, counting empty ones.
   int numPatches() const { return m_patches.size(); }
 
   /*!
-   * \brief Returns the indices of the patch slots that contain geometry, in increasing order.
+   * \brief Returns the indices of the patches that are not empty, in increasing order.
    *
-   * Each index identifies a slot in getPatchArray() and the matching face metadata.
-   * The result describes the patch array at the time of the call.
+   * The result describes getPatchArray() at the time of the call.
    *
    * \sa hasPatchGeometry()
    */
   IndexArray getNonemptyPatchIndices() const;
 
   /*!
-   * \brief Returns true if the current patch slot contains control points.
+   * \brief Returns true if the patch at this index has control points.
    *
-   * Returns false for empty slots and out-of-range indices. This check does
+   * Returns false for an empty patch and for an index out of range. This check does
    * not validate the NURBS representation or the trimming curves.
    */
   bool hasPatchGeometry(int patchArrayIndex) const
@@ -110,7 +109,7 @@ public:
       !m_patches[patchArrayIndex].getControlPoints().empty();
   }
 
-  /// Returns the zero-based face index for each entry in getPatchArray().
+  /// Returns the patch index of each patch from the last read(). Entry i is i.
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
@@ -118,31 +117,32 @@ public:
    *
    * Wire indices start at zero on each face. Entry \a i identifies the
    * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
-   * The view is empty for skipped faces and invalid indices.
+   * The view is empty for empty patches, indices out of range and patches added after the read.
    */
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 
-  /// Returns true if the converted Open Cascade spline was periodic in u before clamping.
-  /// Returns false for skipped faces, out-of-range indices and patches the caller appended.
+  /// Returns true if the face's surface was periodic in u when Open Cascade converted it to NURBS.
+  /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
+  /// Returns false for empty patches, indices out of range and patches added after the read.
   bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
 
-  /// Returns true if the converted Open Cascade spline was periodic in v before clamping.
-  /// Returns false for skipped faces, out-of-range indices and patches the caller appended.
+  /// Returns true if the face's surface was periodic in v when Open Cascade converted it to NURBS.
+  /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
+  /// Returns false for empty patches, indices out of range and patches added after the read.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Reports statistics for the nonempty patches now in getPatchArray(), including caller edits.
-  /// Returns an empty string if the reader holds no BRep.
+  /// Reports statistics for the patches now in getPatchArray() that are not empty,
+  /// including any the caller changed. Returns an empty string if the reader holds no BRep.
   std::string getBRepStats() const;
 
-  /// Returns the axis-aligned bounds of the converted BRep,
-  /// or an invalid bounding box if we have not read a BRep.
+  /// Returns the axis-aligned bounds of the BRep,
+  /// or an invalid bounding box if the reader holds no BRep.
   axom::primal::BoundingBox<double, 3> getBRepBoundingBox(bool useTriangulation = false) const;
 
   /*!
    * \brief Generates a triangulated representation of the STEP file as a Mint unstructured triangle mesh.
    *
-   * The \c patch_index cell field gives each triangle's face in face traversal order.
-   * It matches the index into getPatchArray(), including faces whose slot is empty.
+   * The \c patch_index cell field holds each triangle's patch index.
    *
    * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
    *            with triangular elements approximating the STEP geometry.
