@@ -10,8 +10,16 @@
 #include "axom/mint.hpp"
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
+#include "quest_step_reader_geometry.hpp"
 
 #include "gtest/gtest.h"
+
+#include "opencascade/BRep_Builder.hxx"
+#include "opencascade/BRepBuilderAPI_MakeFace.hxx"
+#include "opencascade/STEPControl_Writer.hxx"
+#include "opencascade/TopoDS_Compound.hxx"
+#include "opencascade/TopoDS_Face.hxx"
+#include "opencascade/TopoDS_Shape.hxx"
 
 #include <cmath>
 #include <string>
@@ -20,6 +28,7 @@ namespace fs = axom::utilities::filesystem;
 namespace mint = axom::mint;
 namespace primal = axom::primal;
 namespace quest = axom::quest;
+namespace step = axom::quest::testing::step;
 
 // Enable code to apply test to larger files
 //  and check orientation of trimming curves
@@ -241,6 +250,35 @@ void expectEmptyReader(quest::STEPReader& reader)
   EXPECT_NE(reader.getTriangleMesh(&mesh), 0);
   EXPECT_EQ(mesh.getNumberOfCells(), 0);
 }
+
+void writeStepFile(const TopoDS_Shape& shape, const std::string& path)
+{
+  STEPControl_Writer writer;
+  ASSERT_EQ(writer.Transfer(shape, STEPControl_AsIs), IFSelect_RetDone);
+  ASSERT_EQ(writer.Write(path.c_str()), IFSelect_RetDone) << path;
+}
+
+// Check that patch \a patchIndex has \a numTrims trimming curves, all in wire 0.
+void expectSingleWire(const quest::STEPReader& reader, int patchIndex, int numTrims)
+{
+  ASSERT_EQ(reader.getPatchArray()[patchIndex].getNumTrimmingCurves(), numTrims);
+  ASSERT_EQ(reader.getTrimmingCurveWireIds(patchIndex).size(), numTrims);
+  for(int wire_id : reader.getTrimmingCurveWireIds(patchIndex))
+  {
+    EXPECT_EQ(wire_id, 0);
+  }
+}
+
+// Check that the trims wind once around \a inside, counterclockwise, and not around \a outside.
+void expectPositiveTrimWinding(const quest::STEPReader::NURBSPatch& patch,
+                               const primal::Point<double, 2>& inside,
+                               const primal::Point<double, 2>& outside)
+{
+  EXPECT_NEAR(primal::winding_number(inside, patch.getTrimmingCurves()), 1., 1e-8);
+  EXPECT_NEAR(primal::winding_number(outside, patch.getTrimmingCurves()), 0., 1e-8);
+  EXPECT_TRUE(patch.isVisible(inside[0], inside[1]));
+  EXPECT_FALSE(patch.isVisible(outside[0], outside[1]));
+}
 }  // namespace
 
 TEST(quest_step_reader, read_failure)
@@ -395,6 +433,69 @@ TEST(quest_step_reader, exported_patch_statistics)
     << empty;
   EXPECT_NE(empty.find("Faces without a patch: 5"), std::string::npos) << empty;
   EXPECT_NE(empty.find("physical space: unavailable"), std::string::npos) << empty;
+}
+
+TEST(quest_step_reader, periodic_faces_and_both_seam_occurrences)
+{
+  // Both faces are full turns of one periodic surface: [0,1] in v, then [2,3] with reversed orientation.
+  const auto surface = step::makeSplineCylinder(4.);
+  ASSERT_TRUE(surface->IsUPeriodic());
+  TopoDS_Compound compound;
+  BRep_Builder builder;
+  builder.MakeCompound(compound);
+  for(double v : {0., 2.})
+  {
+    auto face = BRepBuilderAPI_MakeFace(surface, 0., step::period, v, v + 1., 1e-7).Face();
+    if(v > 0.)
+    {
+      face.Reverse();
+    }
+    builder.Add(compound, face);
+  }
+  fs::TempFile file("axom_step_periodic_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(compound, file.getPath()));
+
+  quest::STEPReader reader;
+  reader.setFileName(file.getPath());
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 2);
+  for(int i = 0; i < 2; ++i)
+  {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(reader.getPatchIds()[i], i);
+    EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(i));
+    EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(i));
+
+    // The trims lie at the source face's height, so patch i matches source face i.
+    ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, i, 4));
+    const auto& patch = reader.getPatchArray()[i];
+    const double centerU = 0.5 * step::period;
+    const double centerV = 2. * i + 0.5;
+    expectPositiveTrimWinding(patch, {centerU, centerV}, {centerU, centerV + 1.});
+
+    // The wire crosses the seam edge twice, once on each side of the patch.
+    // Its trims are exported in order, so each one starts where the previous one ends.
+    int lowSeams = 0;
+    int highSeams = 0;
+    for(int j = 0; j < 4; ++j)
+    {
+      const auto& curve = patch.getTrimmingCurve(j);
+      const auto& next = patch.getTrimmingCurve((j + 1) % 4);
+      const auto a = curve.evaluate(curve.getMinKnot());
+      const auto b = curve.evaluate(curve.getMaxKnot());
+      lowSeams += std::abs(a[0]) < 1e-8 && std::abs(b[0]) < 1e-8;
+      highSeams += std::abs(a[0] - step::period) < 1e-8 && std::abs(b[0] - step::period) < 1e-8;
+      EXPECT_NEAR(primal::squared_distance(b, next.evaluate(next.getMinKnot())), 0., 1e-16);
+    }
+    EXPECT_EQ(lowSeams, 1);
+    EXPECT_EQ(highSeams, 1);
+
+    // The first face points away from the axis and the reversed face points toward it.
+    const auto center = patch.evaluate(centerU, centerV);
+    const auto normal = patch.normal(centerU, centerV);
+    EXPECT_NEAR(center[2], centerV, 1e-8);
+    EXPECT_GT((i == 0 ? 1. : -1.) * (center[0] * normal[0] + center[1] * normal[1]), 0.);
+  }
 }
 
 //------------------------------------------------------------------------------
