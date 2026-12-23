@@ -18,7 +18,6 @@
 
 #include <string>
 #include <memory>
-#include <map>
 
 namespace axom::quest
 {
@@ -27,11 +26,20 @@ namespace internal
 class StepFileProcessor;
 }
 
-/*
+/*!
  * \class STEPReader
  *
  * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
  * consisting of trimmed NURBS patches.
+ *
+ * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces.
+ * A patch's position in getPatchArray() is its patch index. The same index selects that face in
+ * getPatchIds(), getTrimmingCurveWireIds(), the periodicity queries and the \c patch_index cell field
+ * from getTriangleMesh().
+ *
+ * If the reader cannot convert a face, it leaves an empty patch (one with no control points)
+ * at that index, so the other patches keep their indices.
+ * Use hasPatchGeometry() or getNonemptyPatchIndices() to find the nonempy patches.
  */
 class STEPReader
 {
@@ -42,61 +50,99 @@ public:
   using NURBSCurve = axom::primal::NURBSCurve<double, 2>;
   using IndexArray = axom::Array<int>;
 
-  STEPReader() = default;
+  STEPReader();
   virtual ~STEPReader();
 
 public:
-  /// Sets the name of the step file to load. Must be called before \a read()
+  /// Sets the STEP file to load on the next call to read().
   void setFileName(const std::string& fileName) { m_fileName = fileName; }
 
   void setVerbosity(bool verbosity) { m_verbosity = verbosity; }
 
   /*!
-   * \brief Read the contour file provided by \a setFileName()
+   * \brief Reads the file specified by setFileName(), replacing the current model.
+   *
+   * A successful read can still leave empty patches for faces that could not be converted.
+   * Use getNonemptyPatchIndices() to iterate over the patches that are not empty.
    *
    * \param[in] validate Adds validation tests on the model, when true
-   * \return 0 for a successful read; non-zero otherwise
+   * \return 0 on success. A nonzero return leaves the reader with no patches.
    */
   [[nodiscard]] virtual int read(bool validate);
 
+  /// Returns the file's length unit, or an empty string if the reader holds no BRep.
   std::string getFileUnits() const;
 
+  /*!
+   * \brief Returns one patch per face, ordered by patch index. Some patches may be empty.
+   *
+   * The reader does not track changes made through this reference. getPatchIds(),
+   * getTrimmingCurveWireIds() and the periodicity queries keep describing the patches as read,
+   * so keep the patches and their trimming curves in order if you use those queries.
+   */
   PatchArray& getPatchArray() { return m_patches; }
+
+  /// Returns one patch per face, ordered by patch index. Some patches may be empty.
   const PatchArray& getPatchArray() const { return m_patches; }
 
-  /// Get the number of patches in the read file
+  /// Returns the number of patches, counting empty ones.
   int numPatches() const { return m_patches.size(); }
 
   /*!
-   * \brief Returns a 0-based patch id per entry in \a getPatchArray()
+   * \brief Returns the indices of the patches that are not empty, in increasing order.
    *
-   * This id corresponds to the face index in the input STEP file enumeration.
-   * If consumers skip patches, these ids will be non-contiguous.
+   * The result describes getPatchArray() at the time of the call.
+   *
+   * \sa hasPatchGeometry()
    */
+  IndexArray getNonemptyPatchIndices() const;
+
+  /*!
+   * \brief Returns true if the patch at this index has control points.
+   *
+   * Returns false for an empty patch and for an index out of range. This check does
+   * not validate the NURBS representation or the trimming curves.
+   */
+  bool hasPatchGeometry(int patchArrayIndex) const
+  {
+    return patchArrayIndex >= 0 && patchArrayIndex < numPatches() &&
+      !m_patches[patchArrayIndex].getControlPoints().empty();
+  }
+
+  /// Returns the patch index of each patch from the last read(). Entry i is i.
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
-   * \brief Returns the 0-based wire index for each extracted trimming curve
+   * \brief Returns the wire index for each trimming curve on the patch.
    *
-   * The i-th entry corresponds to `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`
-   * and stores the 0-based wire index from the input face enumeration.
+   * Wire indices start at zero on each face. Entry \a i identifies the
+   * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
+   * The view is empty for empty patches, indices out of range and patches added after the read.
    */
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in u for this patch
+  /// Returns true if the face's surface was periodic in u when Open Cascade converted it to NURBS.
+  /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
+  /// Returns false for empty patches, indices out of range and patches added after the read.
   bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
 
-  /// \brief Returns whether the input STEP surface was originally periodic in v for this patch
+  /// Returns true if the face's surface was periodic in v when Open Cascade converted it to NURBS.
+  /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
+  /// Returns false for empty patches, indices out of range and patches added after the read.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Returns some information about the loaded BRep
+  /// Reports statistics for the patches now in getPatchArray() that are not empty,
+  /// including any the caller changed. Returns an empty string if the reader holds no BRep.
   std::string getBRepStats() const;
 
-  /// Returns an AABB for the loaded BRep as evaluated by OpenCascade
+  /// Returns the axis-aligned bounds of the BRep,
+  /// or an invalid bounding box if the reader holds no BRep.
   axom::primal::BoundingBox<double, 3> getBRepBoundingBox(bool useTriangulation = false) const;
 
   /*!
    * \brief Generates a triangulated representation of the STEP file as a Mint unstructured triangle mesh.
+   *
+   * The \c patch_index cell field holds each triangle's patch index.
    *
    * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
    *            with triangular elements approximating the STEP geometry.
@@ -109,6 +155,7 @@ public:
    * \param[in] trimmed If true (default), the triangulation respects trimming curves.
    *            otherwise, we triangulate the untrimmed patches. The latter is mostly to aid 
    *            in understanding the model's patches and is not generally useful.
+   * \return 0 on success. A nonzero return leaves \a mesh unchanged.
    */
   [[nodiscard]] virtual int getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>* mesh,
                                             double linear_deflection = 0.1,
@@ -117,18 +164,21 @@ public:
                                             bool trimmed = true);
 
 protected:
-  // open cascade does not appear to offer a direct way to get the number of patches
-  int numPatchesInFile() const;
+  /// Releases the loaded model and exported patches, retaining reader settings.
+  void clear();
 
-protected:
   std::string m_fileName;
   bool m_verbosity {false};
-  internal::StepFileProcessor* m_stepProcessor {nullptr};
+  std::unique_ptr<internal::StepFileProcessor> m_stepProcessor;
   PatchArray m_patches;
   IndexArray m_patchIds;
   axom::Array<IndexArray> m_trimmingCurveWireIds;
   IndexArray m_patchOriginallyPeriodic_u;
   IndexArray m_patchOriginallyPeriodic_v;
+
+private:
+  DISABLE_COPY_AND_ASSIGNMENT(STEPReader);
+  DISABLE_MOVE_AND_ASSIGNMENT(STEPReader);
 };
 
 }  // namespace axom::quest
