@@ -32,14 +32,15 @@ class StepFileProcessor;
  * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
  * consisting of trimmed NURBS patches.
  *
- * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces.
+ * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces
+ * of the shape it loads from the file, before converting them to NURBS.
  * A patch's position in getPatchArray() is its patch index. The same index selects that face in
  * getPatchIds(), getTrimmingCurveWireIds(), the periodicity queries and the \c patch_index cell field
  * from getTriangleMesh().
  *
  * If the reader cannot convert a face, it leaves an empty patch (one with no control points)
  * at that index, so the other patches keep their indices.
- * Use hasPatchGeometry() or getNonemptyPatchIndices() to find the nonempy patches.
+ * Use hasPatchGeometry() or getNonemptyPatchIndices() to find the nonempty patches.
  */
 class STEPReader
 {

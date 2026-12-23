@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: (BSD-3-Clause)
 
 #include "axom/quest/io/STEPReader.hpp"
+#include "axom/quest/io/internal/STEPReaderConversion.hpp"
 #include "axom/quest/io/internal/STEPReaderSurface.hpp"
 #include "axom/quest/interface/internal/QuestHelpers.hpp"
 
@@ -17,22 +18,16 @@
 #include "axom/core/utilities/Units.hpp"
 
 #include "opencascade/BRep_Tool.hxx"
-#include "opencascade/BRepAdaptor_Curve.hxx"
 #include "opencascade/BRepBuilderAPI_MakeFace.hxx"
-#include "opencascade/BRepBuilderAPI_NurbsConvert.hxx"
 #include "opencascade/BRepCheck_Analyzer.hxx"
 #include "opencascade/BRepCheck_Face.hxx"
 #include "opencascade/BRepMesh_IncrementalMesh.hxx"
 #include "opencascade/BRepTools.hxx"
-#include "opencascade/BRepTools_WireExplorer.hxx"
 #include "opencascade/BRepBndLib.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
 #include "opencascade/Geom_RectangularTrimmedSurface.hxx"
 #include "opencascade/Geom_Surface.hxx"
 #include "opencascade/Geom2d_BSplineCurve.hxx"
-#include "opencascade/Geom2d_Curve.hxx"
-#include "opencascade/Geom2dConvert.hxx"
-#include "opencascade/GeomAbs_CurveType.hxx"
 #include "opencascade/Interface_Static.hxx"
 #include "opencascade/Poly_Triangulation.hxx"
 #include "opencascade/Precision.hxx"
@@ -66,7 +61,6 @@ struct PatchData
   bool converted {false};
   bool wasOriginallyPeriodic_u {false};
   bool wasOriginallyPeriodic_v {false};
-  bool was_reversed_u {false};
   axom::Array<bool> trimmingCurves_originallyPeriodic;
 };
 
@@ -174,6 +168,16 @@ void validateClamping(int patchIndex,
                                          patchIndex,
                                          sum));
 }
+
+/// Reflects a trimming curve in u to match a u-reversed patch parameterization.
+void reflectCurve_u(NCurve& curve, double umin, double umax)
+{
+  auto& ctrl = curve.getControlPoints();
+  for(int i = 0; i < ctrl.size(); ++i)
+  {
+    ctrl[i][0] = umin + umax - ctrl[i][0];
+  }
+}
 }  // namespace
 
 /**
@@ -186,62 +190,67 @@ void validateClamping(int patchIndex,
 class StepFileProcessor
 {
 public:
-  enum class LoadStatus
-  {
-    UNINITIALIZED = 0,
-    SUCCESS = 1 << 0,
-    FAILED_TO_READ = 1 << 1,
-    FAILED_NO_SHAPES = 1 << 2,
-    FAILED_TO_CONVERT = 1 << 3,
-    FAILED = FAILED_TO_READ | FAILED_TO_CONVERT
-  };
+  explicit StepFileProcessor(bool verbose) : m_verbose(verbose) { }
 
-private:
-  /// Reflect a trimming curve in u to match a u-reversed patch parameterization.
-  static void reflectCurve_u(NCurve& curve, double umin, double umax)
+  /// Loads \a filename and extracts a patch and the wire index of each trimming curve for every face.
+  /// Returns false if the file could not be loaded. Open Cascade can also throw.
+  bool read(const std::string& filename,
+            bool validate,
+            NPatchArray& patches,
+            axom::Array<STEPReader::IndexArray>& wireIds)
   {
-    auto& ctrl = curve.getControlPoints();
-    for(int i = 0; i < ctrl.size(); ++i)
+    const TopoDS_Shape source = loadStepFile(filename);
+    if(source.IsNull())
     {
-      ctrl[i][0] = umin + umax - ctrl[i][0];
+      return false;
     }
+
+    // Keep the converted shape for bounds and triangulation.
+    // The source shape and conversion history are only needed until the patches are extracted.
+    NurbsConversion conversion(source);
+    m_shape = conversion.shape();
+    if(m_shape.IsNull())
+    {
+      std::cerr << "Error: Conversion to NURBS failed." << std::endl;
+      return false;
+    }
+
+    if(validate)
+    {
+      validateBRep();
+    }
+    extractPatches(source, conversion, patches, wireIds);
+    return true;
   }
 
-public:
-  StepFileProcessor() = delete;
-
-  StepFileProcessor(const std::string& filename, bool verbose = false) : m_verbose(verbose)
-  {
-    m_shape = loadStepFile(filename);
-  }
-
-  void setVerbosity(bool verbose) { m_verbose = verbose; }
-
-  bool isLoaded() const { return m_loadStatus == LoadStatus::SUCCESS; }
-
+  /// Returns the shape after conversion to NURBS. Its faces have the same order as the patches.
   const TopoDS_Shape& getShape() const { return m_shape; }
 
-  int numPatchesInFile() const
+  axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
+
+  std::string getFileUnits() const { return m_fileUnits; }
+
+private:
+  /// Converts each face of \a source to a trimmed NURBSPatch.
+  void extractPatches(const TopoDS_Shape& source,
+                      const NurbsConversion& conversion,
+                      NPatchArray& patches,
+                      axom::Array<STEPReader::IndexArray>& wireIds)
   {
-    int count = 0;
-    for(TopExp_Explorer ex(m_shape, TopAbs_FACE); ex.More(); ex.Next())
+    axom::Array<TopoDS_Face> sourceFaces;
+    for(TopExp_Explorer ex(source, TopAbs_FACE); ex.More(); ex.Next())
     {
-      ++count;
+      sourceFaces.push_back(TopoDS::Face(ex.Current()));
     }
-    return count;
-  }
 
-  /// Extracts data from the faces of the mesh and converts each patch to a NURBSPatch
-  void extractPatches(NPatchArray& patches)
-  {
-    patches.resize(numPatchesInFile());
-    m_patchData.resize(patches.size());
-
-    int patchIndex = 0;
-    for(TopExp_Explorer ex(m_shape, TopAbs_FACE); ex.More(); ex.Next(), ++patchIndex)
+    patches.resize(sourceFaces.size());
+    wireIds.resize(sourceFaces.size());
+    m_patchData.resize(sourceFaces.size());
+    for(int patchIndex = 0; patchIndex < sourceFaces.size(); ++patchIndex)
     {
       SLIC_DEBUG_ROOT_IF(m_verbose, "*** Processing patch " << patchIndex);
-      const TopoDS_Face& face = TopoDS::Face(ex.Current());
+      const TopoDS_Face& sourceFace = sourceFaces[patchIndex];
+      const auto face = TopoDS::Face(conversion.convertedShape(sourceFace));
 
       const opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
       const auto splineSurface = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
@@ -255,14 +264,13 @@ public:
       }
 
       const auto clamped = prepareSurface(splineSurface);
-      patches[patchIndex] = toAxomPatch(clamped);
+      auto& patch = patches[patchIndex];
+      patch = toAxomPatch(clamped);
 
       PatchData& patchData = m_patchData[patchIndex];
       patchData.converted = true;
       patchData.wasOriginallyPeriodic_u = splineSurface->IsUPeriodic();
       patchData.wasOriginallyPeriodic_v = splineSurface->IsVPeriodic();
-      patchData.was_reversed_u = (face.Orientation() != TopAbs_FORWARD);
-
       if(patchData.wasOriginallyPeriodic_u || patchData.wasOriginallyPeriodic_v)
       {
         validateClamping(patchIndex, clamped, splineSurface);
@@ -270,9 +278,43 @@ public:
 
       // Apply the face orientation to the Axom patch so that normals are
       // consistent with the original B-Rep.
-      if(patchData.was_reversed_u)
+      const bool reverseFace = face.Orientation() != TopAbs_FORWARD;
+      if(reverseFace)
       {
-        patches[patchIndex].reverseOrientation_u();
+        patch.reverseOrientation_u();
+      }
+
+      const double umin = patch.getMinKnot_u();
+      const double umax = patch.getMaxKnot_u();
+      SLIC_INFO_ROOT_IF(m_verbose,
+                        axom::fmt::format("[Patch {}]: BBox in parametric space: {}",
+                                          patchIndex,
+                                          BBox2D(PointType2D {umin, patch.getMinKnot_v()},
+                                                 PointType2D {umax, patch.getMaxKnot_v()})));
+
+      for(const auto& pcurve : conversion.collectPcurves(patchIndex, sourceFace))
+      {
+        auto curve = toAxomCurve(pcurve.curve);
+        SLIC_ASSERT(curve.isValidNURBS());
+        SLIC_ASSERT(curve.getDegree() == pcurve.curve->Degree());
+        if(reverseFace)
+        {
+          reflectCurve_u(curve, umin, umax);
+        }
+        if(pcurve.reversed)
+        {
+          curve.reverseOrientation();
+        }
+
+        patch.addTrimmingCurve(curve);
+        patchData.trimmingCurves_originallyPeriodic.push_back(pcurve.originallyPeriodic);
+        wireIds[patchIndex].push_back(pcurve.wireIndex);
+        SLIC_INFO_ROOT_IF(m_verbose,
+                          axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
+                                            patchIndex,
+                                            pcurve.wireIndex,
+                                            pcurve.edgeIndex,
+                                            curve));
       }
     }
   }
@@ -388,111 +430,6 @@ public:
     }
   }
 
-  /// Extracts data from the trimming curves of each patch and converts the curves to a NURBSCurve representation
-  void extractTrimmingCurves(NPatchArray& patches, axom::Array<STEPReader::IndexArray>& wireIds)
-  {
-    wireIds.resize(patches.size());
-    std::map<GeomAbs_CurveType, std::string> curveTypeMap = {{GeomAbs_Line, "Line"},
-                                                             {GeomAbs_Circle, "Circle"},
-                                                             {GeomAbs_Ellipse, "Ellipse"},
-                                                             {GeomAbs_Hyperbola, "Hyperbola"},
-                                                             {GeomAbs_Parabola, "Parabola"},
-                                                             {GeomAbs_BezierCurve, "Bezier Curve"},
-                                                             {GeomAbs_BSplineCurve, "BSpline Curve"},
-                                                             {GeomAbs_OffsetCurve, "Offset Curve"},
-                                                             {GeomAbs_OtherCurve, "Other Curve"}};
-
-    int patchIndex = 0;
-    for(TopExp_Explorer faceExp(m_shape, TopAbs_FACE); faceExp.More(); faceExp.Next(), ++patchIndex)
-    {
-      PatchData& patchData = m_patchData[patchIndex];
-      if(!patchData.converted)
-      {
-        continue;
-      }
-      auto& patch = patches[patchIndex];
-
-      const double patch_umin = patch.getMinKnot_u();
-      const double patch_umax = patch.getMaxKnot_u();
-
-      SLIC_INFO_ROOT_IF(m_verbose,
-                        axom::fmt::format("[Patch {}]: BBox in parametric space: {}",
-                                          patchIndex,
-                                          BBox2D(PointType2D {patch_umin, patch.getMinKnot_v()},
-                                                 PointType2D {patch_umax, patch.getMaxKnot_v()})));
-
-      int wireIndex = 0;
-      for(TopExp_Explorer wireExp(faceExp.Current(), TopAbs_WIRE); wireExp.More();
-          wireExp.Next(), ++wireIndex)
-      {
-        const TopoDS_Wire& wire = TopoDS::Wire(wireExp.Current());
-
-        int edgeIndex = 0;
-        BRepTools_WireExplorer edgeExp(wire, TopoDS::Face(faceExp.Current()));
-        for(; edgeExp.More(); edgeExp.Next(), ++edgeIndex)
-        {
-          const TopoDS_Edge& edge = TopoDS::Edge(edgeExp.Current());
-
-          if(m_verbose)
-          {
-            BRepAdaptor_Curve curveAdaptor(edge);
-            SLIC_INFO_ROOT(axom::fmt::format("[Patch {} Wire {} Edge {}] Curve type: '{}'",
-                                             patchIndex,
-                                             wireIndex,
-                                             edgeIndex,
-                                             curveTypeMap[curveAdaptor.GetType()]));
-          }
-
-          Standard_Real first, last;
-          const opencascade::handle<Geom2d_Curve> parametricCurve =
-            BRep_Tool::CurveOnSurface(edge, TopoDS::Face(faceExp.Current()), first, last);
-          if(parametricCurve.IsNull())
-          {
-            continue;
-          }
-
-          // The converted curve is a copy, so clamping it leaves the BRep unchanged.
-          const auto bsplineCurve = Geom2dConvert::CurveToBSplineCurve(parametricCurve);
-          const bool wasPeriodic = bsplineCurve->IsPeriodic();
-          if(wasPeriodic)
-          {
-            bsplineCurve->Segment(bsplineCurve->FirstParameter(), bsplineCurve->LastParameter());
-          }
-
-          auto curve = toAxomCurve(bsplineCurve);
-          SLIC_ASSERT(curve.isValidNURBS());
-          SLIC_ASSERT(curve.getDegree() == bsplineCurve->Degree());
-
-          if(patchData.was_reversed_u)
-          {
-            reflectCurve_u(curve, patch_umin, patch_umax);
-          }
-
-          if(edge.Orientation() == TopAbs_REVERSED)
-          {
-            curve.reverseOrientation();
-          }
-
-          patch.addTrimmingCurve(curve);
-          patchData.trimmingCurves_originallyPeriodic.push_back(wasPeriodic);
-          wireIds[patchIndex].push_back(wireIndex);
-
-          SLIC_INFO_ROOT_IF(m_verbose,
-                            axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
-                                              patchIndex,
-                                              wireIndex,
-                                              edgeIndex,
-                                              curve));
-        }
-      }
-    }
-  }
-
-  axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
-
-  std::string getFileUnits() const { return m_fileUnits; }
-
-private:
   /// Loads the step file \a filename from disk
   /// Uses the units from \a filename
   TopoDS_Shape loadStepFile(const std::string& filename)
@@ -502,7 +439,6 @@ private:
     IFSelect_ReturnStatus status = reader.ReadFile(filename.c_str());
     if(status != IFSelect_RetDone)
     {
-      m_loadStatus = LoadStatus::FAILED_TO_READ;
       std::cerr << "Error: Cannot read the file." << std::endl;
       return TopoDS_Shape();
     }
@@ -527,33 +463,19 @@ private:
     TopoDS_Shape shape = reader.OneShape();
     if(shape.IsNull())
     {
-      m_loadStatus = LoadStatus::FAILED_NO_SHAPES;
       std::cerr << "Error: No shape found in the file." << std::endl;
       return TopoDS_Shape();
     }
 
-    // Convert to NURBS
-    BRepBuilderAPI_NurbsConvert converter(shape);
-    TopoDS_Shape nurbsShape = converter.Shape();
-
-    if(nurbsShape.IsNull())
-    {
-      m_loadStatus = LoadStatus::FAILED_TO_CONVERT;
-      std::cerr << "Error: Conversion to NURBS failed." << std::endl;
-      return TopoDS_Shape();
-    }
-
-    m_loadStatus = LoadStatus::SUCCESS;
     SLIC_INFO_ROOT_IF(m_verbose,
                       axom::fmt::format("Successfully read the STEP file with {} roots", numRoots));
 
-    return nurbsShape;
+    return shape;
   }
 
 private:
   TopoDS_Shape m_shape;
   bool m_verbose {false};
-  LoadStatus m_loadStatus {LoadStatus::UNINITIALIZED};
 
   std::string m_fileUnits {"mm"};
 
@@ -1001,19 +923,11 @@ int STEPReader::read(bool validate_model)
 
   try
   {
-    auto processor = std::make_unique<internal::StepFileProcessor>(m_fileName, m_verbosity);
-    if(!processor->isLoaded())
+    auto processor = std::make_unique<internal::StepFileProcessor>(m_verbosity);
+    if(!processor->read(m_fileName, validate_model, m_patches, m_trimmingCurveWireIds))
     {
       return 1;
     }
-
-    if(validate_model)
-    {
-      processor->validateBRep();
-    }
-
-    processor->extractPatches(m_patches);
-    processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
     m_stepProcessor = std::move(processor);
 
     // Every face gets a patch index, including faces left with an empty patch.
