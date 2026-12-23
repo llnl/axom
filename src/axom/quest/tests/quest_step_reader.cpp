@@ -125,8 +125,8 @@ struct MiniTriangleGWN3D
 };
 
 //------------------------------------------------------------------------------
-// Check that the trims of a patch have the right orientation: counterclockwise around its interior.
-testing::AssertionResult checkPatchOrientation(const primal::NURBSPatch<double, 3>& patch, int idx)
+// Check that the trims of a patch have the right orientation, with its visible region on their left.
+testing::AssertionResult checkTrimOrientation(const primal::NURBSPatch<double, 3>& patch, int idx)
 {
   // Evaluate the 2D GWN of the trims on a grid of points in the patch's parameter space.
   // It should be a nonnegative integer. Gaps in the trims make it fractional but do not affect their
@@ -235,10 +235,10 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
     EXPECT_NEAR(wn, std::round(wn), integer_eps);
   }
 
-  SLIC_INFO("-- Testing NURBS read through Patch GWN --");
+  SLIC_INFO("-- Testing trim orientation through 2D GWN --");
   for(int i = 0; i < patches.size(); ++i)
   {
-    EXPECT_TRUE(checkPatchOrientation(patches[i], i));
+    EXPECT_TRUE(checkTrimOrientation(patches[i], i));
   }
 }
 
@@ -279,7 +279,7 @@ void expectSingleWire(const quest::STEPReader& reader, int patchIndex, int numTr
   }
 }
 
-// Check that the trims are in traversal order: each one starts where the previous one ends.
+// Check that the trims of a patch with one wire are closed and in the order of the wire's traversal.
 void expectClosedTraversal(const quest::STEPReader::NURBSPatch& patch)
 {
   const auto& curves = patch.getTrimmingCurves();
@@ -458,9 +458,9 @@ TEST(quest_step_reader, exported_patch_statistics)
   EXPECT_NE(empty.find("physical space: unavailable"), std::string::npos) << empty;
 }
 
-TEST(quest_step_reader, periodic_faces_and_both_seam_occurrences)
+TEST(quest_step_reader, periodic_surface_and_both_seam_edge_occurrences)
 {
-  // Both faces are full turns of one periodic surface: [0,1] in v, then [2,3] with reversed orientation.
+  // Both faces make a full turn of one periodic surface: [0,1] in v, then [2,3] for a reversed face.
   const auto surface = step::makeSplineCylinder(4.);
   ASSERT_TRUE(surface->IsUPeriodic());
   TopoDS_Compound compound;
@@ -498,17 +498,17 @@ TEST(quest_step_reader, periodic_faces_and_both_seam_occurrences)
 
     // The seam edge occurs twice in the wire, once on each side of the parameter space.
     expectClosedTraversal(patch);
-    int lowSeams = 0;
-    int highSeams = 0;
+    int trimsAtMinU = 0;
+    int trimsAtMaxU = 0;
     for(const auto& curve : patch.getTrimmingCurves())
     {
       const auto a = curve.evaluate(curve.getMinKnot());
       const auto b = curve.evaluate(curve.getMaxKnot());
-      lowSeams += std::abs(a[0]) < 1e-8 && std::abs(b[0]) < 1e-8;
-      highSeams += std::abs(a[0] - step::period) < 1e-8 && std::abs(b[0] - step::period) < 1e-8;
+      trimsAtMinU += std::abs(a[0]) < 1e-8 && std::abs(b[0]) < 1e-8;
+      trimsAtMaxU += std::abs(a[0] - step::period) < 1e-8 && std::abs(b[0] - step::period) < 1e-8;
     }
-    EXPECT_EQ(lowSeams, 1);
-    EXPECT_EQ(highSeams, 1);
+    EXPECT_EQ(trimsAtMinU, 1);
+    EXPECT_EQ(trimsAtMaxU, 1);
 
     // The first face points away from the axis and the reversed face points toward it.
     const auto center = patch.evaluate(centerU, centerV);
@@ -544,7 +544,7 @@ TEST(quest_step_reader, restricted_pcurves_and_located_reversed_face)
     expectPositiveTrimWinding(patch, {0.5, 0.5}, {1.5, 0.5});
     expectClosedTraversal(patch);
 
-    // The trims stay on the unit square, without the unused parts of the pcurves.
+    // The trims stay on the unit square, since each pcurve was restricted to its edge interval.
     // Reversing the face reflects the surface in u, which maps the square to itself.
     for(const auto& curve : patch.getTrimmingCurves())
     {
@@ -572,14 +572,14 @@ TEST(quest_step_reader, restricted_pcurves_and_located_reversed_face)
   }
 }
 
-TEST(quest_step_reader, trim_orientation_with_open_boundaries)
+TEST(quest_step_reader, trim_orientation_with_gaps)
 {
   using Point2D = primal::Point<double, 2>;
   using NURBSPatch = quest::STEPReader::NURBSPatch;
   for(double gap : {0., 0.1})
   {
     SCOPED_TRACE(gap);
-    // Trim the unit square counterclockwise, but stop short of the first corner by the gap.
+    // Trim the unit square counterclockwise, with a gap before the first corner.
     NURBSPatch patch(1, 1);
     const Point2D corners[] = {{0., 0.}, {1., 0.}, {1., 1.}, {0., 1.}, {0., gap}};
     for(int i = 0; i < 4; ++i)
@@ -589,13 +589,13 @@ TEST(quest_step_reader, trim_orientation_with_open_boundaries)
     }
     const double gwn = primal::winding_number(Point2D {0.5, 0.5}, patch.getTrimmingCurves());
     EXPECT_EQ(std::abs(gwn - 1.) > 1e-3, gap > 0.);
-    EXPECT_TRUE(checkPatchOrientation(patch, 0));
+    EXPECT_TRUE(checkTrimOrientation(patch, 0));
 
     for(auto& curve : patch.getTrimmingCurves())
     {
       curve.reverseOrientation();
     }
-    EXPECT_FALSE(checkPatchOrientation(patch, 0));
+    EXPECT_FALSE(checkTrimOrientation(patch, 0));
   }
 }
 

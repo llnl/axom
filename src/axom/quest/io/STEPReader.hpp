@@ -29,8 +29,8 @@ class StepFileProcessor;
 /*!
  * \class STEPReader
  *
- * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
- * consisting of trimmed NURBS patches.
+ * \brief A class to help with reading a STEP file containing a BRep (Boundary Representation)
+ * and converting its faces to trimmed NURBS patches.
  *
  * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces
  * of the shape it loads from the file, before converting them to NURBS.
@@ -104,10 +104,10 @@ public:
    * Returns false for an empty patch and for an index out of range. This check does
    * not validate the NURBS representation or the trimming curves.
    */
-  bool hasPatchGeometry(int patchArrayIndex) const
+  bool hasPatchGeometry(int patchIndex) const
   {
-    return patchArrayIndex >= 0 && patchArrayIndex < numPatches() &&
-      !m_patches[patchArrayIndex].getControlPoints().empty();
+    return patchIndex >= 0 && patchIndex < numPatches() &&
+      !m_patches[patchIndex].getControlPoints().empty();
   }
 
   /// Returns the patch index of each patch from the last read(). Entry i is i.
@@ -117,20 +117,20 @@ public:
    * \brief Returns the wire index for each trimming curve on the patch.
    *
    * Wire indices start at zero on each face. Entry \a i identifies the
-   * wire for `getPatchArray()[patchArrayIndex].getTrimmingCurves()[i]`.
+   * wire for `getPatchArray()[patchIndex].getTrimmingCurves()[i]`.
    * The view is empty for empty patches, indices out of range and patches added after the read.
    */
-  axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
+  axom::ArrayView<const int> getTrimmingCurveWireIds(int patchIndex) const;
 
   /// Returns true if the face's surface was periodic in u when Open Cascade converted it to NURBS.
   /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
   /// Returns false for empty patches, indices out of range and patches added after the read.
-  bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
+  bool patchWasOriginallyPeriodic_u(int patchIndex) const;
 
   /// Returns true if the face's surface was periodic in v when Open Cascade converted it to NURBS.
   /// The patch itself is never periodic, since the reader gives it a clamped knot vector.
   /// Returns false for empty patches, indices out of range and patches added after the read.
-  bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
+  bool patchWasOriginallyPeriodic_v(int patchIndex) const;
 
   /// Reports statistics for the patches now in getPatchArray() that are not empty,
   /// including any the caller changed. Returns an empty string if the reader holds no BRep.

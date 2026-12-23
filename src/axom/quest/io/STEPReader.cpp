@@ -78,11 +78,11 @@ using PointType3D = axom::primal::Point<double, SpaceDim>;
 using BBox2D = axom::primal::BoundingBox<double, CurveDim>;
 using BBox3D = axom::primal::BoundingBox<double, SpaceDim>;
 
-/// Converts a nonperiodic Open Cascade surface to a NURBSPatch.
+/// Converts a nonperiodic Open Cascade surface to an untrimmed NURBSPatch.
 NPatch toAxomPatch(const opencascade::handle<Geom_BSplineSurface>& surface)
 {
   SLIC_ERROR_IF(surface->IsUPeriodic() || surface->IsVPeriodic(),
-                "Axom's NURBSPatch only supports non-periodic patches");
+                "Axom's NURBSPatch only supports nonperiodic surfaces");
 
   const int nu = surface->NbUPoles();
   const int nv = surface->NbVPoles();
@@ -117,7 +117,7 @@ NPatch toAxomPatch(const opencascade::handle<Geom_BSplineSurface>& surface)
 /// Converts a nonperiodic Open Cascade 2D curve to a NURBSCurve.
 NCurve toAxomCurve(const opencascade::handle<Geom2d_BSplineCurve>& curve)
 {
-  SLIC_ERROR_IF(curve->IsPeriodic(), "Axom's NURBSCurve only supports non-periodic curves");
+  SLIC_ERROR_IF(curve->IsPeriodic(), "Axom's NURBSCurve only supports nonperiodic curves");
 
   const int npts = curve->NbPoles();
   axom::Array<PointType2D> points(axom::ArrayOptions::Uninitialized {}, npts);
@@ -141,11 +141,11 @@ NCurve toAxomCurve(const opencascade::handle<Geom2d_BSplineCurve>& curve)
   return NCurve(points, weights, knots);
 }
 
-/// Warns if clamping changed the surface.
+/// Warns if clamping changed the shape of a periodic surface.
 /// Clamping keeps the parameterization, so compare the two surfaces at matching parameters.
 void validateClamping(int patchIndex,
                       const opencascade::handle<Geom_BSplineSurface>& clamped,
-                      const opencascade::handle<Geom_BSplineSurface>& original)
+                      const opencascade::handle<Geom_BSplineSurface>& periodic)
 {
   constexpr int numSamples = 25;
   double u0, u1, v0, v1;
@@ -159,11 +159,11 @@ void validateClamping(int patchIndex,
   {
     for(double v : vs)
     {
-      sum += clamped->Value(u, v).SquareDistance(original->Value(u, v));
+      sum += clamped->Value(u, v).SquareDistance(periodic->Value(u, v));
     }
   }
   SLIC_WARNING_ROOT_IF(sum > 1e-8,
-                       axom::fmt::format("[Patch {}] Patch geometry was not within threshold "
+                       axom::fmt::format("[Patch {}] Surface was not within threshold "
                                          "after clamping (sum of squared distances {}).",
                                          patchIndex,
                                          sum));
@@ -171,11 +171,10 @@ void validateClamping(int patchIndex,
 }  // namespace
 
 /**
- * Class to read in a STEP file representing trimmed NURBS meshes using Open Cascade 
- * and convert the patches and trimming curves to Axom's NURBSPatch and NURBSCurve primitives.
- * 
- * Implementation note: Since Axom's primitives do not support periodic knots, 
- * we must convert the Open Cascade analogues to a clamped representation, when necessary.
+ * Class to read in a STEP file using Open Cascade and convert its faces to trimmed NURBSPatches.
+ *
+ * Implementation note: Since Axom's primitives do not support periodic splines,
+ * we must clamp the Open Cascade analogues, when necessary.
  *
  * \sa internal/STEPReaderConversion.hpp for the terminology
  */
@@ -215,7 +214,7 @@ public:
     return true;
   }
 
-  /// Returns the shape after conversion to NURBS. Its faces have the same order as the patches.
+  /// Returns the converted shape. Its faces have the same order as the patches.
   const TopoDS_Shape& getShape() const { return m_shape; }
 
   axom::ArrayView<const PatchData> getPatchData() const { return m_patchData.view(); }
@@ -249,9 +248,10 @@ private:
       if(splineSurface.IsNull())
       {
         const std::string surfaceType = surface->DynamicType()->Name();
-        SLIC_WARNING_ROOT(fmt::format("Skipping patch {} with non-BSpline surface type: '{}'",
-                                      patchIndex,
-                                      surfaceType));
+        SLIC_WARNING_ROOT(
+          fmt::format("[Patch {}] Skipping face with non-BSpline surface type: '{}'",
+                      patchIndex,
+                      surfaceType));
         continue;
       }
 
@@ -292,14 +292,14 @@ private:
         patchData.trimmingCurves_originallyPeriodic.push_back(pcurve.originallyPeriodic);
         wireIds[patchIndex].push_back(pcurve.wireIndex);
         SLIC_INFO_ROOT_IF(m_verbose,
-                          axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
+                          axom::fmt::format("[Patch {} Wire {} Edge {}] Added trimming curve: {}",
                                             patchIndex,
                                             pcurve.wireIndex,
                                             pcurve.edgeIndex,
                                             curve));
       }
 
-      // Reverse the patch and its trims together so that normals match the original B-Rep.
+      // Reverse the patch and its trims together, so that its normal matches the face's.
       if(reverseFace)
       {
         patch.reverseOrientation_u();
@@ -398,7 +398,7 @@ private:
       for(TopExp_Explorer wireExp(F, TopAbs_WIRE); wireExp.More(); wireExp.Next(), ++wireIdx)
       {
         const TopoDS_Wire& W = TopoDS::Wire(wireExp.Current());
-        printStatusList(axom::fmt::format("[Patch {} Wire{} wire check]", patchIndex, wireIdx),
+        printStatusList(axom::fmt::format("[Patch {} Wire {} wire check]", patchIndex, wireIdx),
                         analyzer.Result(W)->Status());
 
         int edgeIdx = 0;
@@ -471,13 +471,13 @@ private:
 };
 
 /**
- * Utility class to assist with triangulating STEP files
- * 
- * This class uses Open Cascade's triangulation functionality to generate triangle meshes
+ * Utility class to triangulate the converted shape using Open Cascade
+ *
  * Supported triangulations:
- *  - triangulateTrimmedPatches: Generate a triangulation of the entire (trimmed) mesh and return as a mint mesh
- *  - triangulateUntrimmedPatches: Generate a triangulation of the entire (trimmed) mesh and return as a mint mesh
- *  The output mesh has a field 'patch_index' that associates each triangle with the index of its original patch in the input mesh
+ *  - triangulateTrimmedPatches: Triangulates each face, so the triangles respect its trims
+ *  - triangulateUntrimmedPatches: Triangulates each face's surface over its whole parameter space
+ *
+ * Both append their triangles to a mint mesh. Its 'patch_index' field holds each triangle's patch index.
  */
 class PatchTriangulator
 {
@@ -502,8 +502,7 @@ public:
     }
   }
 
-  /// Triangulates the entire mesh as a single VTK file
-  /// The association to the original patches is tracked via the patch_index field
+  /// Triangulates the faces and appends the triangles to \a output_mesh
   void triangulateTrimmedPatches(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& output_mesh)
   {
     std::vector<int> patch_id;
@@ -514,7 +513,7 @@ public:
       TopoDS_Face face = TopoDS::Face(faceExp.Current());
       const bool isReversed = (face.Orientation() != TopAbs_FORWARD);
 
-      // Create a triangulation of this patch
+      // Get the triangulation of this face
       TopLoc_Location loc;
       opencascade::handle<Poly_Triangulation> triangulation = BRep_Tool::Triangulation(face, loc);
 
@@ -563,7 +562,7 @@ public:
     }
   }
 
-  /// Utility function to triangulate each patch, ignoring the trimming curves, and write it to disk as as STL mesh
+  /// Triangulates the whole surface of each face and appends the triangles to \a output_mesh
   void triangulateUntrimmedPatches(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& output_mesh)
   {
     std::vector<int> patch_id;
@@ -682,14 +681,14 @@ STEPReader::IndexArray STEPReader::getNonemptyPatchIndices() const
   return indices;
 }
 
-axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchArrayIndex) const
+axom::ArrayView<const int> STEPReader::getTrimmingCurveWireIds(int patchIndex) const
 {
-  if(patchArrayIndex < 0 || patchArrayIndex >= static_cast<int>(m_trimmingCurveWireIds.size()))
+  if(patchIndex < 0 || patchIndex >= static_cast<int>(m_trimmingCurveWireIds.size()))
   {
     return {};
   }
 
-  return m_trimmingCurveWireIds[patchArrayIndex].view();
+  return m_trimmingCurveWireIds[patchIndex].view();
 }
 
 namespace
@@ -885,16 +884,16 @@ axom::primal::BoundingBox<double, 3> STEPReader::getBRepBoundingBox(bool useTria
                                                axom::primal::Point<double, 3> {xmax, ymax, zmax}};
 }
 
-bool STEPReader::patchWasOriginallyPeriodic_u(int patchArrayIndex) const
+bool STEPReader::patchWasOriginallyPeriodic_u(int patchIndex) const
 {
-  return patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_u.size() &&
-    m_patchOriginallyPeriodic_u[patchArrayIndex] != 0;
+  return patchIndex >= 0 && patchIndex < m_patchOriginallyPeriodic_u.size() &&
+    m_patchOriginallyPeriodic_u[patchIndex] != 0;
 }
 
-bool STEPReader::patchWasOriginallyPeriodic_v(int patchArrayIndex) const
+bool STEPReader::patchWasOriginallyPeriodic_v(int patchIndex) const
 {
-  return patchArrayIndex >= 0 && patchArrayIndex < m_patchOriginallyPeriodic_v.size() &&
-    m_patchOriginallyPeriodic_v[patchArrayIndex] != 0;
+  return patchIndex >= 0 && patchIndex < m_patchOriginallyPeriodic_v.size() &&
+    m_patchOriginallyPeriodic_v[patchIndex] != 0;
 }
 
 int STEPReader::read(bool validate_model)
@@ -924,13 +923,13 @@ int STEPReader::read(bool validate_model)
     m_patchOriginallyPeriodic_v.resize(m_patches.size());
 
     const auto patchData = m_stepProcessor->getPatchData();
-    for(int patchArrayIndex = 0; patchArrayIndex < m_patches.size(); ++patchArrayIndex)
+    for(int patchIndex = 0; patchIndex < m_patches.size(); ++patchIndex)
     {
-      m_patchIds[patchArrayIndex] = patchArrayIndex;
+      m_patchIds[patchIndex] = patchIndex;
 
-      const auto& data = patchData[patchArrayIndex];
-      m_patchOriginallyPeriodic_u[patchArrayIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
-      m_patchOriginallyPeriodic_v[patchArrayIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
+      const auto& data = patchData[patchIndex];
+      m_patchOriginallyPeriodic_u[patchIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
+      m_patchOriginallyPeriodic_v[patchIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
     }
   }
   catch(const Standard_Failure& failure)

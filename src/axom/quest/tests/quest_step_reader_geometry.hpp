@@ -60,9 +60,9 @@ inline opencascade::handle<Geom2d_BSplineCurve> makeLinearPcurve(const gp_Pnt2d&
   return new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
 }
 
-/// Returns the unit square in the xy-plane, trimmed from a surface with parameters in [-2, 3]^2.
+/// Returns the unit square in the xy-plane, as a face on a surface with parameter space [-2, 3]^2.
 /// Each edge interval is [0, 1], but its pcurve covers [-1, 2] and extends past both ends of the edge.
-/// The pcurves are splines, since a STEP file keeps the unused parts of a spline.
+/// The pcurves are splines, since a STEP file keeps the parts of a spline outside the edge interval.
 inline TopoDS_Face makeExtendedPcurveFace()
 {
   const auto surface = GeomConvert::SurfaceToBSplineSurface(

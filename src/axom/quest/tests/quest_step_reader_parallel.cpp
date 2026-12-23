@@ -137,7 +137,7 @@ public:
 TEST(quest_step_reader_parallel, repeated_reads)
 {
   quest::PSTEPReader reader(MPI_COMM_WORLD);
-  // Both models have faces with multiple wires. The bobbin has v-periodic patches.
+  // Both models have faces with multiple wires. The bobbin has faces on v-periodic surfaces.
   checkRead(reader, "nut.step", false);
   checkRead(reader, "bobbin.step", true);
 
@@ -150,7 +150,7 @@ TEST(quest_step_reader_parallel, repeated_reads)
   EXPECT_TRUE(reader.getFileUnits().empty());
   EXPECT_TRUE(reader.getBRepStats().empty());
 
-  // bearings has u-periodic patches and checks a read after a failure.
+  // bearings has faces on u-periodic surfaces and checks a read after a failure.
   checkRead(reader, "bearings.step", false);
 }
 
