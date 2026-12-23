@@ -6,6 +6,7 @@
 
 #include "axom/config.hpp"
 #include "axom/core.hpp"
+#include "axom/mint.hpp"
 #include "axom/quest/io/PSTEPReader.hpp"
 #include "axom/slic.hpp"
 
@@ -13,17 +14,25 @@
 #include "mpi.h"
 
 namespace quest = axom::quest;
+namespace mint = axom::mint;
 namespace fs = axom::utilities::filesystem;
 
 namespace
 {
+using TriangleMesh = mint::UnstructuredMesh<mint::SINGLE_SHAPE>;
+
 int myRank = -1;
+
+std::string stepPath(const char* filename)
+{
+  return fs::joinPath(AXOM_DATA_DIR, fs::joinPath("quest/step", filename));
+}
 
 // Keep fatal assertions local to this check so all ranks reach the next read.
 void checkRead(quest::PSTEPReader& reader, const char* filename, bool validate)
 {
   SCOPED_TRACE(filename);
-  const auto path = fs::joinPath(AXOM_DATA_DIR, fs::joinPath("quest/step", filename));
+  const auto path = stepPath(filename);
   reader.setFileName(myRank == 0 ? path : "");
   ASSERT_EQ(reader.read(validate), 0);
   ASSERT_GT(reader.numPatches(), 0);
@@ -50,6 +59,55 @@ void checkRead(quest::PSTEPReader& reader, const char* filename, bool validate)
     EXPECT_EQ(reader.patchWasOriginallyPeriodic_u(i), reference.patchWasOriginallyPeriodic_u(i));
     EXPECT_EQ(reader.patchWasOriginallyPeriodic_v(i), reference.patchWasOriginallyPeriodic_v(i));
   }
+}
+
+// Triangulate the model in \a reader and compare each rank against a serial triangulation
+void checkTriangleMesh(quest::PSTEPReader& reader, const char* filename, bool trimmed)
+{
+  SCOPED_TRACE(trimmed ? "trimmed" : "untrimmed");
+  auto triangulate = [trimmed](quest::STEPReader& step_reader, TriangleMesh& mesh) {
+    return step_reader.getTriangleMesh(&mesh, 0.1, 0.5, false, trimmed);
+  };
+  auto patchIndices = [](const TriangleMesh& mesh) {
+    const int* field = mesh.getFieldPtr<int>("patch_index", mint::CELL_CENTERED);
+    return axom::ArrayView<const int>(field, mesh.getNumberOfCells());
+  };
+
+  TriangleMesh mesh(3, mint::TRIANGLE);
+  ASSERT_EQ(triangulate(reader, mesh), 0);
+  const auto num_nodes = mesh.getNumberOfNodes();
+  const auto num_cells = mesh.getNumberOfCells();
+  ASSERT_GT(num_cells, 0);
+  ASSERT_TRUE(mesh.hasField("patch_index", mint::CELL_CENTERED));
+  for(const int index : patchIndices(mesh))
+  {
+    EXPECT_TRUE(index >= 0 && index < reader.numPatches()) << index;
+  }
+
+  // Rank 0 already used the serial reader. Check the reconstruction on each receiver.
+  if(myRank == 0)
+  {
+    return;
+  }
+
+  quest::STEPReader reference;
+  reference.setFileName(stepPath(filename));
+  ASSERT_EQ(reference.read(false), 0);
+  TriangleMesh expected(3, mint::TRIANGLE);
+  ASSERT_EQ(triangulate(reference, expected), 0);
+  ASSERT_EQ(num_nodes, expected.getNumberOfNodes());
+  ASSERT_EQ(num_cells, expected.getNumberOfCells());
+  for(int dim = 0; dim < 3; ++dim)
+  {
+    SCOPED_TRACE(dim);
+    EXPECT_EQ(axom::ArrayView<const double>(mesh.getCoordinateArray(dim), num_nodes),
+              axom::ArrayView<const double>(expected.getCoordinateArray(dim), num_nodes));
+  }
+  const auto conn_size = expected.getCellNodesSize();
+  ASSERT_EQ(mesh.getCellNodesSize(), conn_size);
+  EXPECT_EQ(axom::ArrayView<const axom::IndexType>(mesh.getCellNodesArray(), conn_size),
+            axom::ArrayView<const axom::IndexType>(expected.getCellNodesArray(), conn_size));
+  EXPECT_EQ(patchIndices(mesh), patchIndices(expected));
 }
 
 // Simulate a skipped face before the broadcast without relying on a particular
@@ -79,7 +137,7 @@ public:
 TEST(quest_step_reader_parallel, repeated_reads)
 {
   quest::PSTEPReader reader(MPI_COMM_WORLD);
-  // These models include multiple wires and periodic patches in U and V.
+  // Both models have faces with multiple wires. The bobbin has v-periodic patches.
   checkRead(reader, "nut.step", false);
   checkRead(reader, "bobbin.step", true);
 
@@ -92,6 +150,7 @@ TEST(quest_step_reader_parallel, repeated_reads)
   EXPECT_TRUE(reader.getFileUnits().empty());
   EXPECT_TRUE(reader.getBRepStats().empty());
 
+  // bearings has u-periodic patches and checks a read after a failure.
   checkRead(reader, "bearings.step", false);
 }
 
@@ -114,6 +173,21 @@ TEST(quest_step_reader_parallel, broadcast_preserves_skipped_face)
     EXPECT_EQ(patch.getNumTrimmingCurves(), i == 1 ? 0 : 3);
     EXPECT_EQ(reader.getTrimmingCurveWireIds(i).size(), patch.getNumTrimmingCurves());
   }
+}
+
+TEST(quest_step_reader_parallel, triangle_mesh)
+{
+  quest::PSTEPReader reader(MPI_COMM_WORLD);
+
+  // Rank 0 has no BRep before the first read, so every rank gets the failed status.
+  TriangleMesh unread(3, mint::TRIANGLE);
+  EXPECT_NE(reader.getTriangleMesh(&unread), 0);
+  EXPECT_EQ(unread.getNumberOfNodes(), 0);
+  EXPECT_EQ(unread.getNumberOfCells(), 0);
+
+  checkRead(reader, "nut.step", false);
+  checkTriangleMesh(reader, "nut.step", true);
+  checkTriangleMesh(reader, "nut.step", false);
 }
 
 int main(int argc, char* argv[])
