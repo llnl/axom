@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: (BSD-3-Clause)
 
 #include "axom/quest/io/STEPReader.hpp"
+#include "axom/quest/io/internal/STEPReaderSurface.hpp"
 #include "axom/quest/interface/internal/QuestHelpers.hpp"
 
 #ifndef AXOM_USE_OPENCASCADE
@@ -18,14 +19,9 @@
 #include "opencascade/BRep_Tool.hxx"
 #include "opencascade/BRepAdaptor_Curve.hxx"
 #include "opencascade/BRepBuilderAPI_MakeFace.hxx"
-#include "opencascade/BRepBuilderAPI_Sewing.hxx"
 #include "opencascade/BRepBuilderAPI_NurbsConvert.hxx"
 #include "opencascade/BRepCheck_Analyzer.hxx"
-#include "opencascade/BRepCheck_Edge.hxx"
 #include "opencascade/BRepCheck_Face.hxx"
-#include "opencascade/BRepCheck_Wire.hxx"
-#include "opencascade/BRepCheck.hxx"
-#include "opencascade/BRepLib.hxx"
 #include "opencascade/BRepMesh_IncrementalMesh.hxx"
 #include "opencascade/BRepTools.hxx"
 #include "opencascade/BRepTools_WireExplorer.hxx"
@@ -40,20 +36,13 @@
 #include "opencascade/Interface_Static.hxx"
 #include "opencascade/Poly_Triangulation.hxx"
 #include "opencascade/Precision.hxx"
-#include "opencascade/ShapeBuild_ReShape.hxx"
-#include "opencascade/ShapeFix_Edge.hxx"
-#include "opencascade/ShapeFix_Face.hxx"
-#include "opencascade/ShapeFix_Wire.hxx"
 #include "opencascade/Standard_Failure.hxx"
 #include "opencascade/STEPControl_Reader.hxx"
-#include "opencascade/TColgp_Array2OfPnt.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
-#include "opencascade/TopExp.hxx"
 #include "opencascade/TopLoc_Location.hxx"
 #include "opencascade/TopoDS_Edge.hxx"
 #include "opencascade/TopoDS_Face.hxx"
 #include "opencascade/TopoDS_Shape.hxx"
-#include "opencascade/TopoDS_Solid.hxx"
 #include "opencascade/TopoDS_Wire.hxx"
 #include "opencascade/TopoDS.hxx"
 
@@ -78,9 +67,114 @@ struct PatchData
   bool wasOriginallyPeriodic_u {false};
   bool wasOriginallyPeriodic_v {false};
   bool was_reversed_u {false};
-  axom::primal::BoundingBox<double, 2> parametricBBox;
   axom::Array<bool> trimmingCurves_originallyPeriodic;
 };
+
+namespace
+{
+constexpr int CurveDim = 2;
+constexpr int SpaceDim = 3;
+
+using NCurve = axom::primal::NURBSCurve<double, CurveDim>;
+using NPatch = axom::primal::NURBSPatch<double, SpaceDim>;
+using NPatchArray = axom::Array<NPatch>;
+
+using PointType2D = axom::primal::Point<double, CurveDim>;
+using PointType3D = axom::primal::Point<double, SpaceDim>;
+using BBox2D = axom::primal::BoundingBox<double, CurveDim>;
+using BBox3D = axom::primal::BoundingBox<double, SpaceDim>;
+
+/// Converts a nonperiodic Open Cascade surface to a NURBSPatch.
+NPatch toAxomPatch(const opencascade::handle<Geom_BSplineSurface>& surface)
+{
+  SLIC_ERROR_IF(surface->IsUPeriodic() || surface->IsVPeriodic(),
+                "Axom's NURBSPatch only supports non-periodic patches");
+
+  const int nu = surface->NbUPoles();
+  const int nv = surface->NbVPoles();
+  axom::Array<PointType3D, 2> points(axom::ArrayOptions::Uninitialized {}, nu, nv);
+  for(int i = 0; i < nu; ++i)
+  {
+    for(int j = 0; j < nv; ++j)
+    {
+      const auto& pole = surface->Pole(i + 1, j + 1);
+      points(i, j) = PointType3D {pole.X(), pole.Y(), pole.Z()};
+    }
+  }
+
+  const auto uknots = copyKnotSequence(surface->UKnotSequence());
+  const auto vknots = copyKnotSequence(surface->VKnotSequence());
+  if(!surface->IsURational() && !surface->IsVRational())
+  {
+    return NPatch(points, uknots, vknots);
+  }
+
+  axom::Array<double, 2> weights(axom::ArrayOptions::Uninitialized {}, nu, nv);
+  for(int i = 0; i < nu; ++i)
+  {
+    for(int j = 0; j < nv; ++j)
+    {
+      weights(i, j) = surface->Weight(i + 1, j + 1);
+    }
+  }
+  return NPatch(points, weights, uknots, vknots);
+}
+
+/// Converts a nonperiodic Open Cascade parametric curve to a NURBSCurve.
+NCurve toAxomCurve(const opencascade::handle<Geom2d_BSplineCurve>& curve)
+{
+  SLIC_ERROR_IF(curve->IsPeriodic(), "Axom's NURBSCurve only supports non-periodic curves");
+
+  const int npts = curve->NbPoles();
+  axom::Array<PointType2D> points(axom::ArrayOptions::Uninitialized {}, npts);
+  for(int i = 0; i < npts; ++i)
+  {
+    const auto& pole = curve->Pole(i + 1);
+    points[i] = PointType2D {pole.X(), pole.Y()};
+  }
+
+  const auto knots = copyKnotSequence(curve->KnotSequence());
+  if(!curve->IsRational())
+  {
+    return NCurve(points, knots);
+  }
+
+  axom::Array<double> weights(axom::ArrayOptions::Uninitialized {}, npts);
+  for(int i = 0; i < npts; ++i)
+  {
+    weights[i] = curve->Weight(i + 1);
+  }
+  return NCurve(points, weights, knots);
+}
+
+/// Warns if clamping changed the surface.
+/// Clamping keeps the parameterization, so compare the two surfaces at matching parameters.
+void validateClamping(int patchIndex,
+                      const opencascade::handle<Geom_BSplineSurface>& clamped,
+                      const opencascade::handle<Geom_BSplineSurface>& original)
+{
+  constexpr int numSamples = 25;
+  double u0, u1, v0, v1;
+  clamped->Bounds(u0, u1, v0, v1);
+  axom::Array<double> us(numSamples), vs(numSamples);
+  axom::numerics::linspace(u0, u1, us.data(), numSamples);
+  axom::numerics::linspace(v0, v1, vs.data(), numSamples);
+
+  double sum = 0.;
+  for(double u : us)
+  {
+    for(double v : vs)
+    {
+      sum += clamped->Value(u, v).SquareDistance(original->Value(u, v));
+    }
+  }
+  SLIC_WARNING_ROOT_IF(sum > 1e-8,
+                       axom::fmt::format("[Patch {}] Patch geometry was not within threshold "
+                                         "after clamping (sum of squared distances {}).",
+                                         patchIndex,
+                                         sum));
+}
+}  // namespace
 
 /**
  * Class to read in a STEP file representing trimmed NURBS meshes using Open Cascade 
@@ -102,22 +196,6 @@ public:
     FAILED = FAILED_TO_READ | FAILED_TO_CONVERT
   };
 
-  static constexpr int CurveDim = 2;
-  static constexpr int SpaceDim = 3;
-  using NCurve = axom::primal::NURBSCurve<double, CurveDim>;
-  using NCurveArray = axom::Array<NCurve>;
-
-  using NPatch = axom::primal::NURBSPatch<double, SpaceDim>;
-  using NPatchArray = axom::Array<NPatch>;
-
-  using PointType = axom::primal::Point<double, CurveDim>;
-  using VectorType = axom::primal::Vector<double, CurveDim>;
-  using PointType2D = axom::primal::Point<double, CurveDim>;
-  using PointType3D = axom::primal::Point<double, SpaceDim>;
-  using BBox2D = axom::primal::BoundingBox<double, CurveDim>;
-  using BBox3D = axom::primal::BoundingBox<double, SpaceDim>;
-  using PatchToTrimmingCurvesMap = std::map<int, NCurveArray>;
-
 private:
   /// Reflect a trimming curve in u to match a u-reversed patch parameterization.
   static void reflectCurve_u(NCurve& curve, double umin, double umax)
@@ -128,534 +206,6 @@ private:
       ctrl[i][0] = umin + umax - ctrl[i][0];
     }
   }
-
-  /// Returns a bounding box convering the patch's knot spans in 2D parametric space
-  BBox2D faceBoundingBox(const TopoDS_Face& face) const
-  {
-    BBox2D bbox;
-
-    opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
-
-    Standard_Real u1, u2, v1, v2;
-    surface->Bounds(u1, u2, v1, v2);
-    bbox.addPoint(PointType {u1, v1});
-    bbox.addPoint(PointType {u2, v2});
-
-    return bbox;
-  }
-
-  /// Helper class to convert the face geometry of CAD mesh to valid NURBSPatch instances
-  /// The constructor converts the surface to a clamped (non-periodic) representation, if necessary
-  class PatchProcessor
-  {
-  public:
-    PatchProcessor() = delete;
-
-    PatchProcessor(const opencascade::handle<Geom_BSplineSurface>& surface, bool verbose = false)
-      : m_surface(surface)
-      , m_verbose(verbose)
-    {
-      m_inputSurfaceWasPeriodic_u = m_surface->IsUPeriodic();
-      m_inputSurfaceWasPeriodic_v = m_surface->IsVPeriodic();
-
-      ensureClamped();
-    }
-
-    const opencascade::handle<Geom_BSplineSurface>& getSurface() const { return m_surface; }
-
-    /// Returns a representation of the surface geometry as an axom::primal::NURBSPatch
-    NPatch nurbsPatchGeometry() const
-    {
-      // Check if the surface is periodic in u or v
-      const bool isUPeriodic = m_surface->IsUPeriodic();
-      const bool isVPeriodic = m_surface->IsVPeriodic();
-      SLIC_ERROR_IF(isUPeriodic || isVPeriodic,
-                    "Axom's NURBSPatch only supports non-periodic patches");
-
-      // Extract weights, if the surface is rational
-      const bool isRational = m_surface->IsURational() || m_surface->IsVRational();
-
-      // Create the NURBSPatch from control points, weights, and knots
-      return isRational
-        ? NPatch(extractControlPoints(),
-                 extractWeights(),
-                 extractCombinedKnots_u(),
-                 extractCombinedKnots_v())
-        : NPatch(extractControlPoints(), extractCombinedKnots_u(), extractCombinedKnots_v());
-    }
-
-    bool patchWasOriginallyPeriodic_u() const { return m_inputSurfaceWasPeriodic_u; }
-    bool patchWasOriginallyPeriodic_v() const { return m_inputSurfaceWasPeriodic_v; }
-
-    /**
-     * Utility function to compare the represented surface to \a otherSurface
-     * at \a numSamples uniformly sampled points in parameter space
-     * Returns true when the sum of distances is less than the provided tolerance
-     */
-    bool compareToSurface(opencascade::handle<Geom_BSplineSurface> otherSurface,
-                          int numSamples,
-                          double sq_tol = 1e-8) const
-    {
-      if(numSamples <= 1)
-      {
-        return true;
-      }
-
-      auto knot_vals_u = extractKnotValues_u();
-      axom::Array<double> params_u(numSamples);
-      axom::numerics::linspace(knot_vals_u.front(), knot_vals_u.back(), params_u.data(), numSamples);
-
-      auto knot_vals_v = extractKnotValues_v();
-      axom::Array<double> params_v(numSamples);
-      axom::numerics::linspace(knot_vals_v.front(), knot_vals_v.back(), params_v.data(), numSamples);
-
-      auto evaluateSurface = [](auto surface, double u, double v) {
-        gp_Pnt point;
-        surface->D0(u, v, point);
-        return PointType3D {point.X(), point.Y(), point.Z()};
-      };
-
-      double squared_sum = 0.;
-      for(auto u : params_u)
-      {
-        for(auto v : params_v)
-        {
-          auto my_val = evaluateSurface(m_surface, u, v);
-          auto other_val = evaluateSurface(otherSurface, u, v);
-
-          const double sq_dist = axom::primal::squared_distance(my_val, other_val);
-          squared_sum += sq_dist;
-          SLIC_WARNING_ROOT_IF(m_verbose && sq_dist > sq_tol,
-                               axom::fmt::format("Distance between surfaces at evaluated param "
-                                                 "({},{}) exceeded tolerance {}.\n"
-                                                 "Point on my surface {}; Point on other surface "
-                                                 "{}; Squared distance {}  (running sum {})",
-                                                 u,
-                                                 v,
-                                                 sq_tol,
-                                                 my_val,
-                                                 other_val,
-                                                 sq_dist,
-                                                 squared_sum));
-        }
-      }
-
-      return squared_sum <= sq_tol;
-    }
-
-    /// Logs some information about the patch
-    void printSurfaceInfo() const
-    {
-      SLIC_INFO_ROOT(axom::fmt::format("Patch is periodic in u: {}", m_surface->IsUPeriodic()));
-      SLIC_INFO_ROOT(axom::fmt::format("Patch is periodic in v: {}", m_surface->IsVPeriodic()));
-
-      // Print control points
-      {
-        const auto patch_control_points = extractControlPoints();
-        SLIC_INFO_ROOT(axom::fmt::format("Patch control points ({} x {}): {}",
-                                         patch_control_points.shape()[0],
-                                         patch_control_points.shape()[1],
-                                         patch_control_points));
-      }
-
-      // Print weights (if the surface is rational)
-      if(const bool isRational = m_surface->IsURational() || m_surface->IsVRational(); isRational)
-      {
-        const auto patch_weights = extractWeights();
-        SLIC_INFO_ROOT(axom::fmt::format("Patch weights ({} x {}): {}",
-                                         patch_weights.shape()[0],
-                                         patch_weights.shape()[1],
-                                         patch_weights));
-      }
-      else
-      {
-        SLIC_INFO_ROOT("Patch is polynomial (uniform weights)");
-      }
-    }
-
-  private:
-    /// converts the surface from periodic knots to clamped knots, when necessary
-    void ensureClamped()
-    {
-      if(!m_surface->IsUPeriodic() && !m_surface->IsVPeriodic())
-      {
-        return;  // nothing to do, return
-      }
-
-      // compute the period
-      const Standard_Integer iu1 = m_surface->FirstUKnotIndex();
-      const Standard_Integer iu2 = m_surface->LastUKnotIndex();
-      const Standard_Integer iv1 = m_surface->FirstVKnotIndex();
-      const Standard_Integer iv2 = m_surface->LastVKnotIndex();
-
-      const Standard_Real Tu = m_surface->UKnot(iu2) - m_surface->UKnot(iu1);
-      const Standard_Real Tv = m_surface->VKnot(iv2) - m_surface->VKnot(iv1);
-
-      // Choose a start parameter and wrap to the patch's period
-      Standard_Real U0 = m_surface->UKnot(iu1);
-      Standard_Real V0 = m_surface->VKnot(iv1);
-      m_surface->PeriodicNormalization(U0, V0);
-
-      // Trim to one full period (updates control nets / knot vectors)
-      m_surface->Segment(U0, U0 + Tu, V0, V0 + Tv);
-
-      m_surface->SetUNotPeriodic();
-      m_surface->SetVNotPeriodic();
-    }
-
-  public:
-    /// extracts control points (poles) from the patch as a 2D axom::Array
-    axom::Array<PointType3D, 2> extractControlPoints() const
-    {
-      axom::Array<PointType3D, 2> patch_control_points;
-
-      TColgp_Array2OfPnt poles(1, m_surface->NbUPoles(), 1, m_surface->NbVPoles());
-      m_surface->Poles(poles);
-
-      patch_control_points.resize(axom::ArrayOptions::Uninitialized {},
-                                  poles.ColLength(),
-                                  poles.RowLength());
-      for(int i = poles.LowerRow(); i <= poles.UpperRow(); ++i)
-      {
-        for(int j = poles.LowerCol(); j <= poles.UpperCol(); ++j)
-        {
-          gp_Pnt pole = poles(i, j);
-          patch_control_points(i - 1, j - 1) = PointType3D {pole.X(), pole.Y(), pole.Z()};
-        }
-      }
-
-      return patch_control_points;
-    }
-
-    /// extracts weights from the patch as a 2D axom::Array,
-    /// each weight corresponds to a control point
-    axom::Array<double, 2> extractWeights() const
-    {
-      axom::Array<double, 2> patch_weights;
-
-      TColStd_Array2OfReal weights(1, m_surface->NbUPoles(), 1, m_surface->NbVPoles());
-      m_surface->Weights(weights);
-
-      patch_weights.resize(axom::ArrayOptions::Uninitialized {},
-                           weights.ColLength(),
-                           weights.RowLength());
-      for(int i = weights.LowerRow(); i <= weights.UpperRow(); ++i)
-      {
-        for(int j = weights.LowerCol(); j <= weights.UpperCol(); ++j)
-        {
-          patch_weights(i - 1, j - 1) = weights(i, j);
-        }
-      }
-
-      return patch_weights;
-    }
-
-    /// extracts the u knot vector from the patch, accounting for multiplicities
-    axom::Array<double> extractCombinedKnots_u() const
-    {
-      const auto vals = extractKnotValues_u();
-      const auto mults = extractKnotMultiplicities_u();
-      const int total_knots = std::accumulate(mults.begin(), mults.end(), 0);
-
-      axom::Array<double> knots_u(0, total_knots);
-      for(int i = 0; i < vals.size(); ++i)
-      {
-        knots_u.insert(knots_u.end(), mults[i], vals[i]);
-      }
-      SLIC_ASSERT(knots_u.size() == total_knots);
-
-      return knots_u;
-    }
-
-    /// extracts the v knot vector from the patch, accounting for multiplicities
-    axom::Array<double> extractCombinedKnots_v() const
-    {
-      const auto vals = extractKnotValues_v();
-      const auto mults = extractKnotMultiplicities_v();
-      const int total_knots = std::accumulate(mults.begin(), mults.end(), 0);
-
-      axom::Array<double> knots_v(0, total_knots);
-      for(int i = 0; i < vals.size(); ++i)
-      {
-        knots_v.insert(knots_v.end(), mults[i], vals[i]);
-      }
-      SLIC_ASSERT(knots_v.size() == total_knots);
-
-      return knots_v;
-    }
-
-    /// converts u knot values to axom Array w/o accounting for multiplicity
-    /// /sa extractKnotMultiplicities_u
-    axom::Array<double> extractKnotValues_u() const
-    {
-      const int num_knots = m_surface->NbUKnots();
-      axom::Array<double> uKnotsArray(0, num_knots);
-
-      TColStd_Array1OfReal uKnots(1, num_knots);
-      m_surface->UKnots(uKnots);
-
-      for(int i = uKnots.Lower(); i <= uKnots.Upper(); ++i)
-      {
-        uKnotsArray.push_back(uKnots(i));
-      }
-
-      return uKnotsArray;
-    }
-
-    /// converts u knot multiplicities to axom Array
-    /// /sa extractKnotValues_u
-    axom::Array<int> extractKnotMultiplicities_u() const
-    {
-      const int num_knots = m_surface->NbUKnots();
-      axom::Array<int> uMultsArray(0, num_knots);
-
-      TColStd_Array1OfInteger uMults(1, num_knots);
-      m_surface->UMultiplicities(uMults);
-
-      for(int i = uMults.Lower(); i <= uMults.Upper(); ++i)
-      {
-        uMultsArray.push_back(uMults(i));
-      }
-
-      return uMultsArray;
-    }
-
-    /// converts v knot values to axom Array w/o accounting for multiplicity
-    /// /sa extractKnotMultiplicities_v
-    axom::Array<double> extractKnotValues_v() const
-    {
-      const int num_knots = m_surface->NbVKnots();
-      axom::Array<double> vKnotsArray(0, num_knots);
-
-      TColStd_Array1OfReal vKnots(1, num_knots);
-      m_surface->VKnots(vKnots);
-
-      for(int i = vKnots.Lower(); i <= vKnots.Upper(); ++i)
-      {
-        vKnotsArray.push_back(vKnots(i));
-      }
-
-      return vKnotsArray;
-    }
-
-    /// converts v knot multiplicities to axom Array
-    /// /sa extractKnotValues_v
-    axom::Array<int> extractKnotMultiplicities_v() const
-    {
-      const int num_knots = m_surface->NbVKnots();
-      axom::Array<int> vMultsArray(0, num_knots);
-
-      TColStd_Array1OfInteger vMults(1, num_knots);
-      m_surface->VMultiplicities(vMults);
-
-      for(int i = vMults.Lower(); i <= vMults.Upper(); ++i)
-      {
-        vMultsArray.push_back(vMults(i));
-      }
-
-      return vMultsArray;
-    }
-
-  private:
-    opencascade::handle<Geom_BSplineSurface> m_surface;
-
-    bool m_verbose {false};
-    bool m_inputSurfaceWasPeriodic_u {false};
-    bool m_inputSurfaceWasPeriodic_v {false};
-  };
-
-  /// Helper class to convert trimming curves to valid NURBSCurve instances
-  /// The constructor converts the curve to a clamped (non-periodic) representation, if necessary
-  class CurveProcessor
-  {
-  public:
-    CurveProcessor() = delete;
-
-    CurveProcessor(const opencascade::handle<Geom2d_BSplineCurve>& curve,
-                   bool verbose = false,
-                   bool ensure_clamped = true)
-      : m_curve(curve)
-      , m_verbose(verbose)
-    {
-      m_inputSurfaceWasPeriodic = m_curve->IsPeriodic();
-
-      if(ensure_clamped)
-      {
-        ensureClamped();
-      }
-    }
-
-    /// Returns a representation of the trimming curve as an axom::primal::NURBSCurve
-    NCurve nurbsCurve() const
-    {
-      const bool isPeriodic = m_curve->IsPeriodic();
-      SLIC_ERROR_IF(isPeriodic, "Axom's NURBSCurve only supports non-periodic curves");
-
-      return m_curve->IsRational()
-        ? NCurve(extractControlPoints(), extractWeights(), extractCombinedKnots())
-        : NCurve(extractControlPoints(), extractCombinedKnots());
-    }
-
-    bool curveWasOriginallyPeriodic() const { return m_inputSurfaceWasPeriodic; }
-
-    /**
-     * Utility function to compare the represented curve to \a otherCurve
-     * at \a numSamples uniformly sampled points in parameter space
-     * Returns true when the sum of distances is less than the provided tolerance
-     */
-    bool compareToCurve(opencascade::handle<Geom2d_BSplineCurve>& otherCurve,
-                        int numSamples,
-                        double sq_tol = 1e-8) const
-    {
-      if(numSamples <= 1)
-      {
-        return true;
-      }
-
-      auto knot_vals = extractKnotValues();
-
-      axom::Array<double> params(numSamples);
-      axom::numerics::linspace(knot_vals.front(), knot_vals.back(), params.data(), numSamples);
-
-      auto evaluateCurve = [](auto curve, double t) {
-        const gp_Pnt2d knot_point = curve->Value(t);
-        return PointType {knot_point.X(), knot_point.Y()};
-      };
-
-      double squared_sum = 0.;
-      for(auto val : params)
-      {
-        auto my_val = evaluateCurve(m_curve, val);
-        auto other_val = evaluateCurve(otherCurve, val);
-
-        const double sq_dist = axom::primal::squared_distance(my_val, other_val);
-        squared_sum += sq_dist;
-        SLIC_WARNING_ROOT_IF(
-          m_verbose && sq_dist > sq_tol,
-          axom::fmt::format(
-            "Distance between curves at evaluated param {} exceeded tolerance {}.\n"
-            "Point on my curve {}; Point on other curve {}; Squared distance {}  (running sum {})",
-            val,
-            sq_tol,
-            my_val,
-            other_val,
-            sq_dist,
-            squared_sum));
-      }
-
-      return squared_sum <= sq_tol;
-    }
-
-  private:
-    /// converts the curve from periodic knots to clamped knots, when necessary
-    void ensureClamped()
-    {
-      if(!m_curve->IsPeriodic())
-      {
-        return;
-      }
-
-      // Compute the period
-      const Standard_Integer i1 = m_curve->FirstUKnotIndex();
-      const Standard_Integer i2 = m_curve->LastUKnotIndex();
-      const Standard_Real T = m_curve->Knot(i2) - m_curve->Knot(i1);
-
-      // Choose a start parameter, and normalize to curve's period
-      Standard_Real U0 = m_curve->FirstParameter();
-      m_curve->PeriodicNormalization(U0);  // no-op if not periodic
-
-      // Trim to one full period (updates control points and knot vectors)
-      m_curve->Segment(U0, U0 + T);
-    }
-
-  public:
-    axom::Array<PointType> extractControlPoints() const
-    {
-      axom::Array<PointType> controlPoints;
-
-      TColgp_Array1OfPnt2d paraPoints(1, m_curve->NbPoles());
-      m_curve->Poles(paraPoints);
-
-      for(Standard_Integer i = paraPoints.Lower(); i <= paraPoints.Upper(); ++i)
-      {
-        gp_Pnt2d paraPt = paraPoints(i);
-        controlPoints.emplace_back(PointType2D {paraPt.X(), paraPt.Y()});
-      }
-
-      return controlPoints;
-    }
-
-    axom::Array<double> extractWeights() const
-    {
-      axom::Array<double> weights;
-      if(m_curve->IsRational())
-      {
-        TColStd_Array1OfReal curveWeights(1, m_curve->NbPoles());
-        m_curve->Weights(curveWeights);
-        weights.reserve(curveWeights.Length());
-        for(int i = 1; i <= curveWeights.Length(); ++i)
-        {
-          weights.push_back(curveWeights(i));
-        }
-      }
-      return weights;
-    }
-
-    axom::Array<double> extractCombinedKnots() const
-    {
-      const auto vals = extractKnotValues();
-      const auto mults = extractKnotMultiplicities();
-      const int total_knots = std::accumulate(mults.begin(), mults.end(), 0);
-
-      axom::Array<double> knots(0, total_knots);
-      for(int i = 0; i < vals.size(); ++i)
-      {
-        knots.insert(knots.end(), mults[i], vals[i]);
-      }
-      SLIC_ASSERT(knots.size() == total_knots);
-
-      return knots;
-    }
-
-    /// converts knot values to axom Array w/o accounting for multiplicity
-    /// /sa extractKnotMultiplicities
-    axom::Array<double> extractKnotValues() const
-    {
-      const int num_knots = m_curve->NbKnots();
-      axom::Array<double> knots(0, num_knots);
-
-      TColStd_Array1OfReal occ_knots(1, num_knots);
-      m_curve->Knots(occ_knots);
-      for(int i = 1; i <= occ_knots.Length(); ++i)
-      {
-        knots.push_back(occ_knots(i));
-      }
-
-      return knots;
-    }
-
-    /// converts knot multiplicities to axom Array
-    /// /sa extractKnotValues
-    axom::Array<int> extractKnotMultiplicities() const
-    {
-      const int num_knots = m_curve->NbKnots();
-      axom::Array<int> mults(0, num_knots);
-
-      TColStd_Array1OfInteger occ_mults(1, num_knots);
-      m_curve->Multiplicities(occ_mults);
-      for(int i = 1; i <= occ_mults.Length(); ++i)
-      {
-        mults.push_back(occ_mults(i));
-      }
-
-      return mults;
-    }
-
-  private:
-    opencascade::handle<Geom2d_BSplineCurve> m_curve;
-    bool m_verbose {false};
-    bool m_inputSurfaceWasPeriodic {false};
-  };
 
 public:
   StepFileProcessor() = delete;
@@ -693,49 +243,36 @@ public:
       SLIC_DEBUG_ROOT_IF(m_verbose, "*** Processing patch " << patchIndex);
       const TopoDS_Face& face = TopoDS::Face(ex.Current());
 
-      opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
-      if(surface->IsKind(STANDARD_TYPE(Geom_BSplineSurface)))
-      {
-        opencascade::handle<Geom_BSplineSurface> bsplineSurface =
-          opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
-
-        PatchProcessor patchProcessor(bsplineSurface, m_verbose);
-
-        patches[patchIndex] = patchProcessor.nurbsPatchGeometry();
-
-        PatchData& patchData = m_patchData[patchIndex];
-        patchData.converted = true;
-        patchData.wasOriginallyPeriodic_u = patchProcessor.patchWasOriginallyPeriodic_u();
-        patchData.wasOriginallyPeriodic_v = patchProcessor.patchWasOriginallyPeriodic_v();
-        patchData.was_reversed_u = (face.Orientation() != TopAbs_FORWARD);
-        patchData.parametricBBox = faceBoundingBox(face);
-
-        // Apply the face orientation to the Axom patch so that normals are
-        // consistent with the original B-Rep.
-        if(patchData.was_reversed_u)
-        {
-          patches[patchIndex].reverseOrientation_u();
-        }
-
-        if(patchData.wasOriginallyPeriodic_u || patchData.wasOriginallyPeriodic_v)
-        {
-          opencascade::handle<Geom_BSplineSurface> origSurface =
-            opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
-
-          const bool withinThreshold = patchProcessor.compareToSurface(origSurface, 25);
-          SLIC_WARNING_ROOT_IF(!withinThreshold,
-                               axom::fmt::format("[Patch {}] Patch geometry was not within "
-                                                 "threshold after clamping.\n Patch data: {}.",
-                                                 patchIndex,
-                                                 patches[patchIndex]));
-        }
-      }
-      else
+      const opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+      const auto splineSurface = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
+      if(splineSurface.IsNull())
       {
         const std::string surfaceType = surface->DynamicType()->Name();
         SLIC_WARNING_ROOT(fmt::format("Skipping patch {} with non-BSpline surface type: '{}'",
                                       patchIndex,
                                       surfaceType));
+        continue;
+      }
+
+      const auto clamped = prepareSurface(splineSurface);
+      patches[patchIndex] = toAxomPatch(clamped);
+
+      PatchData& patchData = m_patchData[patchIndex];
+      patchData.converted = true;
+      patchData.wasOriginallyPeriodic_u = splineSurface->IsUPeriodic();
+      patchData.wasOriginallyPeriodic_v = splineSurface->IsVPeriodic();
+      patchData.was_reversed_u = (face.Orientation() != TopAbs_FORWARD);
+
+      if(patchData.wasOriginallyPeriodic_u || patchData.wasOriginallyPeriodic_v)
+      {
+        validateClamping(patchIndex, clamped, splineSurface);
+      }
+
+      // Apply the face orientation to the Axom patch so that normals are
+      // consistent with the original B-Rep.
+      if(patchData.was_reversed_u)
+      {
+        patches[patchIndex].reverseOrientation_u();
       }
     }
   }
@@ -878,17 +415,11 @@ public:
       const double patch_umin = patch.getMinKnot_u();
       const double patch_umax = patch.getMaxKnot_u();
 
-      // Get span of this patch in u and v directions
-      BBox2D patchBbox = patchData.parametricBBox;
-      auto expandedPatchBbox = patchBbox;
-      expandedPatchBbox.scale(1. + 1e-3);
-
-      SLIC_INFO_ROOT_IF(
-        m_verbose,
-        axom::fmt::format("[Patch {}]: BBox in parametric space: {}; expanded BBox {}",
-                          patchIndex,
-                          patchBbox,
-                          expandedPatchBbox));
+      SLIC_INFO_ROOT_IF(m_verbose,
+                        axom::fmt::format("[Patch {}]: BBox in parametric space: {}",
+                                          patchIndex,
+                                          BBox2D(PointType2D {patch_umin, patch.getMinKnot_v()},
+                                                 PointType2D {patch_umax, patch.getMaxKnot_v()})));
 
       int wireIndex = 0;
       for(TopExp_Explorer wireExp(faceExp.Current(), TopAbs_WIRE); wireExp.More();
@@ -913,60 +444,45 @@ public:
           }
 
           Standard_Real first, last;
-          opencascade::handle<Geom2d_Curve> parametricCurve =
+          const opencascade::handle<Geom2d_Curve> parametricCurve =
             BRep_Tool::CurveOnSurface(edge, TopoDS::Face(faceExp.Current()), first, last);
-          opencascade::handle<Geom2d_BSplineCurve> bsplineCurve =
-            Geom2dConvert::CurveToBSplineCurve(parametricCurve);
-
-          if(!parametricCurve.IsNull() && !bsplineCurve.IsNull())
+          if(parametricCurve.IsNull())
           {
-            const bool originalCurvePeriodic = bsplineCurve->IsPeriodic();
-
-            CurveProcessor curveProcessor(bsplineCurve, m_verbose);
-            auto curve = curveProcessor.nurbsCurve();
-
-            SLIC_ASSERT(curve.isValidNURBS());
-            SLIC_ASSERT(curve.getDegree() == bsplineCurve->Degree());
-
-            if(patchData.was_reversed_u)
-            {
-              reflectCurve_u(curve, patch_umin, patch_umax);
-            }
-
-            if(edge.Orientation() == TopAbs_REVERSED)
-            {
-              curve.reverseOrientation();
-            }
-
-            patch.addTrimmingCurve(curve);
-            patchData.trimmingCurves_originallyPeriodic.push_back(
-              curveProcessor.curveWasOriginallyPeriodic());
-            wireIds[patchIndex].push_back(wireIndex);
-
-            SLIC_INFO_ROOT_IF(m_verbose,
-                              axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
-                                                patchIndex,
-                                                wireIndex,
-                                                edgeIndex,
-                                                curve));
-
-            // Check to ensure that curve did not change geometrically after making non-periodic
-            if(originalCurvePeriodic)
-            {
-              opencascade::handle<Geom2d_BSplineCurve> origCurve =
-                Geom2dConvert::CurveToBSplineCurve(parametricCurve);
-              const bool withinThreshold = curveProcessor.compareToCurve(origCurve, 25);
-              SLIC_WARNING_ROOT_IF(
-                !withinThreshold,
-                axom::fmt::format("[Patch {} Wire {} Edge {}] Trimming curve was not "
-                                  "within threshold after clamping.",
-                                  patchIndex,
-                                  wireIndex,
-                                  edgeIndex));
-            }
-
-            // TODO: Check that curve control points are within UV patch after adjusting periodicity
+            continue;
           }
+
+          // The converted curve is a copy, so clamping it leaves the BRep unchanged.
+          const auto bsplineCurve = Geom2dConvert::CurveToBSplineCurve(parametricCurve);
+          const bool wasPeriodic = bsplineCurve->IsPeriodic();
+          if(wasPeriodic)
+          {
+            bsplineCurve->Segment(bsplineCurve->FirstParameter(), bsplineCurve->LastParameter());
+          }
+
+          auto curve = toAxomCurve(bsplineCurve);
+          SLIC_ASSERT(curve.isValidNURBS());
+          SLIC_ASSERT(curve.getDegree() == bsplineCurve->Degree());
+
+          if(patchData.was_reversed_u)
+          {
+            reflectCurve_u(curve, patch_umin, patch_umax);
+          }
+
+          if(edge.Orientation() == TopAbs_REVERSED)
+          {
+            curve.reverseOrientation();
+          }
+
+          patch.addTrimmingCurve(curve);
+          patchData.trimmingCurves_originallyPeriodic.push_back(wasPeriodic);
+          wireIds[patchIndex].push_back(wireIndex);
+
+          SLIC_INFO_ROOT_IF(m_verbose,
+                            axom::fmt::format("[Patch {} Wire {} Edge {}] Added curve: {}",
+                                              patchIndex,
+                                              wireIndex,
+                                              edgeIndex,
+                                              curve));
         }
       }
     }
@@ -1318,7 +834,7 @@ std::string STEPReader::getBRepStats() const
     axom::IndexType periodic {0};
   };
 
-  internal::StepFileProcessor::BBox3D meshBBox;
+  internal::BBox3D meshBBox;
   std::map<std::pair<int, int>, PatchCounts> patchHistogram;
   std::map<int, CurveCounts> curveHistogram;
   CountStatistics uSpans, vSpans, trimsPerPatch, curveDegree, spansPerCurve;
