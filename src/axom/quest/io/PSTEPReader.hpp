@@ -39,9 +39,9 @@ public:
   /*!
    * \brief Calls STEPReader::read() on rank 0 and broadcasts the result.
    *
-   * On success, all ranks get the same patches, trims, face and wire indices, and periodicity flags.
-   * Skipped faces leave empty patches at the same indices on every rank.
-   * Use getNonemptyPatchIndices() on any rank to iterate over patches with geometry.
+   * On success, all ranks get the same patches, trimming curves, patch IDs, wire indices
+   * and periodicity flags. Empty patches sit at the same indices on every rank.
+   * Use getNonemptyPatchIndices() on any rank to iterate over the patches that are not empty.
    * A failed read clears the patches on all ranks.
    *
    * \param[in] validate_model If true, rank 0 runs the checks in STEPReader::read().
@@ -62,8 +62,8 @@ public:
                                     bool trimmed = true) override;
 
 protected:
-  /// Broadcast rank 0's read status and, on success, its patches and metadata.
-  /// Other ranks discard their previous model regardless of the read status.
+  /// Broadcast rank 0's read status and, on success, its patches, patch IDs, wire indices
+  /// and periodicity flags. Other ranks discard their previous model regardless of the read status.
   int broadcastReadResult(int rc);
 
 private:

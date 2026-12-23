@@ -110,7 +110,7 @@ void checkTriangleMesh(quest::PSTEPReader& reader, const char* filename, bool tr
   EXPECT_EQ(patchIndices(mesh), patchIndices(expected));
 }
 
-// Simulate a skipped face before the broadcast without relying on a particular
+// Simulate a face the reader could not convert, without relying on a particular
 // Open Cascade version failing to convert a STEP fixture.
 class SkippedFaceReader : public quest::PSTEPReader
 {
@@ -156,7 +156,7 @@ TEST(quest_step_reader_parallel, repeated_reads)
 
 TEST(quest_step_reader_parallel, broadcast_preserves_skipped_face)
 {
-  // SkippedFaceReader replaces patch 1 of the tetrahedron with an empty slot on rank 0.
+  // SkippedFaceReader replaces patch 1 of the tetrahedron with an empty patch on rank 0.
   SkippedFaceReader reader(MPI_COMM_WORLD);
   reader.setFileName(fs::joinPath(AXOM_DATA_DIR, "quest/step/tet.step"));
   ASSERT_EQ(reader.readWithSkippedFace(), 0);

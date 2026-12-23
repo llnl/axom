@@ -360,7 +360,7 @@ TEST(quest_step_reader, exported_patch_statistics)
   EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(-1));
   EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(-1));
 
-  // Replace one imported patch with an empty slot and append geometry without metadata.
+  // Empty one patch from the file and append a patch the reader has no record of.
   auto& patches = reader.getPatchArray();
   ASSERT_EQ(patches[0].getNumTrimmingCurves(), 3);
   auto extra = patches[0];
@@ -379,7 +379,7 @@ TEST(quest_step_reader, exported_patch_statistics)
   const auto stats = reader.getBRepStats();
   EXPECT_NE(stats.find("Mesh has 4 patches with a total of 13 trimming curves"), std::string::npos)
     << stats;
-  EXPECT_NE(stats.find("Empty patch slots: 1"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Faces without a patch: 1"), std::string::npos) << stats;
   EXPECT_NE(stats.find("Degree (u=1, v=1): 4 patches"), std::string::npos) << stats;
   EXPECT_NE(stats.find("trimming curves per patch:  min: 3, max: 4"), std::string::npos) << stats;
   EXPECT_NE(stats.find("Degree 1: 13 curves"), std::string::npos) << stats;
@@ -393,7 +393,7 @@ TEST(quest_step_reader, exported_patch_statistics)
   const auto empty = reader.getBRepStats();
   EXPECT_NE(empty.find("Mesh has 0 patches with a total of 0 trimming curves"), std::string::npos)
     << empty;
-  EXPECT_NE(empty.find("Empty patch slots: 5"), std::string::npos) << empty;
+  EXPECT_NE(empty.find("Faces without a patch: 5"), std::string::npos) << empty;
   EXPECT_NE(empty.find("physical space: unavailable"), std::string::npos) << empty;
 }
 

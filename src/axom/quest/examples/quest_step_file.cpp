@@ -717,7 +717,7 @@ bool validate_patches(const axom::quest::STEPReader& reader,
 {
   bool is_valid = true;
 
-  if(!compare_across_ranks(reader.numPatches(), "number of patch slots") ||
+  if(!compare_across_ranks(reader.numPatches(), "number of patches") ||
      !compare_across_ranks(nonempty.size(), "number of nonempty patches"))
   {
     return false;
