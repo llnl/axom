@@ -78,6 +78,10 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Quest: `MeshClipper` uses analytic sphere-tetrahedron overlap when tetrahedron screening is enabled,
   making that path independent of sphere refinement. Lower screening levels retain discretized clipping.
   CPU clipping also reduces traversal overhead and accelerates cone/cylinder screening.
+- Quest: `STEPReader` and `PSTEPReader` can read files more than once. Each read replaces the previous model,
+  and a failed read leaves the reader empty on every rank. A successful read can leave an empty patch
+  in `getPatchArray()` for a face the reader could not convert. Use `hasPatchGeometry(i)` to check a patch,
+  or call `getNonemptyPatchIndices()` for the indices of the patches that are not empty.
 
 ### Fixed
 - Bump/Mir: Algorithms can now operate on Blueprint data containing arrays that have a single scalar value.
