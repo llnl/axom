@@ -44,6 +44,7 @@
 #include "opencascade/ShapeFix_Edge.hxx"
 #include "opencascade/ShapeFix_Face.hxx"
 #include "opencascade/ShapeFix_Wire.hxx"
+#include "opencascade/Standard_Failure.hxx"
 #include "opencascade/STEPControl_Reader.hxx"
 #include "opencascade/TColgp_Array2OfPnt.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
@@ -58,10 +59,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 
 namespace axom::quest
@@ -1471,34 +1474,55 @@ bool STEPReader::patchWasOriginallyPeriodic_v(int patchArrayIndex) const
 int STEPReader::read(bool validate_model)
 {
   clear();
-  auto processor = std::make_unique<internal::StepFileProcessor>(m_fileName, m_verbosity);
-  if(!processor->isLoaded())
-  {
+
+  // Open Cascade reports some errors by throwing. Treat them as a failed read so the
+  // reader stays empty and PSTEPReader can still broadcast the status from rank 0.
+  auto failRead = [this](const std::string& reason) {
+    SLIC_WARNING_ROOT(axom::fmt::format("Failed to read STEP file '{}': {}", m_fileName, reason));
+    clear();
     return 1;
-  }
+  };
 
-  if(validate_model)
+  try
   {
-    processor->validateBRep();
+    auto processor = std::make_unique<internal::StepFileProcessor>(m_fileName, m_verbosity);
+    if(!processor->isLoaded())
+    {
+      return 1;
+    }
+
+    if(validate_model)
+    {
+      processor->validateBRep();
+    }
+
+    processor->extractPatches(m_patches);
+    processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
+    m_stepProcessor = std::move(processor);
+
+    // Patch indices follow face traversal order, including skipped faces.
+    m_patchIds.resize(m_patches.size());
+    m_patchOriginallyPeriodic_u.resize(m_patches.size());
+    m_patchOriginallyPeriodic_v.resize(m_patches.size());
+
+    const auto patchData = m_stepProcessor->getPatchData();
+    for(int patchArrayIndex = 0; patchArrayIndex < m_patches.size(); ++patchArrayIndex)
+    {
+      m_patchIds[patchArrayIndex] = patchArrayIndex;
+
+      const auto& data = patchData[patchArrayIndex];
+      m_patchOriginallyPeriodic_u[patchArrayIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
+      m_patchOriginallyPeriodic_v[patchArrayIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
+    }
   }
-
-  processor->extractPatches(m_patches);
-  processor->extractTrimmingCurves(m_patches, m_trimmingCurveWireIds);
-  m_stepProcessor = std::move(processor);
-
-  // Patch indices follow face traversal order, including skipped faces.
-  m_patchIds.resize(m_patches.size());
-  m_patchOriginallyPeriodic_u.resize(m_patches.size());
-  m_patchOriginallyPeriodic_v.resize(m_patches.size());
-
-  const auto patchData = m_stepProcessor->getPatchData();
-  for(int patchArrayIndex = 0; patchArrayIndex < m_patches.size(); ++patchArrayIndex)
+  catch(const Standard_Failure& failure)
   {
-    m_patchIds[patchArrayIndex] = patchArrayIndex;
-
-    const auto& data = patchData[patchArrayIndex];
-    m_patchOriginallyPeriodic_u[patchArrayIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
-    m_patchOriginallyPeriodic_v[patchArrayIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;
+    return failRead(
+      axom::fmt::format("{}: {}", failure.DynamicType()->Name(), failure.GetMessageString()));
+  }
+  catch(const std::exception& error)
+  {
+    return failRead(error.what());
   }
 
   return 0;
@@ -1522,18 +1546,40 @@ int STEPReader::getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_
     return 1;
   }
 
-  internal::PatchTriangulator patchTriangulator(m_stepProcessor->getShape(),
-                                                linear_deflection,
-                                                angular_deflection,
-                                                is_relative);
+  // Treat exceptions as a failed triangulation so PSTEPReader can still broadcast
+  // the status from rank 0. Drop any triangles added before the failure.
+  const auto numNodes = mesh->getNumberOfNodes();
+  const auto numCells = mesh->getNumberOfCells();
+  auto failTriangulation = [&](const std::string& reason) {
+    SLIC_WARNING_ROOT(axom::fmt::format("Failed to triangulate STEP model: {}", reason));
+    mesh->resize(numNodes, numCells);
+    return 1;
+  };
 
-  if(trimmed)
+  try
   {
-    patchTriangulator.triangulateTrimmedPatches(*mesh);
+    internal::PatchTriangulator patchTriangulator(m_stepProcessor->getShape(),
+                                                  linear_deflection,
+                                                  angular_deflection,
+                                                  is_relative);
+
+    if(trimmed)
+    {
+      patchTriangulator.triangulateTrimmedPatches(*mesh);
+    }
+    else
+    {
+      patchTriangulator.triangulateUntrimmedPatches(*mesh);
+    }
   }
-  else
+  catch(const Standard_Failure& failure)
   {
-    patchTriangulator.triangulateUntrimmedPatches(*mesh);
+    return failTriangulation(
+      axom::fmt::format("{}: {}", failure.DynamicType()->Name(), failure.GetMessageString()));
+  }
+  catch(const std::exception& error)
+  {
+    return failTriangulation(error.what());
   }
 
   return 0;

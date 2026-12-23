@@ -269,12 +269,15 @@ TEST(quest_step_reader, repeated_reads)
     const char* filename;
     int patches;
     int trimming_curves;
+    axom::Array<int> periodic_u_faces;
     axom::Array<int> periodic_v_faces;
     axom::Array<int> multi_wire_faces;
   };
-  const axom::Array<TestCase> test_cases = {{"bobbin.step", 18, 76, {13, 14, 15, 16}, {4, 5, 8, 17}},
-                                            {"nut.step", 15, 66, {}, {7, 8}},
-                                            {"tet.step", 4, 12, {}, {}}};
+  const axom::Array<TestCase> test_cases = {
+    {"bobbin.step", 18, 76, {}, {13, 14, 15, 16}, {4, 5, 8, 17}},
+    {"bearings.step", 66, 248, {26, 27, 53, 54}, {}, {22, 23, 40, 43, 44, 45, 46, 59, 64, 65}},
+    {"nut.step", 15, 66, {}, {}, {7, 8}},
+    {"tet.step", 4, 12, {}, {}, {}}};
   fs::TempFile empty_file("axom_step_reuse_empty_", "step");
   quest::STEPReader reader;
   for(bool validate : {false, true})
@@ -296,12 +299,15 @@ TEST(quest_step_reader, repeated_reads)
                           test_case.patches,
                           test_case.trimming_curves);
       EXPECT_NE(stats.find(totals), std::string::npos) << stats;
-      EXPECT_EQ(stats.find("originally periodic in u"), std::string::npos) << stats;
+      EXPECT_EQ(stats.find("originally periodic in u") != std::string::npos,
+                !test_case.periodic_u_faces.empty())
+        << stats;
       EXPECT_EQ(stats.find("originally periodic in v") != std::string::npos,
                 !test_case.periodic_v_faces.empty())
         << stats;
       EXPECT_TRUE(reader.getBRepBoundingBox().isValid());
 
+      axom::Array<int> periodic_u_faces;
       axom::Array<int> periodic_v_faces;
       axom::Array<int> multi_wire_faces;
       const auto nonempty = reader.getNonemptyPatchIndices();
@@ -311,7 +317,10 @@ TEST(quest_step_reader, repeated_reads)
         EXPECT_EQ(nonempty[i], i);
         SCOPED_TRACE(i);
         EXPECT_EQ(reader.getPatchIds()[i], i);
-        EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(i));
+        if(reader.patchWasOriginallyPeriodic_u(i))
+        {
+          periodic_u_faces.push_back(i);
+        }
         if(reader.patchWasOriginallyPeriodic_v(i))
         {
           periodic_v_faces.push_back(i);
@@ -328,6 +337,7 @@ TEST(quest_step_reader, repeated_reads)
           multi_wire_faces.push_back(i);
         }
       }
+      EXPECT_EQ(periodic_u_faces, test_case.periodic_u_faces);
       EXPECT_EQ(periodic_v_faces, test_case.periodic_v_faces);
       EXPECT_EQ(multi_wire_faces, test_case.multi_wire_faces);
       EXPECT_TRUE(reader.getTrimmingCurveWireIds(reader.numPatches()).empty());

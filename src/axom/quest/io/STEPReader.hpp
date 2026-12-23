@@ -31,6 +31,11 @@ class StepFileProcessor;
  *
  * \brief A class to help with reading a STEP file containing a parametric BRep (Boundary Representation)
  * consisting of trimmed NURBS patches.
+ *
+ * The reader converts the shape to trimmed NURBS patches, keeping one patch slot per face.
+ * "Face traversal order" is the order in which Open Cascade visits the faces of the converted shape.
+ * Indices into getPatchArray() correspond to the same face in getPatchIds(), getTrimmingCurveWireIds(),
+ * the periodicity queries and the \c patch_index cell field from getTriangleMesh().
  */
 class STEPReader
 {
@@ -61,7 +66,7 @@ public:
    */
   [[nodiscard]] virtual int read(bool validate);
 
-  /// Returns the file's length unit, or an empty string if this rank has no BRep.
+  /// Returns the file's length unit, or an empty string if we have not read a BRep.
   std::string getFileUnits() const;
 
   /*!
@@ -118,22 +123,26 @@ public:
   axom::ArrayView<const int> getTrimmingCurveWireIds(int patchArrayIndex) const;
 
   /// Returns true if the converted Open Cascade spline was periodic in u before clamping.
-  /// Returns false for skipped faces.
+  /// Returns false for skipped faces, out-of-range indices and patches the caller appended.
   bool patchWasOriginallyPeriodic_u(int patchArrayIndex) const;
 
   /// Returns true if the converted Open Cascade spline was periodic in v before clamping.
-  /// Returns false for skipped faces.
+  /// Returns false for skipped faces, out-of-range indices and patches the caller appended.
   bool patchWasOriginallyPeriodic_v(int patchArrayIndex) const;
 
-  /// Reports statistics for nonempty patches, or an empty string if this rank has no BRep.
+  /// Reports statistics for the nonempty patches now in getPatchArray(), including caller edits.
+  /// Returns an empty string if the reader holds no BRep.
   std::string getBRepStats() const;
 
   /// Returns the axis-aligned bounds of the converted BRep,
-  /// or an invalid bounding box if this rank has no BRep.
+  /// or an invalid bounding box if we have not read a BRep.
   axom::primal::BoundingBox<double, 3> getBRepBoundingBox(bool useTriangulation = false) const;
 
   /*!
    * \brief Generates a triangulated representation of the STEP file as a Mint unstructured triangle mesh.
+   *
+   * The \c patch_index cell field gives each triangle's face in face traversal order.
+   * It matches the index into getPatchArray(), including faces whose slot is empty.
    *
    * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
    *            with triangular elements approximating the STEP geometry.
@@ -146,6 +155,7 @@ public:
    * \param[in] trimmed If true (default), the triangulation respects trimming curves.
    *            otherwise, we triangulate the untrimmed patches. The latter is mostly to aid 
    *            in understanding the model's patches and is not generally useful.
+   * \return 0 on success. A nonzero return leaves \a mesh unchanged.
    */
   [[nodiscard]] virtual int getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>* mesh,
                                             double linear_deflection = 0.1,
