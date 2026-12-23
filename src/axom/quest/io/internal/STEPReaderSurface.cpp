@@ -16,7 +16,7 @@ opencascade::handle<Geom_BSplineSurface> prepareSurface(
     return surface;
   }
 
-  // Segment modifies the surface, so work on a copy. The BRep shares the original.
+  // Segment modifies the surface, so work on a copy. The converted shape shares the original.
   const auto clamped = opencascade::handle<Geom_BSplineSurface>::DownCast(surface->Copy());
   double u0, u1, v0, v1;
   clamped->Bounds(u0, u1, v0, v1);

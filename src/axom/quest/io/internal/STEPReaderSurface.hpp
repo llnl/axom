@@ -32,14 +32,14 @@ inline axom::Array<double> copyKnotSequence(const TColStd_Array1OfReal& knots)
 struct PreparedPcurve
 {
   opencascade::handle<Geom2d_BSplineCurve> curve;
-  int wireIndex;
-  int edgeIndex;
+  int wireIndex;  ///< Position of the wire in its face
+  int edgeIndex;  ///< Position of the edge occurrence in the wire's traversal
   bool reversed;  ///< True if the wire traverses the edge against the curve's parameterization
-  bool originallyPeriodic;
+  bool originallyPeriodic;  ///< True if the pcurve was periodic before it was restricted
 };
 
-/// Returns a clamped (nonperiodic) copy of a periodic \a surface over its parameter domain.
-/// The copy keeps the parameterization. Nonperiodic surfaces are returned as they are.
+/// Returns a clamped copy of a periodic \a surface with the same parameter space and parameterization.
+/// Nonperiodic surfaces are returned as they are.
 opencascade::handle<Geom_BSplineSurface> prepareSurface(
   const opencascade::handle<Geom_BSplineSurface>& surface);
 

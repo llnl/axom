@@ -45,7 +45,8 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(int patchIndex,
       ++numEdges;
     }
 
-    // BRepTools_WireExplorer uses the pcurves to order seam edges and stops early if it finds no next edge.
+    // BRepTools_WireExplorer uses the pcurves to find the next edge where several edges meet,
+    // such as at a seam edge, and stops early if it finds none.
     // Traverse the source wire, since converted pcurves can be approximations.
     int edgeIndex = 0;
     for(BRepTools_WireExplorer edgeExp(wire, sourceFace); edgeExp.More(); edgeExp.Next(), ++edgeIndex)
