@@ -10,6 +10,8 @@
  * \file STEPReaderSurface.hpp
  *
  * \brief Prepares Open Cascade spline surfaces and their pcurves for export to Axom's NURBSPatch
+ *
+ * \sa STEPReaderConversion.hpp for the terminology
  */
 
 #include "axom/core/Array.hpp"
@@ -26,8 +28,7 @@ inline axom::Array<double> copyKnotSequence(const TColStd_Array1OfReal& knots)
   return axom::Array<double>(axom::ArrayView<const double>(&knots.First(), knots.Length()));
 }
 
-/// The clamped pcurve of one edge occurrence on a face.
-/// A seam edge occurs twice in its wire, with a different pcurve each time.
+/// The restricted, clamped pcurve of one edge occurrence, before it is oriented as a trimming curve.
 struct PreparedPcurve
 {
   opencascade::handle<Geom2d_BSplineCurve> curve;
@@ -37,7 +38,7 @@ struct PreparedPcurve
   bool originallyPeriodic;
 };
 
-/// Returns a clamped (nonperiodic) copy of a periodic \a surface over its native domain.
+/// Returns a clamped (nonperiodic) copy of a periodic \a surface over its parameter domain.
 /// The copy keeps the parameterization. Nonperiodic surfaces are returned as they are.
 opencascade::handle<Geom_BSplineSurface> prepareSurface(
   const opencascade::handle<Geom_BSplineSurface>& surface);

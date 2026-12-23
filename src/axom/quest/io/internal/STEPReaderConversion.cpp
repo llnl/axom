@@ -13,6 +13,7 @@
 #include "opencascade/BRepTools_WireExplorer.hxx"
 #include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/Geom2d_Curve.hxx"
+#include "opencascade/Geom2d_TrimmedCurve.hxx"
 #include "opencascade/Geom2dConvert.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
 #include "opencascade/TopoDS.hxx"
@@ -44,12 +45,12 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(int patchIndex,
       ++numEdges;
     }
 
-    // BRepTools_WireExplorer uses the pcurves to order edges at a seam and stops early if it finds
-    // no next edge. Traverse the source wire, since converted pcurves can be approximations.
+    // BRepTools_WireExplorer uses the pcurves to order seam edges and stops early if it finds no next edge.
+    // Traverse the source wire, since converted pcurves can be approximations.
     int edgeIndex = 0;
     for(BRepTools_WireExplorer edgeExp(wire, sourceFace); edgeExp.More(); edgeExp.Next(), ++edgeIndex)
     {
-      // A seam has two pcurves on its face. The edge's orientation selects one of them.
+      // A seam edge has two pcurves on its face. The edge's orientation selects one of them.
       const auto edge = TopoDS::Edge(convertedShape(edgeExp.Current()));
       double first, last;
       const auto pcurve = BRep_Tool::CurveOnSurface(edge, face, first, last);
@@ -63,15 +64,12 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(int patchIndex,
         continue;
       }
 
-      // The converted curve is a copy, so clamping it leaves the BRep unchanged.
-      const auto spline = Geom2dConvert::CurveToBSplineCurve(pcurve);
-      const bool wasPeriodic = spline->IsPeriodic();
-      if(wasPeriodic)
-      {
-        spline->Segment(spline->FirstParameter(), spline->LastParameter());
-      }
+      // Copy the edge interval of the pcurve as a clamped spline, without shifting the parameters
+      // of a periodic pcurve.
+      const auto spline =
+        Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(pcurve, first, last, true, false));
       curves.push_back(
-        {spline, wireIndex, edgeIndex, edge.Orientation() == TopAbs_REVERSED, wasPeriodic});
+        {spline, wireIndex, edgeIndex, edge.Orientation() == TopAbs_REVERSED, pcurve->IsPeriodic()});
     }
 
     SLIC_WARNING_ROOT_IF(edgeIndex != numEdges,
