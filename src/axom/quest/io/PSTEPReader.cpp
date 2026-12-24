@@ -144,7 +144,6 @@ int PSTEPReader::broadcastReadResult(int rc)
   }
 
   // Every patch has an entry in these arrays, including empty patches.
-  bcast_array(m_patchIds);
   for(auto& wire_ids : m_trimmingCurveWireIds)
   {
     bcast_array(wire_ids);

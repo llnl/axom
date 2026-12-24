@@ -51,6 +51,10 @@ foreach(test ${quest_tests})
         FOLDER     axom/quest/tests
         )
 
+    if("${test_name}" STREQUAL "quest_step_reader")
+        target_sources(${test_name}_test PRIVATE quest_step_reader_geometry.hpp)
+    endif()
+
     # sets the number of threads for the quest_discretize test
     set(_num_threads)
     if(AXOM_ENABLE_OPENMP AND "${test_name}" STREQUAL "quest_discretize")

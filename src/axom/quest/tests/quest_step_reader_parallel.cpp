@@ -50,7 +50,6 @@ void checkRead(quest::PSTEPReader& reader, const char* filename, bool validate)
   reference.setFileName(path);
   ASSERT_EQ(reference.read(false), 0);
   ASSERT_EQ(reader.numPatches(), reference.numPatches());
-  EXPECT_EQ(reader.getPatchIds(), reference.getPatchIds());
   for(int i = 0; i < reader.numPatches(); ++i)
   {
     SCOPED_TRACE(i);
@@ -137,7 +136,7 @@ public:
 TEST(quest_step_reader_parallel, repeated_reads)
 {
   quest::PSTEPReader reader(MPI_COMM_WORLD);
-  // Both models have faces with multiple wires. The bobbin has v-periodic patches.
+  // Both models have faces with multiple wires. The bobbin has faces on v-periodic surfaces.
   checkRead(reader, "nut.step", false);
   checkRead(reader, "bobbin.step", true);
 
@@ -145,12 +144,11 @@ TEST(quest_step_reader_parallel, repeated_reads)
   EXPECT_NE(reader.read(false), 0);
   EXPECT_TRUE(reader.getPatchArray().empty());
   EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
-  EXPECT_TRUE(reader.getPatchIds().empty());
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
   EXPECT_TRUE(reader.getFileUnits().empty());
   EXPECT_TRUE(reader.getBRepStats().empty());
 
-  // bearings has u-periodic patches and checks a read after a failure.
+  // bearings has faces on u-periodic surfaces and checks a read after a failure.
   checkRead(reader, "bearings.step", false);
 }
 
@@ -161,13 +159,11 @@ TEST(quest_step_reader_parallel, broadcast_preserves_skipped_face)
   reader.setFileName(fs::joinPath(AXOM_DATA_DIR, "quest/step/tet.step"));
   ASSERT_EQ(reader.readWithSkippedFace(), 0);
   ASSERT_EQ(reader.numPatches(), 4);
-  ASSERT_EQ(reader.getPatchIds().size(), 4);
   EXPECT_EQ(reader.getNonemptyPatchIndices(), (quest::STEPReader::IndexArray {0, 2, 3}));
   for(int i = 0; i < reader.numPatches(); ++i)
   {
     SCOPED_TRACE(i);
     const auto& patch = reader.getPatchArray()[i];
-    EXPECT_EQ(reader.getPatchIds()[i], i);
     EXPECT_EQ(reader.hasPatchGeometry(i), i != 1);
     EXPECT_EQ(patch.isValidNURBS(), i != 1);
     EXPECT_EQ(patch.getNumTrimmingCurves(), i == 1 ? 0 : 3);

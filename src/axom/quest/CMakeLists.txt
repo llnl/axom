@@ -257,8 +257,12 @@ if(C2C_FOUND)
 endif()
 
 if(OPENCASCADE_FOUND)
-    list(APPEND quest_headers       io/STEPReader.hpp)
-    list(APPEND quest_sources       io/STEPReader.cpp)
+    list(APPEND quest_headers       io/STEPReader.hpp
+                                    io/internal/STEPReaderConversion.hpp
+                                    io/internal/STEPReaderSurface.hpp)
+    list(APPEND quest_sources       io/STEPReader.cpp
+                                    io/internal/STEPReaderConversion.cpp
+                                    io/internal/STEPReaderSurface.cpp)
     list(APPEND quest_depends_on    opencascade)
 endif()
 
