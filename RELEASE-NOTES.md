@@ -54,6 +54,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 
 ### Removed
+- Quest: Removes `STEPReader::getPatchIds()`. A patch's index in `getPatchArray()` now identifies its face.
 
 ### Deprecated
 
@@ -103,6 +104,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
   provides the effective `0` or `1` state for source-code guards; it must not be
   defined directly.
+- Quest: `STEPReader` restricts trimming curves to the parts used by their edges
+  and orders them along each wire, including for reversed faces.
 
 ## [Version 0.15.0] - Release date 2026-08-28
 
