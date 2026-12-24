@@ -169,6 +169,35 @@ testing::AssertionResult checkTrimOrientation(const primal::NURBSPatch<double, 3
 }
 
 //------------------------------------------------------------------------------
+// Check that each triangle lies within the bounds of the patch in its 'patch_index' field.
+void checkPatchIndices(const mint::UnstructuredMesh<mint::SINGLE_SHAPE>& mesh,
+                       const quest::STEPReader::PatchArray& patches,
+                       double tolerance)
+{
+  axom::Array<primal::BoundingBox<double, 3>> triangleBounds(patches.size());
+  const int* patchIndices = mesh.getFieldPtr<int>("patch_index", mint::CELL_CENTERED);
+  for(axom::IndexType cell = 0; cell < mesh.getNumberOfCells(); ++cell)
+  {
+    ASSERT_GE(patchIndices[cell], 0);
+    ASSERT_LT(patchIndices[cell], patches.size());
+    axom::IndexType nodes[3];
+    mesh.getCellNodeIDs(cell, nodes);
+    for(const auto node : nodes)
+    {
+      primal::Point<double, 3> point;
+      mesh.getNode(node, point.data());
+      triangleBounds[patchIndices[cell]].addPoint(point);
+    }
+  }
+  for(int i = 0; i < patches.size(); ++i)
+  {
+    // The bounds are empty if the deflection is too coarse to triangulate the face.
+    EXPECT_TRUE(patches[i].boundingBox().expand(tolerance).contains(triangleBounds[i]))
+      << "patch " << i << ": " << patches[i].boundingBox() << " vs. " << triangleBounds[i];
+  }
+}
+
+//------------------------------------------------------------------------------
 void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
 {
   const std::string fileName = pjoin(AXOM_DATA_DIR, "quest", "step", stepFile);
@@ -222,6 +251,13 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
 
   mint::UnstructuredMesh<mint::SINGLE_SHAPE> triMesh(3, mint::TRIANGLE);
   ASSERT_EQ(0, stepReader.getTriangleMesh(&triMesh, deflection));
+  mint::UnstructuredMesh<mint::SINGLE_SHAPE> untrimmedMesh(3, mint::TRIANGLE);
+  ASSERT_EQ(0, stepReader.getTriangleMesh(&untrimmedMesh, deflection, 0.5, false, false));
+
+  SLIC_INFO("-- Testing patch indices of triangles --");
+  const double bounds_tol = 1e-4 * bboxDiag.norm();
+  checkPatchIndices(triMesh, patches, bounds_tol);
+  checkPatchIndices(untrimmedMesh, patches, bounds_tol);
 
   MiniTriangleGWN3D triEval;
   triEval.preprocess(triMesh);
@@ -569,6 +605,68 @@ TEST(quest_step_reader, restricted_pcurves_and_located_reversed_face)
     const auto up = gp_Vec(0., 0., reversed ? -1. : 1.).Transformed(transform);
     const primal::Vector<double, 3> expected_normal {up.X(), up.Y(), up.Z()};
     EXPECT_GT(patch.normal(0.5, 0.5).dot(expected_normal), 0.);
+
+    // The trimmed mesh covers the unit square and the untrimmed mesh covers the whole surface.
+    // Both keep the face's location and orientation.
+    for(bool trimmed : {true, false})
+    {
+      SCOPED_TRACE(trimmed ? "trimmed" : "untrimmed");
+      mint::UnstructuredMesh<mint::SINGLE_SHAPE> mesh(3, mint::TRIANGLE);
+      ASSERT_EQ(reader.getTriangleMesh(&mesh, 0.1, 0.5, false, trimmed), 0);
+      const double min = trimmed ? 0. : -2.;
+      const double max = trimmed ? 1. : 3.;
+      double area = 0.;
+      for(axom::IndexType cell = 0; cell < mesh.getNumberOfCells(); ++cell)
+      {
+        axom::IndexType nodes[3];
+        mesh.getCellNodeIDs(cell, nodes);
+        primal::Triangle<double, 3> triangle;
+        for(int i = 0; i < 3; ++i)
+        {
+          mesh.getNode(nodes[i], triangle[i].data());
+          const auto local =
+            gp_Pnt(triangle[i][0], triangle[i][1], triangle[i][2]).Transformed(transform.Inverted());
+          EXPECT_TRUE(local.X() > min - 1e-8 && local.X() < max + 1e-8) << local.X();
+          EXPECT_TRUE(local.Y() > min - 1e-8 && local.Y() < max + 1e-8) << local.Y();
+          EXPECT_NEAR(local.Z(), 0., 1e-8);
+        }
+        EXPECT_GT(triangle.normal().dot(expected_normal), 0.);
+        area += triangle.area();
+      }
+      EXPECT_NEAR(area, (max - min) * (max - min), 1e-8);
+    }
+  }
+}
+
+TEST(quest_step_reader, placed_copies_of_a_shape)
+{
+  // The faces of the two copies share their surfaces and differ only in their locations.
+  constexpr double offset = 5.;
+  fs::TempFile file("axom_step_copies_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(step::makePlacedBoxes(offset), file.getPath()));
+
+  quest::STEPReader reader;
+  reader.setFileName(file.getPath());
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 12);
+  const auto& patches = reader.getPatchArray();
+  for(int i = 0; i < 6; ++i)
+  {
+    SCOPED_TRACE(i);
+    const primal::Vector<double, 3> shift(patches[i].boundingBox().getCentroid(),
+                                          patches[i + 6].boundingBox().getCentroid());
+    EXPECT_NEAR(shift[0], offset, 1e-8);
+    EXPECT_NEAR(shift[1], 0., 1e-8);
+    EXPECT_NEAR(shift[2], 0., 1e-8);
+  }
+
+  for(bool trimmed : {true, false})
+  {
+    SCOPED_TRACE(trimmed ? "trimmed" : "untrimmed");
+    mint::UnstructuredMesh<mint::SINGLE_SHAPE> mesh(3, mint::TRIANGLE);
+    ASSERT_EQ(reader.getTriangleMesh(&mesh, 0.1, 0.5, false, trimmed), 0);
+    EXPECT_EQ(mesh.getNumberOfCells(), 24);
+    checkPatchIndices(mesh, patches, 1e-8);
   }
 }
 
