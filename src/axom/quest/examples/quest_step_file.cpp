@@ -1221,9 +1221,7 @@ int main(int argc, char** argv)
     writer.setNumFillZeros(numFillZeros);
 
     for_each_output_patch([&](int index, const NURBSPatch& patch) {
-      const int patch_id = stepReader.getPatchIds()[index];
-      const auto wire_ids = stepReader.getTrimmingCurveWireIds(index);
-      writer.writeMFEMForPatch(patch_id, patch, wire_ids);
+      writer.writeMFEMForPatch(index, patch, stepReader.getTrimmingCurveWireIds(index));
     });
   }
 
@@ -1247,11 +1245,9 @@ int main(int argc, char** argv)
     stats_writer.setNumFillZeros(numFillZeros);
 
     for_each_output_patch([&](int index, const NURBSPatch& patch) {
-      const int patch_id = stepReader.getPatchIds()[index];
-      const auto wire_ids = stepReader.getTrimmingCurveWireIds(index);
-      stats_writer.writeStatsForPatch(patch_id,
+      stats_writer.writeStatsForPatch(index,
                                       patch,
-                                      wire_ids,
+                                      stepReader.getTrimmingCurveWireIds(index),
                                       stepReader.patchWasOriginallyPeriodic_u(index),
                                       stepReader.patchWasOriginallyPeriodic_v(index));
     });

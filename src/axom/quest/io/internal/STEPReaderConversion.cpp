@@ -15,13 +15,10 @@
 #include "opencascade/Geom2d_Curve.hxx"
 #include "opencascade/Geom2d_TrimmedCurve.hxx"
 #include "opencascade/Geom2dConvert.hxx"
-#include "opencascade/Precision.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
 #include "opencascade/TopoDS.hxx"
 #include "opencascade/TopoDS_Edge.hxx"
 #include "opencascade/TopoDS_Wire.hxx"
-
-#include <algorithm>
 
 namespace axom::quest::internal
 {
@@ -41,10 +38,8 @@ opencascade::handle<Geom2d_BSplineCurve> restrictPcurve(const opencascade::handl
     return Geom2dConvert::CurveToBSplineCurve(restricted);
   }
 
-  // The ends of the edge interval can differ from the pcurve's knots by roundoff, so Segment() uses the
-  // nearest knot within a tolerance. Its default would merge the ends of an interval that is even shorter.
   // The basis curve is already a copy, so we can modify it.
-  spline->Segment(first, last, std::min(Precision::PConfusion(), 0.25 * (last - first)));
+  spline->Segment(first, last, segmentTolerance(first, last));
   return spline;
 }
 }  // namespace
