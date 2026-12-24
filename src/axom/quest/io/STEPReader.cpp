@@ -246,7 +246,8 @@ private:
       const auto splineSurface = opencascade::handle<Geom_BSplineSurface>::DownCast(surface);
       if(splineSurface.IsNull())
       {
-        const std::string surfaceType = surface->DynamicType()->Name();
+        // A face in a STEP file can have a triangulation but no surface.
+        const std::string surfaceType = surface.IsNull() ? "none" : surface->DynamicType()->Name();
         SLIC_WARNING_ROOT(
           fmt::format("[Patch {}] Skipping face with non-BSpline surface type: '{}'",
                       patchIndex,
@@ -471,7 +472,7 @@ private:
 
 namespace
 {
-/// Returns a face with the orientation of \a face that covers its whole surface.
+/// Returns a face with the orientation of \a face that covers its whole surface, which must not be null.
 TopoDS_Face makeUntrimmedFace(const TopoDS_Face& face)
 {
   const TopoDS_Face untrimmed =
@@ -512,6 +513,13 @@ void triangulateFaces(const TopoDS_Shape& shape,
     auto face = TopoDS::Face(faceExp.Current());
     if(!trimmed)
     {
+      if(BRep_Tool::Surface(face).IsNull())
+      {
+        SLIC_WARNING_ROOT(
+          axom::fmt::format("[Patch {}] Skipping face without a surface in the untrimmed mesh",
+                            patchIndex));
+        continue;
+      }
       face = makeUntrimmedFace(face);
       BRepMesh_IncrementalMesh(face, linearDeflection, isRelative, angularDeflection);
     }
@@ -564,7 +572,6 @@ void STEPReader::clear()
 {
   m_stepProcessor.reset();
   m_patches.clear();
-  m_patchIds.clear();
   m_trimmingCurveWireIds.clear();
   m_patchOriginallyPeriodic_u.clear();
   m_patchOriginallyPeriodic_v.clear();
@@ -825,16 +832,12 @@ int STEPReader::read(bool validate_model)
     }
     m_stepProcessor = std::move(processor);
 
-    // Every face gets a patch index, including faces left with an empty patch.
-    m_patchIds.resize(m_patches.size());
     m_patchOriginallyPeriodic_u.resize(m_patches.size());
     m_patchOriginallyPeriodic_v.resize(m_patches.size());
 
     const auto patchData = m_stepProcessor->getPatchData();
     for(int patchIndex = 0; patchIndex < m_patches.size(); ++patchIndex)
     {
-      m_patchIds[patchIndex] = patchIndex;
-
       const auto& data = patchData[patchIndex];
       m_patchOriginallyPeriodic_u[patchIndex] = data.wasOriginallyPeriodic_u ? 1 : 0;
       m_patchOriginallyPeriodic_v[patchIndex] = data.wasOriginallyPeriodic_v ? 1 : 0;

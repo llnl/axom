@@ -33,10 +33,9 @@ class StepFileProcessor;
  * and converting its faces to trimmed NURBS patches.
  *
  * read() produces one NURBS patch for each face of the BRep, in the order Open Cascade lists the faces
- * of the shape it loads from the file, before converting them to NURBS.
- * A patch's position in getPatchArray() is its patch index. The same index selects that face in
- * getPatchIds(), getTrimmingCurveWireIds(), the periodicity queries and the \c patch_index cell field
- * from getTriangleMesh().
+ * of the shape it loads from the file, before converting them to NURBS. A patch's position in getPatchArray()
+ * is its patch index. The same index selects that face in getTrimmingCurveWireIds(),
+ * the periodicity queries and the \c patch_index cell field from getTriangleMesh().
  *
  * If the reader cannot convert a face, it leaves an empty patch (one with no control points)
  * at that index, so the other patches keep their indices.
@@ -77,7 +76,7 @@ public:
   /*!
    * \brief Returns one patch per face, ordered by patch index. Some patches may be empty.
    *
-   * The reader does not track changes made through this reference. getPatchIds(),
+   * The reader does not track changes made through this reference.
    * getTrimmingCurveWireIds() and the periodicity queries keep describing the patches as read,
    * so keep the patches and their trimming curves in order if you use those queries.
    */
@@ -109,9 +108,6 @@ public:
     return patchIndex >= 0 && patchIndex < numPatches() &&
       !m_patches[patchIndex].getControlPoints().empty();
   }
-
-  /// Returns the patch index of each patch from the last read(). Entry i is i.
-  axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
    * \brief Returns the wire index for each trimming curve on the patch.
@@ -172,7 +168,6 @@ protected:
   bool m_verbosity {false};
   std::unique_ptr<internal::StepFileProcessor> m_stepProcessor;
   PatchArray m_patches;
-  IndexArray m_patchIds;
   axom::Array<IndexArray> m_trimmingCurveWireIds;
   IndexArray m_patchOriginallyPeriodic_u;
   IndexArray m_patchOriginallyPeriodic_v;

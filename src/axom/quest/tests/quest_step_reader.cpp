@@ -10,6 +10,7 @@
 #include "axom/mint.hpp"
 #include "axom/primal.hpp"
 #include "axom/quest.hpp"
+#include "axom/quest/io/internal/STEPReaderSurface.hpp"
 #include "quest_step_reader_geometry.hpp"
 
 #include "gtest/gtest.h"
@@ -22,7 +23,9 @@
 #include "opencascade/gp_Pnt.hxx"
 #include "opencascade/gp_Trsf.hxx"
 #include "opencascade/gp_Vec.hxx"
+#include "opencascade/Interface_Static.hxx"
 #include "opencascade/STEPControl_Writer.hxx"
+#include "opencascade/TColStd_Array1OfReal.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
 #include "opencascade/TopLoc_Location.hxx"
 #include "opencascade/TopoDS.hxx"
@@ -289,7 +292,6 @@ void expectEmptyReader(quest::STEPReader& reader)
 {
   EXPECT_TRUE(reader.getPatchArray().empty());
   EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
-  EXPECT_TRUE(reader.getPatchIds().empty());
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
   EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(0));
   EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
@@ -301,9 +303,13 @@ void expectEmptyReader(quest::STEPReader& reader)
   EXPECT_EQ(mesh.getNumberOfCells(), 0);
 }
 
-void writeStepFile(const TopoDS_Shape& shape, const std::string& path)
+void writeStepFile(const TopoDS_Shape& shape,
+                   const std::string& path,
+                   const char* schema = "AP214IS")
 {
+  // The schema is a global setting that the writer registers, so set it for every file.
   STEPControl_Writer writer;
+  ASSERT_TRUE(Interface_Static::SetCVal("write.step.schema", schema));
   ASSERT_EQ(writer.Transfer(shape, STEPControl_AsIs), IFSelect_RetDone);
   ASSERT_EQ(writer.Write(path.c_str()), IFSelect_RetDone) << path;
 }
@@ -319,8 +325,9 @@ void expectSingleWire(const quest::STEPReader& reader, int patchIndex, int numTr
   }
 }
 
-// Check that the trims of a patch with one wire are closed and in the order of the wire's traversal.
-void expectClosedTraversal(const quest::STEPReader::NURBSPatch& patch)
+// Check that the trims of a patch with one wire are in the order of the wire's traversal,
+// and that each one ends within \a tolerance of the start of the next.
+void expectClosedTraversal(const quest::STEPReader::NURBSPatch& patch, double tolerance = 1e-8)
 {
   const auto& curves = patch.getTrimmingCurves();
   for(int i = 0; i < curves.size(); ++i)
@@ -328,7 +335,7 @@ void expectClosedTraversal(const quest::STEPReader::NURBSPatch& patch)
     const auto& next = curves[(i + 1) % curves.size()];
     const auto end = curves[i].evaluate(curves[i].getMaxKnot());
     const auto start = next.evaluate(next.getMinKnot());
-    EXPECT_NEAR(primal::squared_distance(end, start), 0., 1e-16) << "after trim " << i;
+    EXPECT_LE(std::sqrt(primal::squared_distance(end, start)), tolerance) << "after trim " << i;
   }
 }
 
@@ -417,7 +424,6 @@ TEST(quest_step_reader, repeated_reads)
       reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename));
       ASSERT_EQ(reader.read(validate), 0);
       ASSERT_EQ(reader.numPatches(), test_case.patches);
-      ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
       EXPECT_FALSE(reader.getFileUnits().empty());
       const auto stats = reader.getBRepStats();
       const auto totals =
@@ -442,7 +448,6 @@ TEST(quest_step_reader, repeated_reads)
       {
         EXPECT_EQ(nonempty[i], i);
         SCOPED_TRACE(i);
-        EXPECT_EQ(reader.getPatchIds()[i], i);
         if(reader.patchWasOriginallyPeriodic_u(i))
         {
           periodic_u_faces.push_back(i);
@@ -494,7 +499,6 @@ TEST(quest_step_reader, exported_patch_statistics)
   patches[1] = quest::STEPReader::NURBSPatch {};
   patches.push_back(extra);
   EXPECT_EQ(reader.numPatches(), 5);
-  EXPECT_EQ(reader.getPatchIds().size(), 4);
   EXPECT_FALSE(reader.hasPatchGeometry(1));
   EXPECT_TRUE(reader.hasPatchGeometry(4));
   EXPECT_TRUE(reader.getTrimmingCurveWireIds(4).empty());
@@ -550,7 +554,6 @@ TEST(quest_step_reader, periodic_surface_and_both_seam_edge_occurrences)
   for(int i = 0; i < 2; ++i)
   {
     SCOPED_TRACE(i);
-    EXPECT_EQ(reader.getPatchIds()[i], i);
     EXPECT_TRUE(reader.patchWasOriginallyPeriodic_u(i));
     EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(i));
 
@@ -580,6 +583,83 @@ TEST(quest_step_reader, periodic_surface_and_both_seam_edge_occurrences)
     const auto normal = patch.normal(centerU, centerV);
     EXPECT_NEAR(center[2], centerV, 1e-8);
     EXPECT_GT((i == 0 ? 1. : -1.) * (center[0] * normal[0] + center[1] * normal[1]), 0.);
+  }
+}
+
+TEST(quest_step_reader, short_periodic_surface)
+{
+  // The surface's v parameter can span less than Open Cascade's tolerance for parameters.
+  // Prepare the surface directly, since Debug builds of Open Cascade fail to load it from a STEP file.
+  constexpr double length = 1e-10;
+  const auto surface = step::makeSplineCylinder(4.);
+  TColStd_Array1OfReal knots(1, 2);
+  knots(1) = 0.;
+  knots(2) = length;
+  surface->SetVKnots(knots);
+
+  const auto clamped = quest::internal::prepareSurface(surface);
+  EXPECT_FALSE(clamped->IsUPeriodic());
+  ASSERT_EQ(clamped->NbVPoles(), 2);
+  for(double u : {0., 1., 0.5 * step::period, step::period})
+  {
+    for(double v : {0., 0.5 * length, length})
+    {
+      EXPECT_NEAR(clamped->Value(u, v).Distance(surface->Value(u, v)), 0., 1e-8) << u << ", " << v;
+    }
+  }
+}
+
+TEST(quest_step_reader, wire_with_gaps_between_converted_pcurves)
+{
+  // Following the converted pcurves around the wire would stop at the first gap and lose three trims.
+  fs::TempFile file("axom_step_tiny_cone_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(step::makeTinyCone(), file.getPath()));
+
+  quest::STEPReader reader;
+  reader.setFileName(file.getPath());
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 1);
+  ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, 0, 4));
+
+  // The reader does not close the gaps, but they are small compared to the trims around the cone.
+  expectClosedTraversal(reader.getPatchArray()[0], 0.05);
+}
+
+TEST(quest_step_reader, face_without_surface)
+{
+  TopoDS_Compound compound;
+  BRep_Builder builder;
+  builder.MakeCompound(compound);
+  builder.Add(compound, step::makeFaceWithoutSurface());
+  builder.Add(compound, step::makeExtendedPcurveFace());
+  fs::TempFile file("axom_step_no_surface_", "step");
+  // Unlike the default schema, AP242 can store a face that only has a triangulation.
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(compound, file.getPath(), "AP242DIS"));
+
+  // The face leaves an empty patch and does not affect the other face.
+  for(bool validate : {false, true})
+  {
+    SCOPED_TRACE(validate);
+    quest::STEPReader reader;
+    reader.setFileName(file.getPath());
+    ASSERT_EQ(reader.read(validate), 0);
+    ASSERT_EQ(reader.numPatches(), 2);
+    EXPECT_EQ(reader.getNonemptyPatchIndices(), (quest::STEPReader::IndexArray {1}));
+    EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
+    expectSingleWire(reader, 1, 4);
+    EXPECT_NE(reader.getBRepStats().find("Faces without a patch: 1"), std::string::npos);
+
+    // Its triangles are in the trimmed mesh, but there is no surface to triangulate for the untrimmed mesh.
+    for(bool trimmed : {true, false})
+    {
+      SCOPED_TRACE(trimmed ? "trimmed" : "untrimmed");
+      mint::UnstructuredMesh<mint::SINGLE_SHAPE> mesh(3, mint::TRIANGLE);
+      ASSERT_EQ(reader.getTriangleMesh(&mesh, 0.1, 0.5, false, trimmed), 0);
+      const int* patchIndices = mesh.getFieldPtr<int>("patch_index", mint::CELL_CENTERED);
+      const int* end = patchIndices + mesh.getNumberOfCells();
+      EXPECT_EQ(std::count(patchIndices, end, 0), trimmed ? 2 : 0);
+      EXPECT_EQ(std::count(patchIndices, end, 1), 2);
+    }
   }
 }
 

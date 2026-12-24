@@ -20,7 +20,7 @@ opencascade::handle<Geom_BSplineSurface> prepareSurface(
   const auto clamped = opencascade::handle<Geom_BSplineSurface>::DownCast(surface->Copy());
   double u0, u1, v0, v1;
   clamped->Bounds(u0, u1, v0, v1);
-  clamped->Segment(u0, u1, v0, v1);
+  clamped->Segment(u0, u1, v0, v1, segmentTolerance(u0, u1), segmentTolerance(v0, v1));
   return clamped;
 }
 

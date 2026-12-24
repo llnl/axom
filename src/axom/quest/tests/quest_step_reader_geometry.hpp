@@ -19,15 +19,19 @@
 #include "opencascade/BRepLib.hxx"
 #include "opencascade/BRepPrimAPI_MakeBox.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
+#include "opencascade/Geom_ConicalSurface.hxx"
 #include "opencascade/Geom_CylindricalSurface.hxx"
 #include "opencascade/Geom_Plane.hxx"
 #include "opencascade/Geom_RectangularTrimmedSurface.hxx"
 #include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/GeomConvert.hxx"
 #include "opencascade/gp_Ax3.hxx"
+#include "opencascade/gp_Pnt.hxx"
 #include "opencascade/gp_Pnt2d.hxx"
 #include "opencascade/gp_Trsf.hxx"
 #include "opencascade/gp_Vec.hxx"
+#include "opencascade/Poly_Triangle.hxx"
+#include "opencascade/Poly_Triangulation.hxx"
 #include "opencascade/TColgp_Array1OfPnt2d.hxx"
 #include "opencascade/TColStd_Array1OfInteger.hxx"
 #include "opencascade/TColStd_Array1OfReal.hxx"
@@ -86,6 +90,33 @@ inline TopoDS_Face makeExtendedPcurveFace(double length = 1.)
   }
   const auto face = BRepBuilderAPI_MakeFace(surface, wire.Wire()).Face();
   BRepLib::BuildCurves3d(face);
+  return face;
+}
+
+/// Returns a full turn of a tiny cone that starts at u = 0.5. Converting it to NURBS moves the seam edge
+/// by about 0.04 in u, but not the ends of the smaller circle. The gap this leaves between their pcurves
+/// is within Open Cascade's tolerance in physical space, since the cone is so small.
+inline TopoDS_Face makeTinyCone()
+{
+  constexpr double radius = 1e-3;
+  const opencascade::handle<Geom_ConicalSurface> surface =
+    new Geom_ConicalSurface(gp_Ax3(), 0.5, radius);
+  return BRepBuilderAPI_MakeFace(surface, 0.5, 0.5 + period, 0., radius, 1e-7).Face();
+}
+
+/// Returns a face with a triangulation of the unit square, but no surface and no wires.
+inline TopoDS_Face makeFaceWithoutSurface()
+{
+  const opencascade::handle<Poly_Triangulation> triangulation = new Poly_Triangulation(4, 2, false);
+  triangulation->SetNode(1, gp_Pnt(0., 0., 0.));
+  triangulation->SetNode(2, gp_Pnt(1., 0., 0.));
+  triangulation->SetNode(3, gp_Pnt(1., 1., 0.));
+  triangulation->SetNode(4, gp_Pnt(0., 1., 0.));
+  triangulation->SetTriangle(1, Poly_Triangle(1, 2, 3));
+  triangulation->SetTriangle(2, Poly_Triangle(1, 3, 4));
+
+  TopoDS_Face face;
+  BRep_Builder().MakeFace(face, triangulation);
   return face;
 }
 

@@ -18,7 +18,10 @@
 
 #include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
+#include "opencascade/Precision.hxx"
 #include "opencascade/TColStd_Array1OfReal.hxx"
+
+#include <algorithm>
 
 namespace axom::quest::internal
 {
@@ -26,6 +29,14 @@ namespace axom::quest::internal
 inline axom::Array<double> copyKnotSequence(const TColStd_Array1OfReal& knots)
 {
   return axom::Array<double>(axom::ArrayView<const double>(&knots.First(), knots.Length()));
+}
+
+/// Returns the tolerance for restricting a spline to the parameters [\a first, \a last] with Segment().
+/// Segment() uses the nearest knot within this tolerance, since either end can differ from a knot
+/// by roundoff. Its default would merge the ends of an interval that is even shorter.
+inline double segmentTolerance(double first, double last)
+{
+  return std::min(Precision::PConfusion(), 0.25 * (last - first));
 }
 
 /// The restricted, clamped pcurve of one edge occurrence, before it is oriented as a trimming curve.
