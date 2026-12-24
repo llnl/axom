@@ -68,9 +68,10 @@ inline opencascade::handle<Geom2d_BSplineCurve> makeLinearPcurve(const gp_Pnt2d&
 }
 
 /// Returns the unit square in the xy-plane, as a face on a surface with parameter space [-2, 3]^2.
-/// Each edge interval is [0, 1], but its pcurve covers [-1, 2] and extends past both ends of the edge.
+/// Each edge interval is [0, \a length], but its pcurve covers [-\a length, 2 * \a length]
+/// and extends past both ends of the edge. The length does not affect the shape of the face.
 /// The pcurves are splines, since a STEP file keeps the parts of a spline outside the edge interval.
-inline TopoDS_Face makeExtendedPcurveFace()
+inline TopoDS_Face makeExtendedPcurveFace(double length = 1.)
 {
   const auto surface = GeomConvert::SurfaceToBSplineSurface(
     new Geom_RectangularTrimmedSurface(new Geom_Plane(gp_Ax3()), -2., 3., -2., 3.));
@@ -80,8 +81,8 @@ inline TopoDS_Face makeExtendedPcurveFace()
   {
     const gp_XY a = corners[i].XY();
     const gp_XY b = corners[(i + 1) % 4].XY();
-    const auto pcurve = makeLinearPcurve(2. * a - b, 2. * b - a, -1., 2.);
-    wire.Add(BRepBuilderAPI_MakeEdge(pcurve, surface, 0., 1.).Edge());
+    const auto pcurve = makeLinearPcurve(2. * a - b, 2. * b - a, -length, 2. * length);
+    wire.Add(BRepBuilderAPI_MakeEdge(pcurve, surface, 0., length).Edge());
   }
   const auto face = BRepBuilderAPI_MakeFace(surface, wire.Wire()).Face();
   BRepLib::BuildCurves3d(face);

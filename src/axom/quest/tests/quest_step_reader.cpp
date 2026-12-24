@@ -15,13 +15,17 @@
 #include "gtest/gtest.h"
 
 #include "opencascade/BRep_Builder.hxx"
+#include "opencascade/BRep_Tool.hxx"
 #include "opencascade/BRepBuilderAPI_MakeFace.hxx"
+#include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/gp_Ax1.hxx"
 #include "opencascade/gp_Pnt.hxx"
 #include "opencascade/gp_Trsf.hxx"
 #include "opencascade/gp_Vec.hxx"
 #include "opencascade/STEPControl_Writer.hxx"
+#include "opencascade/TopExp_Explorer.hxx"
 #include "opencascade/TopLoc_Location.hxx"
+#include "opencascade/TopoDS.hxx"
 #include "opencascade/TopoDS_Compound.hxx"
 #include "opencascade/TopoDS_Face.hxx"
 #include "opencascade/TopoDS_Shape.hxx"
@@ -338,6 +342,31 @@ void expectPositiveTrimWinding(const quest::STEPReader::NURBSPatch& patch,
   EXPECT_TRUE(patch.isVisible(inside[0], inside[1]));
   EXPECT_FALSE(patch.isVisible(outside[0], outside[1]));
 }
+
+// Check that the trims of a face from makeExtendedPcurveFace(length) are the sides of the unit square
+// over the edge interval [0, length] after writing the face to a file and reading it.
+void expectUnitSquareTrims(const TopoDS_Face& face, double length)
+{
+  fs::TempFile file("axom_step_unit_square_", "step");
+  ASSERT_NO_FATAL_FAILURE(writeStepFile(face, file.getPath()));
+
+  quest::STEPReader reader;
+  reader.setFileName(file.getPath());
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 1);
+  ASSERT_NO_FATAL_FAILURE(expectSingleWire(reader, 0, 4));
+  const auto& patch = reader.getPatchArray()[0];
+  for(const auto& curve : patch.getTrimmingCurves())
+  {
+    EXPECT_NEAR(curve.getMinKnot(), 0., 1e-9 * length);
+    EXPECT_NEAR(curve.getMaxKnot(), length, 1e-9 * length);
+    const auto start = curve.evaluate(curve.getMinKnot());
+    const auto end = curve.evaluate(curve.getMaxKnot());
+    EXPECT_NEAR(primal::squared_distance(start, end), 1., 1e-8);
+  }
+  expectClosedTraversal(patch);
+  expectPositiveTrimWinding(patch, {0.5, 0.5}, {1.5, 0.5});
+}
 }  // namespace
 
 TEST(quest_step_reader, read_failure)
@@ -636,6 +665,40 @@ TEST(quest_step_reader, restricted_pcurves_and_located_reversed_face)
       EXPECT_NEAR(area, (max - min) * (max - min), 1e-8);
     }
   }
+}
+
+TEST(quest_step_reader, short_edge_intervals)
+{
+  // An edge interval can be shorter than Open Cascade's tolerance for parameters, even if its edge is not.
+  for(double length : {1e-10, 1e-16})
+  {
+    for(bool reversed : {false, true})
+    {
+      SCOPED_TRACE(axom::fmt::format("length {}, reversed {}", length, reversed));
+      auto face = step::makeExtendedPcurveFace(length);
+      if(reversed)
+      {
+        face.Reverse();
+      }
+      expectUnitSquareTrims(face, length);
+    }
+  }
+}
+
+TEST(quest_step_reader, edge_interval_roundoff)
+{
+  // Restrict each pcurve to its edge interval, then end it slightly before the end of the interval.
+  const auto face = step::makeExtendedPcurveFace();
+  for(TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next())
+  {
+    double first, last;
+    const auto pcurve = opencascade::handle<Geom2d_BSplineCurve>::DownCast(
+      BRep_Tool::CurveOnSurface(TopoDS::Edge(edges.Current()), face, first, last));
+    ASSERT_FALSE(pcurve.IsNull());
+    pcurve->Segment(first, last);
+    pcurve->SetKnot(pcurve->NbKnots(), last - 1e-12);
+  }
+  expectUnitSquareTrims(face, 1.);
 }
 
 TEST(quest_step_reader, placed_copies_of_a_shape)

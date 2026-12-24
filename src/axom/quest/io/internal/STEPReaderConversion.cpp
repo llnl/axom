@@ -15,13 +15,40 @@
 #include "opencascade/Geom2d_Curve.hxx"
 #include "opencascade/Geom2d_TrimmedCurve.hxx"
 #include "opencascade/Geom2dConvert.hxx"
+#include "opencascade/Precision.hxx"
 #include "opencascade/TopExp_Explorer.hxx"
 #include "opencascade/TopoDS.hxx"
 #include "opencascade/TopoDS_Edge.hxx"
 #include "opencascade/TopoDS_Wire.hxx"
 
+#include <algorithm>
+
 namespace axom::quest::internal
 {
+namespace
+{
+/// Returns a clamped spline copy of \a pcurve that is restricted to the edge interval [\a first, \a last].
+/// It does not shift the parameters of a periodic pcurve.
+opencascade::handle<Geom2d_BSplineCurve> restrictPcurve(const opencascade::handle<Geom2d_Curve>& pcurve,
+                                                        double first,
+                                                        double last)
+{
+  const opencascade::handle<Geom2d_TrimmedCurve> restricted =
+    new Geom2d_TrimmedCurve(pcurve, first, last, true, false);
+  const auto spline = opencascade::handle<Geom2d_BSplineCurve>::DownCast(restricted->BasisCurve());
+  if(spline.IsNull())
+  {
+    return Geom2dConvert::CurveToBSplineCurve(restricted);
+  }
+
+  // The ends of the edge interval can differ from the pcurve's knots by roundoff, so Segment() uses the
+  // nearest knot within a tolerance. Its default would merge the ends of an interval that is even shorter.
+  // The basis curve is already a copy, so we can modify it.
+  spline->Segment(first, last, std::min(Precision::PConfusion(), 0.25 * (last - first)));
+  return spline;
+}
+}  // namespace
+
 NurbsConversion::NurbsConversion(const TopoDS_Shape& source) : m_converter(source) { }
 
 TopoDS_Shape NurbsConversion::convertedShape(const TopoDS_Shape& source) const
@@ -65,12 +92,11 @@ axom::Array<PreparedPcurve> NurbsConversion::collectPcurves(int patchIndex,
         continue;
       }
 
-      // Copy the edge interval of the pcurve as a clamped spline, without shifting the parameters
-      // of a periodic pcurve.
-      const auto spline =
-        Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(pcurve, first, last, true, false));
-      curves.push_back(
-        {spline, wireIndex, edgeIndex, edge.Orientation() == TopAbs_REVERSED, pcurve->IsPeriodic()});
+      curves.push_back({restrictPcurve(pcurve, first, last),
+                        wireIndex,
+                        edgeIndex,
+                        edge.Orientation() == TopAbs_REVERSED,
+                        pcurve->IsPeriodic()});
     }
 
     SLIC_WARNING_ROOT_IF(edgeIndex != numEdges,
