@@ -25,7 +25,6 @@
 #include "opencascade/BRepTools.hxx"
 #include "opencascade/BRepBndLib.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
-#include "opencascade/Geom_RectangularTrimmedSurface.hxx"
 #include "opencascade/Geom_Surface.hxx"
 #include "opencascade/Geom2d_BSplineCurve.hxx"
 #include "opencascade/Interface_Static.hxx"
@@ -470,181 +469,90 @@ private:
   axom::Array<PatchData> m_patchData;
 };
 
-/**
- * Utility class to triangulate the converted shape using Open Cascade
- *
- * Supported triangulations:
- *  - triangulateTrimmedPatches: Triangulates each face, so the triangles respect its trims
- *  - triangulateUntrimmedPatches: Triangulates each face's surface over its whole parameter space
- *
- * Both append their triangles to a mint mesh. Its 'patch_index' field holds each triangle's patch index.
- */
-class PatchTriangulator
+namespace
 {
-public:
-  PatchTriangulator() = delete;
+/// Returns a face with the orientation of \a face that covers its whole surface.
+TopoDS_Face makeUntrimmedFace(const TopoDS_Face& face)
+{
+  const TopoDS_Face untrimmed =
+    BRepBuilderAPI_MakeFace(BRep_Tool::Surface(face), Precision::Confusion());
+  return TopoDS::Face(untrimmed.Oriented(face.Orientation()));
+}
 
-  PatchTriangulator(const TopoDS_Shape& shape,
-                    double deflection,
-                    double angularDeflection,
-                    bool deflectionIsRelative)
-    : m_shape(shape)
-    , m_deflection(deflection)
-    , m_angularDeflection(angularDeflection)
-    , m_deflectionIsRelative(deflectionIsRelative)
+/*!
+ * \brief Triangulates the faces of \a shape using Open Cascade and adds the triangles to an empty mesh.
+ *
+ * If \a trimmed is false, triangulates the whole surface of each face instead.
+ * The mesh's 'patch_index' field holds the patch index of each triangle's face.
+ *
+ * \sa STEPReader::getTriangleMesh() for the deflection parameters
+ */
+void triangulateFaces(const TopoDS_Shape& shape,
+                      double linearDeflection,
+                      double angularDeflection,
+                      bool isRelative,
+                      bool trimmed,
+                      axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& mesh)
+{
+  if(trimmed)
   {
+    // Triangulate all faces at once, so that adjacent faces get the same points along their shared edges.
+    // The shape stores its triangulation, so remove the one from any previous call.
     BRepTools::Clean(shape);
-    BRepMesh_IncrementalMesh mesh(m_shape, m_deflection, m_deflectionIsRelative, m_angularDeflection);
-
-    if(!mesh.IsDone())
+    if(!BRepMesh_IncrementalMesh(shape, linearDeflection, isRelative, angularDeflection).IsDone())
     {
       throw std::runtime_error("Mesh generation failed.");
     }
   }
 
-  /// Triangulates the faces and appends the triangles to \a output_mesh
-  void triangulateTrimmedPatches(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& output_mesh)
+  axom::Array<int> patchIndices;
+  int patchIndex = 0;
+  for(TopExp_Explorer faceExp(shape, TopAbs_FACE); faceExp.More(); faceExp.Next(), ++patchIndex)
   {
-    std::vector<int> patch_id;
-
-    int patchIndex = 0;
-    for(TopExp_Explorer faceExp(m_shape, TopAbs_FACE); faceExp.More(); faceExp.Next(), ++patchIndex)
+    auto face = TopoDS::Face(faceExp.Current());
+    if(!trimmed)
     {
-      TopoDS_Face face = TopoDS::Face(faceExp.Current());
-      const bool isReversed = (face.Orientation() != TopAbs_FORWARD);
-
-      // Get the triangulation of this face
-      TopLoc_Location loc;
-      opencascade::handle<Poly_Triangulation> triangulation = BRep_Tool::Triangulation(face, loc);
-
-      if(triangulation.IsNull())
-      {
-        SLIC_WARNING_ROOT(
-          axom::fmt::format("Error: Triangulation could not be generated for patch {}", patchIndex));
-        continue;
-      }
-
-      const int numTriangles = triangulation->NbTriangles();
-      auto trsf = loc.Transformation();
-
-      for(int i = 1; i <= numTriangles; ++i)
-      {
-        Poly_Triangle triangle = triangulation->Triangle(i);
-        int n1, n2, n3;
-        triangle.Get(n1, n2, n3);
-
-        gp_Pnt p1 = triangulation->Node(n1).Transformed(trsf);
-        gp_Pnt p2 = triangulation->Node(n2).Transformed(trsf);
-        gp_Pnt p3 = triangulation->Node(n3).Transformed(trsf);
-
-        // Ensure triangle orientation matches the oriented face normal.
-        if(isReversed)
-        {
-          axom::utilities::swap(p2, p3);
-        }
-
-        axom::IndexType v1 = output_mesh.appendNode(p1.X(), p1.Y(), p1.Z());
-        axom::IndexType v2 = output_mesh.appendNode(p2.X(), p2.Y(), p2.Z());
-        axom::IndexType v3 = output_mesh.appendNode(p3.X(), p3.Y(), p3.Z());
-
-        axom::IndexType cell[3] = {v1, v2, v3};
-        output_mesh.appendCell(cell);
-        patch_id.push_back(patchIndex);
-      }
+      face = makeUntrimmedFace(face);
+      BRepMesh_IncrementalMesh(face, linearDeflection, isRelative, angularDeflection);
     }
 
-    // Add a field to store the patch index for each cell
-    auto* patchIndexField = output_mesh.createField<int>("patch_index", axom::mint::CELL_CENTERED);
-
-    for(axom::IndexType i = 0; i < output_mesh.getNumberOfCells(); ++i)
+    TopLoc_Location location;
+    const auto triangulation = BRep_Tool::Triangulation(face, location);
+    if(triangulation.IsNull())
     {
-      patchIndexField[i] = patch_id[i];
+      SLIC_WARNING_ROOT(axom::fmt::format("[Patch {}] Could not triangulate the {}",
+                                          patchIndex,
+                                          trimmed ? "face" : "surface"));
+      continue;
+    }
+
+    const bool reversed = face.Orientation() != TopAbs_FORWARD;
+    const auto transform = location.Transformation();
+    for(int i = 1; i <= triangulation->NbTriangles(); ++i)
+    {
+      int nodes[3];
+      triangulation->Triangle(i).Get(nodes[0], nodes[1], nodes[2]);
+      if(reversed)
+      {
+        // Match the normal of the face
+        axom::utilities::swap(nodes[1], nodes[2]);
+      }
+
+      axom::IndexType cell[3];
+      for(int j = 0; j < 3; ++j)
+      {
+        const auto point = triangulation->Node(nodes[j]).Transformed(transform);
+        cell[j] = mesh.appendNode(point.X(), point.Y(), point.Z());
+      }
+      mesh.appendCell(cell);
+      patchIndices.push_back(patchIndex);
     }
   }
 
-  /// Triangulates the whole surface of each face and appends the triangles to \a output_mesh
-  void triangulateUntrimmedPatches(axom::mint::UnstructuredMesh<axom::mint::SINGLE_SHAPE>& output_mesh)
-  {
-    std::vector<int> patch_id;
-
-    int patchIndex = 0;
-    for(TopExp_Explorer faceExp(m_shape, TopAbs_FACE); faceExp.More(); faceExp.Next(), ++patchIndex)
-    {
-      TopoDS_Face face = TopoDS::Face(faceExp.Current());
-      const bool isReversed = (face.Orientation() != TopAbs_FORWARD);
-
-      // Get the underlying surface of the face
-      opencascade::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
-
-      // Optionally, you can create a rectangular trimmed surface if needed
-      // Here, we assume the surface is already suitable for creating a new face
-      Standard_Real u1, u2, v1, v2;
-      surface->Bounds(u1, u2, v1, v2);
-      opencascade::handle<Geom_RectangularTrimmedSurface> untrimmedSurface =
-        new Geom_RectangularTrimmedSurface(surface, u1, u2, v1, v2);
-
-      // Create a new face from the untrimmed surface
-      TopoDS_Face newFace = BRepBuilderAPI_MakeFace(untrimmedSurface, Precision::Confusion());
-      newFace.Orientation(face.Orientation());
-
-      // Mesh the new face
-      BRepMesh_IncrementalMesh mesh(newFace, m_deflection, m_deflectionIsRelative, m_angularDeflection);
-
-      // Now you can access the triangulation of the new face
-      TopLoc_Location loc;
-      opencascade::handle<Poly_Triangulation> triangulation = BRep_Tool::Triangulation(newFace, loc);
-
-      if(triangulation.IsNull())
-      {
-        SLIC_WARNING_ROOT(
-          axom::fmt::format("Error: Triangulation could not be generated for untrimmed patch {}",
-                            patchIndex));
-        break;
-      }
-
-      const int numTriangles = triangulation->NbTriangles();
-      auto trsf = loc.Transformation();
-
-      for(int i = 1; i <= numTriangles; ++i)
-      {
-        Poly_Triangle triangle = triangulation->Triangle(i);
-        int n1, n2, n3;
-        triangle.Get(n1, n2, n3);
-
-        gp_Pnt p1 = triangulation->Node(n1).Transformed(trsf);
-        gp_Pnt p2 = triangulation->Node(n2).Transformed(trsf);
-        gp_Pnt p3 = triangulation->Node(n3).Transformed(trsf);
-
-        if(isReversed)
-        {
-          axom::utilities::swap(p2, p3);
-        }
-
-        axom::IndexType v1 = output_mesh.appendNode(p1.X(), p1.Y(), p1.Z());
-        axom::IndexType v2 = output_mesh.appendNode(p2.X(), p2.Y(), p2.Z());
-        axom::IndexType v3 = output_mesh.appendNode(p3.X(), p3.Y(), p3.Z());
-
-        axom::IndexType cell[3] = {v1, v2, v3};
-        output_mesh.appendCell(cell);
-        patch_id.push_back(patchIndex);
-      }
-    }
-
-    // Add a field to store the patch index for each cell
-    auto* patchIndexField = output_mesh.createField<int>("patch_index", axom::mint::CELL_CENTERED);
-
-    for(axom::IndexType i = 0; i < output_mesh.getNumberOfCells(); ++i)
-    {
-      patchIndexField[i] = patch_id[i];
-    }
-  }
-
-private:
-  TopoDS_Shape m_shape;
-  double m_deflection;
-  double m_angularDeflection;
-  bool m_deflectionIsRelative;
-};
+  auto* patchIndexField = mesh.createField<int>("patch_index", axom::mint::CELL_CENTERED);
+  std::copy(patchIndices.begin(), patchIndices.end(), patchIndexField);
+}
+}  // namespace
 
 }  // namespace internal
 
@@ -975,19 +883,12 @@ int STEPReader::getTriangleMesh(axom::mint::UnstructuredMesh<axom::mint::SINGLE_
 
   try
   {
-    internal::PatchTriangulator patchTriangulator(m_stepProcessor->getShape(),
-                                                  linear_deflection,
-                                                  angular_deflection,
-                                                  is_relative);
-
-    if(trimmed)
-    {
-      patchTriangulator.triangulateTrimmedPatches(*mesh);
-    }
-    else
-    {
-      patchTriangulator.triangulateUntrimmedPatches(*mesh);
-    }
+    internal::triangulateFaces(m_stepProcessor->getShape(),
+                               linear_deflection,
+                               angular_deflection,
+                               is_relative,
+                               trimmed,
+                               *mesh);
   }
   catch(const Standard_Failure& failure)
   {

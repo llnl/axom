@@ -145,7 +145,7 @@ public:
    *
    * The \c patch_index cell field holds each triangle's patch index.
    *
-   * \param[inout] mesh Pointer to a Mint unstructured mesh that will be populated
+   * \param[inout] mesh Pointer to an empty Mint unstructured mesh that will be populated
    *            with triangular elements approximating the STEP geometry.
    * \param[in] linear_deflection Maximum allowed deviation between the
    *            original geometry and the triangulated approximation.
@@ -154,7 +154,7 @@ public:
    * \param[in] is_relative When false (default), linear deflection is in mesh units. When true,
                 linear deflection is relative to the local edge length of the triangles.
    * \param[in] trimmed If true (default), the triangulation respects trimming curves.
-   *            otherwise, we triangulate the untrimmed patches. The latter is mostly to aid 
+   *            Otherwise, we triangulate the untrimmed patches. The latter is mostly to aid
    *            in understanding the model's patches and is not generally useful.
    * \return 0 on success. A nonzero return leaves \a mesh unchanged.
    */

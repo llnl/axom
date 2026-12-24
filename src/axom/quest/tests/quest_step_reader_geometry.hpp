@@ -12,10 +12,12 @@
  * \brief Builds Open Cascade geometry for the STEP reader tests
  */
 
+#include "opencascade/BRep_Builder.hxx"
 #include "opencascade/BRepBuilderAPI_MakeEdge.hxx"
 #include "opencascade/BRepBuilderAPI_MakeFace.hxx"
 #include "opencascade/BRepBuilderAPI_MakeWire.hxx"
 #include "opencascade/BRepLib.hxx"
+#include "opencascade/BRepPrimAPI_MakeBox.hxx"
 #include "opencascade/Geom_BSplineSurface.hxx"
 #include "opencascade/Geom_CylindricalSurface.hxx"
 #include "opencascade/Geom_Plane.hxx"
@@ -24,10 +26,15 @@
 #include "opencascade/GeomConvert.hxx"
 #include "opencascade/gp_Ax3.hxx"
 #include "opencascade/gp_Pnt2d.hxx"
+#include "opencascade/gp_Trsf.hxx"
+#include "opencascade/gp_Vec.hxx"
 #include "opencascade/TColgp_Array1OfPnt2d.hxx"
 #include "opencascade/TColStd_Array1OfInteger.hxx"
 #include "opencascade/TColStd_Array1OfReal.hxx"
+#include "opencascade/TopLoc_Location.hxx"
+#include "opencascade/TopoDS_Compound.hxx"
 #include "opencascade/TopoDS_Face.hxx"
+#include "opencascade/TopoDS_Shape.hxx"
 
 #include <numbers>
 
@@ -79,6 +86,21 @@ inline TopoDS_Face makeExtendedPcurveFace()
   const auto face = BRepBuilderAPI_MakeFace(surface, wire.Wire()).Face();
   BRepLib::BuildCurves3d(face);
   return face;
+}
+
+/// Returns an assembly with two copies of a box, the second one moved by \a offset in x.
+inline TopoDS_Compound makePlacedBoxes(double offset)
+{
+  const TopoDS_Shape box = BRepPrimAPI_MakeBox(1., 2., 3.).Shape();
+  gp_Trsf translation;
+  translation.SetTranslation(gp_Vec(offset, 0., 0.));
+
+  TopoDS_Compound compound;
+  BRep_Builder builder;
+  builder.MakeCompound(compound);
+  builder.Add(compound, box);
+  builder.Add(compound, box.Located(TopLoc_Location(translation)));
+  return compound;
 }
 
 }  // namespace axom::quest::testing::step
