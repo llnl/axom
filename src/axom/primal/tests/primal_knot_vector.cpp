@@ -594,6 +594,50 @@ TEST(primal_knotvector, validity_checks)
   }
 }
 
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, endpoint_multiplicity)
+{
+  using KnotVector = primal::KnotVector<double>;
+  using SkipTag = KnotVector::SkipValidityChecks;
+
+  for(int degree = 0; degree <= 3; ++degree)
+  {
+    SCOPED_TRACE(degree);
+    const int copies = degree + 1;
+
+    // A minimum-size vector has no interior knots. Its two endpoints must differ.
+    axom::Array<double> knots(2 * copies);
+    knots.fill(0.0);
+    EXPECT_FALSE(KnotVector(knots, degree, SkipTag {}).isValid());
+
+    for(int i = copies; i < 2 * copies; ++i)
+    {
+      knots[i] = 1.0;
+    }
+
+    // Check each end independently, with and without interior knots.
+    auto check_endpoints = [&](const axom::Array<double>& valid) {
+      SCOPED_TRACE(valid.size());
+      EXPECT_TRUE(KnotVector(valid, degree, SkipTag {}).isValid());
+
+      axom::Array<double> extra_start(valid);
+      extra_start.insert(0, 0.0);
+      EXPECT_FALSE(KnotVector(extra_start, degree, SkipTag {}).isValid());
+
+      axom::Array<double> extra_end(valid);
+      extra_end.push_back(1.0);
+      EXPECT_FALSE(KnotVector(extra_end, degree, SkipTag {}).isValid());
+    };
+
+    check_endpoints(knots);
+
+    // Even a very short first span has positive length.
+    knots.insert(copies, 1e-18);
+    knots.insert(copies + 1, 0.75);
+    check_endpoints(knots);
+  }
+}
+
 int main(int argc, char* argv[])
 {
   int result = 0;

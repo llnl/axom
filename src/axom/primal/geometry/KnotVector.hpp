@@ -274,7 +274,8 @@ public:
    *  \brief Return if the knot vector is valid
    * 
    *  Checks that the knot vector satisfies all requirements for a valid B-spline/NURBS knot vector:
-   *  degree >= 0, sufficient knots, monotonic sequence, clamped ends, and valid internal multiplicities.
+   *  nonnegative degree, sufficient knots, nondecreasing order, a positive-length domain,
+   *  exactly degree + 1 copies of each endpoint, and valid internal multiplicities.
    * 
    *  \param [in] verbose When true, emits a warning message describing the first failing check.
    * 
@@ -304,7 +305,7 @@ public:
       return false;
     }
 
-    // For clamped knot vectors, we require at least (p+1) repeated knots at each end
+    // A clamped vector needs room for degree + 1 copies of each endpoint.
     const axom::IndexType min_num_knots = static_cast<axom::IndexType>(2 * (m_deg + 1));
     if(m_knots.size() < min_num_knots)
     {
@@ -334,7 +335,7 @@ public:
       }
     }
 
-    // Check for clamped-ness
+    // Check that both ends are clamped.
     const auto nkts = m_knots.size();
     const auto minKnot = getMinKnot();
     const auto maxKnot = getMaxKnot();
@@ -362,6 +363,16 @@ public:
             maxKnot));
         return false;
       }
+    }
+
+    // The first and last spans must have positive length. For a vector with
+    // no interior knots these are the same span, covering the entire domain.
+    if(!(minKnot < m_knots[m_deg + 1] && m_knots[nkts - m_deg - 2] < maxKnot))
+    {
+      SLIC_WARNING_ROOT_IF(
+        verbose,
+        "Invalid KnotVector: the first and last knot spans must have positive length");
+      return false;
     }
 
     // Check for continuity
