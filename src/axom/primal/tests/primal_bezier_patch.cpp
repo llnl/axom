@@ -948,6 +948,88 @@ TEST(primal_bezierpatch, rational_batch_derivatives)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_bezierpatch, polynomial_mixed_derivative)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  using VectorType = Patch::VectorType;
+
+  const double params[] = {0.0, 0.3, 0.5, 0.6, 1.0};
+  for(int p = 1; p <= 3; ++p)    // tests orders 1 to 3 in p
+  {
+    for(int q = 1; q <= 3; ++q)  // ... and orders 1 to 3 in q
+    {
+      // Start with the plane S(u,v) = (u, v, 0).
+      // Each control point (i,j) contributes its coordinates times B_i^p(u) B_j^q(v).
+      // Since  sum_i B_i^p(u) = 1  and  sum_i (i/p) B_i^p(u) = u,
+      // the x coefficients i/p reproduce u after summing over both axes.
+      // Likewise, the y coefficients j/q reproduce v.
+      Patch patch(p, q);
+      for(int i = 0; i <= p; ++i)
+      {
+        for(int j = 0; j <= q; ++j)
+        {
+          patch(i, j) = PointType {double(i) / p, double(j) / q, 0.0};
+        }
+      }
+
+      // Raising only the (p,q) corner leaves a single term in the height
+      //   z(u,v) = B_p^p(u) B_q^q(v) = u^p v^q.
+      patch(p, q)[2] = 1.0;
+
+      Patch rational(patch);
+      rational.makeRational();
+
+      for(double u : params)
+      {
+        for(double v : params)
+        {
+          SCOPED_TRACE(::testing::Message()
+                       << "p=" << p << ", q=" << q << ", u=" << u << ", v=" << v);
+          // S_uv = (0, 0, (d/du u^p) (d/dv v^q)).
+          const double du[] = {0.0, 1.0, 2 * u, 3 * u * u};
+          const double dv[] = {0.0, 1.0, 2 * v, 3 * v * v};
+          const VectorType mixed = patch.dudv(u, v);
+          EXPECT_NEAR(0.0, mixed[0], 1e-14);
+          EXPECT_NEAR(0.0, mixed[1], 1e-14);
+          EXPECT_NEAR(du[p] * dv[q], mixed[2], 1e-14);
+          EXPECT_EQ(mixed, patch.dvdu(u, v));
+
+          PointType eval;
+          VectorType Du, Dv, DuDu, DvDv, linear_uv, second_uv;
+          patch.evaluateLinearDerivatives(u, v, eval, Du, Dv, linear_uv);
+          patch.evaluateSecondDerivatives(u, v, eval, Du, Dv, DuDu, DvDv, second_uv);
+          const VectorType rational_uv = rational.dudv(u, v);
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(mixed[i], linear_uv[i], 1e-13);
+            EXPECT_NEAR(mixed[i], second_uv[i], 1e-13);
+            EXPECT_NEAR(mixed[i], rational_uv[i], 1e-13);
+          }
+        }
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_bezierpatch, mixed_derivative_zero_order)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  const PointType points[] = {PointType {0, 0, 0}, PointType {1, 2, 0}, PointType {2, 0, 3}};
+  const Patch constant_u(points, 0, 2);
+  const Patch constant_v(points, 2, 0);
+  const Patch::VectorType zero(0.0);
+
+  for(double t : {0.0, 0.3, 1.0})
+  {
+    EXPECT_EQ(zero, constant_u.dudv(0.5, t));
+    EXPECT_EQ(zero, constant_v.dudv(t, 0.5));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_bezierpatch, split_degenerate)
 {
   SLIC_INFO("Testing bezier Patch splitting for order 0 surface");

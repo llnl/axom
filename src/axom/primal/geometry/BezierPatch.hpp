@@ -1741,7 +1741,7 @@ public:
    * \param [in] v Parameter value at which to evaluate on the second axis
    * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
    *
-   * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   * \note The mixed derivative is zero if either patch order is zero.
    */
   VectorType dudv(T u, T v) const
   {
@@ -1750,15 +1750,17 @@ public:
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
-    // If the curve is nonrational, we can use standard de Casteljau
     if(!isRational())
     {
-      Vector<T, NDIMS> val;
+      if(ord_u == 0 || ord_v == 0)
+      {
+        return VectorType {};
+      }
 
+      VectorType val;
       axom::Array<T, 2> dCmat(ord_u + 1, ord_v + 1);
-      axom::Array<T, 2> dWmat(ord_u + 1, ord_v + 1);
 
-      // Do de Casteljau until we get a 2x2
+      // Reduce the control net to 2x2 using de Casteljau's algorithm.
       for(int i = 0; i < NDIMS; ++i)
       {
         for(int p = 0; p <= ord_u; ++p)
@@ -1776,20 +1778,18 @@ public:
         // Do de Casteljau over the longer direction first
         if(ord_u >= ord_v)
         {
-          // Stop 1 steps early in u
           while(end_u > 1)
           {
             end_u -= 1;
             for(int k = 0; k <= end_u; ++k)
             {
-              for(int q = 0; q <= ord_v; ++q)
+              for(int q = 0; q <= end_v; ++q)
               {
                 dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
               }
             }
           }
 
-          // Stop 1 steps early in u
           while(end_v > 1)
           {
             end_v -= 1;
@@ -1804,7 +1804,6 @@ public:
         }
         else
         {
-          // Stop 1 step early in v
           while(end_v > 1)
           {
             end_v -= 1;
@@ -1817,13 +1816,12 @@ public:
             }
           }
 
-          // Stop 1 step early in v over the two columns
           while(end_u > 1)
           {
             end_u -= 1;
             for(int k = 0; k <= end_u; ++k)
             {
-              for(int q = 0; q <= ord_v; ++q)
+              for(int q = 0; q <= end_v; ++q)
               {
                 dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
               }
@@ -1831,18 +1829,8 @@ public:
           }
         }
 
-        // Do the evaluation, accounting for insufficient control points
-        if(end_u == 0 || end_v == 0)
-        {
-          val[i] = 0.0;
-        }
-        else
-        {
-          // clang-format off
-        val[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) +
-                       (1 - u) * v * dCmat(0, 1) +       u * v * dCmat(1, 1);
-          // clang-format on
-        }
+        // Each differentiation contributes its order and one forward difference.
+        val[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
       }
 
       return val;
@@ -1889,7 +1877,7 @@ public:
    * \param [in] v Parameter value at which to evaluate on the second axis
    * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
    *
-   * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   * \note Equivalent to calling dudv(\a u, \a v).
    */
   VectorType dvdu(T u, T v) const { return dudv(u, v); }
 
