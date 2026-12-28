@@ -180,7 +180,7 @@ void runBenchmark(benchmark::State& state, bool clustered, bool build)
     bvh.findPoints(offsets.view(), counts.view(), candidates, query_count, queries.view());
     axom::synchronize<ExecSpace>();
 
-    for(auto _ : state)
+    while(state.KeepRunning())
     {
       const auto start = Clock::now();
       if(build)

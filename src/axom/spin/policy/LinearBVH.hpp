@@ -209,6 +209,7 @@ public:
    *
    * \note Invalid leaves are skipped and contribute a default-constructed value,
    *       which must be the additive identity for ValueType.
+   * \note Only SEQ_EXEC and OMP_EXEC are supported.
    *
    * \return An Array that contains the reduced data for all nodes in the BVH.
    */
@@ -216,6 +217,14 @@ public:
   axom::Array<ValueType> reduce_leaves(LeafAction&& leaf_action,
                                        int allocatorID = axom::getDefaultAllocatorID()) const
   {
+#if defined(AXOM_USE_OPENMP) && defined(AXOM_USE_RAJA)
+    static_assert(
+      std::is_same_v<ExecSpace, axom::SEQ_EXEC> || std::is_same_v<ExecSpace, axom::OMP_EXEC>,
+      "reduce_leaves currently supports only SEQ_EXEC and OMP_EXEC.");
+#else
+    static_assert(std::is_same_v<ExecSpace, axom::SEQ_EXEC>,
+                  "reduce_leaves currently supports only SEQ_EXEC and OMP_EXEC.");
+#endif
     auto&& action = std::forward<LeafAction>(leaf_action);
 
     // Make a field over all of the nodes (the return field).
@@ -835,6 +844,8 @@ public:
    *            for each leaf bucket. It returns the value used in the reduction.
    * \param[in] allocatorID Allocator used for the returned array.
    *
+   * \note Only SEQ_EXEC and OMP_EXEC are supported.
+   *
    * \return An array of reduced values for all BVH nodes.
    */
   template <typename ExecSpace, typename ValueType, typename LeafAction>
@@ -848,8 +859,8 @@ public:
       const IndexType begin = bucket_offsets[bucket_id];
       const auto* primitive_ids = bucket_primitive_ids.data();
       const auto* bucket_ids = begin == 0 ? primitive_ids : primitive_ids + begin;
-      return action(axom::ArrayView<const std::int32_t>(bucket_ids,
-                                                        bucket_offsets[bucket_id + 1] - begin));
+      return action(
+        axom::ArrayView<const std::int32_t>(bucket_ids, bucket_offsets[bucket_id + 1] - begin));
     };
 
     return m_bucket_traverser.template reduce_leaves<ExecSpace, ValueType>(bucket_action,
