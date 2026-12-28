@@ -1255,6 +1255,156 @@ TEST(primal_nurbspatch, nurbs_parameter_space_scaling)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, expand_parameter_space_by_direction)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using PointType = Patch::PointType;
+
+  const PointType points[] = {PointType {0, 0, 0},
+                              PointType {0, 1, 0},
+                              PointType {1, 0, 0},
+                              PointType {1, 1, 0}};
+  const double weights[] = {1, 2, 2, 4};
+  constexpr double amount_u = 0.1;
+  constexpr double amount_v = 0.3;
+
+  for(bool rational : {false, true})
+  {
+    SCOPED_TRACE(rational);
+    Patch patch(points, rational ? weights : nullptr, 2, 2, 1, 1);
+    patch.expandParameterSpace(amount_u, amount_v);
+
+    EXPECT_NEAR(-amount_u, patch.getMinKnot_u(), 1e-15);
+    EXPECT_NEAR(1.0 + amount_u, patch.getMaxKnot_u(), 1e-15);
+    EXPECT_NEAR(-amount_v, patch.getMinKnot_v(), 1e-15);
+    EXPECT_NEAR(1.0 + amount_v, patch.getMaxKnot_v(), 1e-15);
+
+    // The unit square has x = u and y = v.
+    // With these weights the denominator is (1 + u)(1 + v),
+    //   so x = 2u/(1 + u) and y = 2v/(1 + v).
+    // The homogeneous patch is bilinear, so its linear extension is exact.
+    for(double u : {-amount_u, 0.0, 0.5, 1.0, 1.0 + amount_u})
+    {
+      for(double v : {-amount_v, 0.0, 0.5, 1.0, 1.0 + amount_v})
+      {
+        const PointType pt = patch.evaluate(u, v);
+        EXPECT_NEAR(rational ? 2 * u / (1 + u) : u, pt[0], 1e-14);
+        EXPECT_NEAR(rational ? 2 * v / (1 + v) : v, pt[1], 1e-14);
+        EXPECT_NEAR(0.0, pt[2], 1e-14);
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, scale_parameter_space_unequal_intervals)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using PointType = Patch::PointType;
+  using VectorType = Patch::VectorType;
+
+  // A curved polynomial patch of degrees (3,2) with two spans in each direction.
+  Patch patch(5, 4, 3, 2);
+  for(int i = 0; i < 5; ++i)
+  {
+    for(int j = 0; j < 4; ++j)
+    {
+      patch(i, j) = PointType {double(i), double(j), double(i * i - j * j)};
+    }
+  }
+  patch.rescale_u(2.0, 6.0);
+  patch.rescale_v(-1.0, 1.0);
+
+  // Extending each side by 1/8 of its interval adds 0.5 in u and 0.25 in v.
+  Patch expanded(patch);
+  expanded.scaleParameterSpace(1.125);
+  EXPECT_DOUBLE_EQ(1.5, expanded.getMinKnot_u());
+  EXPECT_DOUBLE_EQ(6.5, expanded.getMaxKnot_u());
+  EXPECT_DOUBLE_EQ(-1.25, expanded.getMinKnot_v());
+  EXPECT_DOUBLE_EQ(1.25, expanded.getMaxKnot_v());
+
+  // Each new edge lies along the tangent at the corresponding original edge.
+  auto check_edge = [&](double u, double v, double du, double dv) {
+    PointType start;
+    VectorType Du, Dv;
+    patch.evaluateFirstDerivatives(u, v, start, Du, Dv);
+    const PointType end = expanded.evaluate(u + du, v + dv);
+    for(int i = 0; i < 3; ++i)
+    {
+      EXPECT_NEAR(start[i] + du * Du[i] + dv * Dv[i], end[i], 1e-12);
+    }
+  };
+
+  for(double t : {0.0, 0.2, 0.5, 0.9, 1.0})
+  {
+    const double u = 2.0 + 4.0 * t;
+    const double v = -1.0 + 2.0 * t;
+    check_edge(2.0, v, -0.5, 0.0);
+    check_edge(6.0, v, 0.5, 0.0);
+    check_edge(u, -1.0, 0.0, -0.25);
+    check_edge(u, 1.0, 0.0, 0.25);
+
+    const PointType original = patch.evaluate(u, v);
+    const PointType interior = expanded.evaluate(u, v);
+    for(int i = 0; i < 3; ++i)
+    {
+      EXPECT_NEAR(original[i], interior[i], 1e-12);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, remove_trimming_curves_on_expansion)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using PointType = Patch::PointType;
+  const PointType points[] = {PointType {0, 0, 0},
+                              PointType {0, 1, 0},
+                              PointType {1, 0, 0},
+                              PointType {1, 1, 0}};
+
+  auto check_untrimmed = [](const Patch& patch) {
+    EXPECT_EQ(0, patch.getNumTrimmingCurves());
+    EXPECT_FALSE(patch.isTrimmed());
+    EXPECT_FALSE(patch.isInvisible());
+    for(double u : {patch.getMinKnot_u(), 0.05, 0.5, patch.getMaxKnot_u()})
+    {
+      for(double v : {patch.getMinKnot_v(), 0.05, 0.5, patch.getMaxKnot_v()})
+      {
+        EXPECT_TRUE(patch.isVisible(u, v)) << "at (" << u << ", " << v << ")";
+      }
+    }
+  };
+
+  for(bool disk : {false, true})
+  {
+    SCOPED_TRACE(disk);
+    Patch patch(points, 2, 2, 1, 1);
+    if(disk)
+    {
+      patch.addTrimmingCurve(
+        Patch::TrimmingCurveType::make_circular_arc_nurbs(0.0, 2.0 * M_PI, 0.5, 0.5, 0.25));
+    }
+    else
+    {
+      patch.makeTriviallyTrimmed();
+    }
+    ASSERT_TRUE(patch.isTrimmed());
+    ASSERT_TRUE(patch.isVisible(0.5, 0.5));
+    ASSERT_EQ(!disk, patch.isVisible(0.05, 0.05));
+
+    constexpr bool remove_trimming_curves = true;
+    Patch expanded(patch);
+    expanded.expandParameterSpace(0.1, 0.3, remove_trimming_curves);
+    check_untrimmed(expanded);
+
+    Patch scaled(patch);
+    scaled.scaleParameterSpace(1.1, remove_trimming_curves);
+    check_untrimmed(scaled);
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, is_trivially_trimmed_predicate)
 {
   constexpr int DIM = 3;

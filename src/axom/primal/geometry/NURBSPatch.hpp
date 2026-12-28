@@ -1619,15 +1619,15 @@ public:
    * \brief Scale the parameter space of the NURBS patch geometry 
    *         linearly (by tangents) in all directions
    *
-   * \param [in] scaleFactor The multiplicative factor to expand each knot vector by
-   * \param [in] removeTrimmingCurves If true, the resulting patch has no trimming curves
+   * \param [in] scaleFactor Each end of each parameter interval is extended by
+   *             (scaleFactor - 1) times the original interval length.
+   * \param [in] removeTrimmingCurves If true, remove all trimming curves
+   *             and make the entire expanded patch visible.
    *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
-   * \note This function only affects the geometry of the untrimmed NURBS patch, 
-   *       and does not affect any existing trimming curves (unless explicitly removed)
-   * 
-   * \post If removeTrimmingCurves is false, the resulting patch will be trimmed.
+   * \note By default, existing trimming curves are preserved.
+   *       An untrimmed patch is trimmed to its original parameter domain.
    * 
    * \warning Method becomes numerically unstable for large values of scaleFactor,
    *           or for rational patches with a large range of weights.
@@ -1649,16 +1649,15 @@ public:
    * \brief Expand the parameter space of the NURBS patch geometry 
    *         linearly (by tangents) in all directions by a fixed amount
    *
-   * \param [in] expansionAmount_u The absolute additive amount by which the u is expanded
-   * \param [in] expansionAmount_v The absolute additive amount by which the v is expanded
-   * \param [in] removeTrimmingCurves If true, the resulting patch has no trimming curves
+   * \param [in] expansionAmount_u Amount to add at each end of the u interval
+   * \param [in] expansionAmount_v Amount to add at each end of the v interval
+   * \param [in] removeTrimmingCurves If true, remove all trimming curves
+   *             and make the entire expanded patch visible.
    *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
-   * \note This function only affects the geometry of the untrimmed NURBS patch, 
-   *       and does not affect any existing trimming curves (unless explicitly removed)
-   * 
-   * \post If removeTrimmingCurves is false, the resulting patch will be trimmed.
+   * \note By default, existing trimming curves are preserved.
+   *       An untrimmed patch is trimmed to its original parameter domain.
    * 
    * \warning Method becomes numerically unstable for values of expansionAmount that are
    *           a large fraction of the existing parameter size, or for rational patches 
@@ -1677,7 +1676,7 @@ public:
 
     if(removeTrimmingCurves)
     {
-      m_trimmingCurves.clear();
+      makeUntrimmed();
     }
     else if(!isTrimmed())
     {
@@ -1694,8 +1693,7 @@ public:
       return;
     }
 
-    // When the patch is expanded in homogeneous space,
-    //  weights may become negative.
+    // When the patch is expanded in homogeneous space, weights may become negative.
     // We gurantee no negative weights by restricting this expansion
     //  to w > min_weight in homogeous space
     double min_weight = 0.0;
@@ -1740,8 +1738,14 @@ public:
       }
     }
 
-    int nkts_v = static_cast<int>(m_knotvec_v.getNumKnots());
-    int nkts_u = static_cast<int>(m_knotvec_u.getNumKnots());
+    const auto numKnots_u = m_knotvec_u.getNumKnots();
+    const auto numKnots_v = m_knotvec_v.getNumKnots();
+
+    // Scale the endpoint differences by the degree and the ratio of the
+    // extension to the adjacent knot span. Rational weights may limit each step.
+    const double alpha_min_v = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
+    const double alpha_max_v = deg_v * expansionAmount_v /
+      (m_knotvec_v[numKnots_v - 1] - m_knotvec_v[numKnots_v - deg_v - 2]);
 
     // Add the control points on the v direction
     for(int i = 0; i < n; ++i)
@@ -1749,22 +1753,17 @@ public:
       if(!isRational())
       {
         Vector<T, 3> v(m_controlPoints(i, 1), m_controlPoints(i, 0));
-        double alpha = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
-
         for(int j = 0; j < deg_v; ++j)
         {
-          newControlPoints(i + deg_u, j).array() =
-            m_controlPoints(i, 0).array() + static_cast<T>(j - deg_v) / (deg_v)*alpha * v.array();
+          newControlPoints(i + deg_u, j).array() = m_controlPoints(i, 0).array() +
+            static_cast<T>(j - deg_v) / deg_v * alpha_min_v * v.array();
         }
 
         v = Vector<T, 3>(m_controlPoints(i, m - 2), m_controlPoints(i, m - 1));
-        alpha =
-          deg_v * expansionAmount_v / (m_knotvec_v[nkts_v - 1] - m_knotvec_v[nkts_v - deg_v - 2]);
-
         for(int j = 0; j < deg_v; ++j)
         {
-          newControlPoints(i + deg_u, m + deg_v + j).array() =
-            m_controlPoints(i, m - 1).array() + static_cast<T>(j + 1) / (deg_v)*alpha * v.array();
+          newControlPoints(i + deg_u, m + deg_v + j).array() = m_controlPoints(i, m - 1).array() +
+            static_cast<T>(j + 1) / deg_v * alpha_max_v * v.array();
         }
       }
       else
@@ -1772,7 +1771,7 @@ public:
         Vector<T, 3> v(Point<T, 3>(m_controlPoints(i, 1).array() * m_weights(i, 1)),
                        Point<T, 3>(m_controlPoints(i, 0).array() * m_weights(i, 0)));
         double d_weight = m_weights(i, 0) - m_weights(i, 1);
-        double alpha = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
+        double alpha = alpha_min_v;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (m_weights(i, 0) - alpha * d_weight < min_weight))
@@ -1794,8 +1793,7 @@ public:
         v = Vector<T, 3>(Point<T, 3>(m_controlPoints(i, m - 2).array() * m_weights(i, m - 2)),
                          Point<T, 3>(m_controlPoints(i, m - 1).array() * m_weights(i, m - 1)));
         d_weight = m_weights(i, m - 1) - m_weights(i, m - 2);
-        alpha =
-          deg_v * expansionAmount_v / (m_knotvec_v[nkts_v - 1] - m_knotvec_v[nkts_v - deg_v - 2]);
+        alpha = alpha_max_v;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (m_weights(i, m - 1) + alpha * d_weight < min_weight))
@@ -1816,6 +1814,10 @@ public:
       }
     }
 
+    const double alpha_min_u = deg_u * expansionAmount_u / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
+    const double alpha_max_u = deg_u * expansionAmount_u /
+      (m_knotvec_u[numKnots_u - 1] - m_knotvec_u[numKnots_u - deg_u - 2]);
+
     // Add the control points on the u direction
     //  Note that this method uses values added in the v direction,
     //  making it slightly anisotropic at the corners
@@ -1824,20 +1826,17 @@ public:
       if(!isRational())
       {
         Vector<T, 3> v(newControlPoints(deg_u + 1, j), newControlPoints(deg_u, j));
-        double alpha = deg_u * expansionAmount_v / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
         for(int i = 0; i < deg_u; ++i)
         {
           newControlPoints(i, j).array() = newControlPoints(deg_u, j).array() +
-            static_cast<T>(i - deg_u) / (deg_u)*alpha * v.array();
+            static_cast<T>(i - deg_u) / deg_u * alpha_min_u * v.array();
         }
 
         v = Vector<T, 3>(newControlPoints(n - 2 + deg_u, j), newControlPoints(n + deg_u - 1, j));
-        alpha =
-          deg_u * expansionAmount_v / (m_knotvec_u[nkts_u - 1] - m_knotvec_u[nkts_u - deg_u - 2]);
         for(int i = 0; i < deg_u; ++i)
         {
           newControlPoints(n + deg_u + i, j).array() = newControlPoints(n + deg_u - 1, j).array() +
-            static_cast<T>(i + 1) / (deg_u)*alpha * v.array();
+            static_cast<T>(i + 1) / deg_u * alpha_max_u * v.array();
         }
       }
       else
@@ -1845,7 +1844,7 @@ public:
         Vector<T, 3> v(Point<T, 3>(newControlPoints(deg_u + 1, j).array() * newWeights(deg_u + 1, j)),
                        Point<T, 3>(newControlPoints(deg_u, j).array() * newWeights(deg_u, j)));
         double d_weight = newWeights(deg_u, j) - newWeights(deg_u + 1, j);
-        double alpha = deg_u * expansionAmount_v / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
+        double alpha = alpha_min_u;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (newWeights(deg_u, j) - alpha * d_weight < min_weight))
@@ -1868,8 +1867,7 @@ public:
           Point<T, 3>(newControlPoints(n - 2 + deg_u, j).array() * newWeights(n - 2 + deg_u, j)),
           Point<T, 3>(newControlPoints(n + deg_u - 1, j).array() * newWeights(n + deg_u - 1, j)));
         d_weight = newWeights(n + deg_u - 1, j) - newWeights(n - 2 + deg_u, j);
-        alpha =
-          deg_u * expansionAmount_v / (m_knotvec_u[nkts_u - 1] - m_knotvec_u[nkts_u - deg_u - 2]);
+        alpha = alpha_max_u;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (newWeights(n + deg_u - 1, j) + alpha * d_weight < min_weight))
@@ -1891,9 +1889,6 @@ public:
     }
 
     // Fix the u knot vector
-    const axom::IndexType numKnots_u = m_knotvec_u.getNumKnots();
-    const axom::IndexType numKnots_v = m_knotvec_v.getNumKnots();
-
     newKnotVec_u.resize(numKnots_u + 2 * m_knotvec_u.getDegree());
     for(int i = 0; i <= deg_u; ++i)
     {
