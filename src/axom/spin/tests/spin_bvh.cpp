@@ -1899,7 +1899,7 @@ TEST(spin_bvh, bucketed_bvh_facade_zero_and_one_input)
       EXPECT_TRUE(collect_primitive_ids(bvh).empty());
       const auto empty_counts =
         bvh.getTraverser().reduce_leaves<axom::SEQ_EXEC, axom::IndexType>(count_in_bucket,
-                                                                         allocator_id);
+                                                                          allocator_id);
       ASSERT_EQ(2, empty_counts.size());
       EXPECT_EQ(0, empty_counts[0] + empty_counts[1]);
 
@@ -1910,7 +1910,7 @@ TEST(spin_bvh, bucketed_bvh_facade_zero_and_one_input)
       EXPECT_EQ((std::vector<std::int32_t> {0}), collect_primitive_ids(bvh));
       const auto counts =
         bvh.getTraverser().reduce_leaves<axom::SEQ_EXEC, axom::IndexType>(count_in_bucket,
-                                                                         allocator_id);
+                                                                          allocator_id);
       ASSERT_EQ(2, counts.size());
       EXPECT_EQ(1, counts[0] + counts[1]);
     }
