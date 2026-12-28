@@ -1180,6 +1180,68 @@ TEST(primal_bezierpatch, split_patch)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_bezierpatch, split_reused_outputs)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+
+  PointType points[] = {PointType {0, 0, 0},
+                        PointType {0, 1, 0},
+                        PointType {1, 0, 0},
+                        PointType {1, 1, 1}};
+  double weights[] = {1, 5, 2, 7};
+  const Patch polynomial(points, 1, 1);
+  const Patch rational(points, weights, 1, 1);
+
+  constexpr double u = 0.5;
+  constexpr double v = 0.25;
+  for(bool is_rational : {false, true})
+  {
+    SCOPED_TRACE(is_rational);
+    const Patch& parent = is_rational ? rational : polynomial;
+    const Patch& previous = is_rational ? polynomial : rational;
+
+    // Map the child's unit square back to its rectangle on the parent.
+    auto check_child = [&](const Patch& child, double u0, double u1, double v0, double v1) {
+      EXPECT_EQ(parent.isRational(), child.isRational());
+      for(double s : {0.0, 0.25, 0.5, 1.0})
+      {
+        for(double t : {0.0, 0.25, 0.5, 1.0})
+        {
+          const PointType expected = parent.evaluate(u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+          const PointType actual = child.evaluate(s, t);
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(expected[i], actual[i], 1e-14);
+          }
+        }
+      }
+    };
+
+    {
+      Patch p1 = previous, p2 = previous;
+      parent.split_u(u, p1, p2);
+      check_child(p1, 0.0, u, 0.0, 1.0);
+      check_child(p2, u, 1.0, 0.0, 1.0);
+    }
+    {
+      Patch p1 = previous, p2 = previous;
+      parent.split_v(v, p1, p2);
+      check_child(p1, 0.0, 1.0, 0.0, v);
+      check_child(p2, 0.0, 1.0, v, 1.0);
+    }
+    {
+      Patch p1 = previous, p2 = previous, p3 = previous, p4 = previous;
+      parent.split(u, v, p1, p2, p3, p4);
+      check_child(p1, 0.0, u, 0.0, v);
+      check_child(p2, u, 1.0, 0.0, v);
+      check_child(p3, 0.0, u, v, 1.0);
+      check_child(p4, u, 1.0, v, 1.0);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_bezierpatch, isPlanar)
 {
   SLIC_INFO("Testing Bezier patch evaluation with one degenerate axis");

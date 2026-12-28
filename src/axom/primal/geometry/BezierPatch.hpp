@@ -1888,6 +1888,8 @@ public:
 
   ///@{
   /// \name Functions dealing with patch subdivision
+  ///
+  /// All outputs are rational if and only if the input patch is rational.
 
   /*!
    * \brief Splits a Bezier patch into two Bezier patches
@@ -1962,6 +1964,8 @@ public:
     }
     else
     {
+      p1.makeNonrational();  // p2 already nonrational
+
       for(int q = 0; q <= ord_v; ++q)
       {
         p1(0, q) = m_controlPoints(0, q);
@@ -1983,6 +1987,7 @@ public:
     }
   }
 
+  /// Split the patch along a fixed value of v
   void split_v(T v, BezierPatch& p1, BezierPatch& p2) const
   {
     using axom::utilities::lerp;
@@ -2031,6 +2036,8 @@ public:
     }
     else
     {
+      p1.makeNonrational();  // p2 already nonrational
+
       for(int p = 0; p <= ord_u; ++p)
       {
         p1(p, 0) = m_controlPoints(p, 0);

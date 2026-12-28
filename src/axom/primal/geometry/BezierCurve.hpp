@@ -1072,6 +1072,8 @@ public:
    * \param [out] c2 Second output Bezier curve
    *
    * \pre Parameter \a t must be between 0 and 1
+   *
+   * \note Both outputs are rational if and only if the input curve is rational.
    */
   void split(T t, BezierCurve& c1, BezierCurve& c2) const
   {
@@ -1114,8 +1116,10 @@ public:
         c1.setWeight(p, c2.getWeight(0));
       }
     }
-    else  // Code can be simpler if not rational Bezier curves
+    else
     {
+      c1.makeNonrational();  // c2 already nonrational
+
       // Run de Casteljau algorithm
       // After each iteration, save the first control point into c1
       for(int p = 1; p <= ord; ++p)

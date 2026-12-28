@@ -697,6 +697,49 @@ TEST(primal_beziercurve, split_quadratic)
   }
 }
 
+TEST(primal_beziercurve, split_reused_outputs)
+{
+  using Curve = primal::BezierCurve<double, 2>;
+  using PointType = Curve::PointType;
+
+  const PointType points[] = {PointType {0, 0}, PointType {1, 2}, PointType {2, 0}};
+  const double weights[] = {1, 5, 1};
+  const Curve polynomial(points, 2);
+  const Curve rational(points, weights, 2);
+
+  // Map the child's unit interval back to its interval on the parent.
+  auto check_child = [](const Curve& parent, const Curve& child, double t0, double t1) {
+    EXPECT_EQ(parent.isRational(), child.isRational());
+    for(double s : {0.0, 0.25, 0.5, 0.75, 1.0})
+    {
+      const PointType expected = parent.evaluate(t0 + s * (t1 - t0));
+      const PointType actual = child.evaluate(s);
+      for(int i = 0; i < 2; ++i)
+      {
+        EXPECT_NEAR(expected[i], actual[i], 1e-14);
+      }
+    }
+  };
+
+  constexpr double t = 0.25;
+  Curve left = rational;
+  Curve right = rational;
+  polynomial.split(t, left, right);
+  check_child(polynomial, left, 0.0, t);
+  check_child(polynomial, right, t, 1.0);
+
+  rational.split(t, left, right);
+  check_child(rational, left, 0.0, t);
+  check_child(rational, right, t, 1.0);
+
+  // The input curve can also serve as the first output.
+  left = polynomial;
+  left.split(t, left, right);
+  check_child(polynomial, left, 0.0, t);
+  check_child(polynomial, right, t, 1.0);
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_beziercurve, isLinear)
 {
   SLIC_INFO("Testing isLinear() on Bezier curves");
