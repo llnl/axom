@@ -15,6 +15,8 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <ostream>
 #include "axom/fmt.hpp"
 
@@ -554,23 +556,80 @@ public:
     }
   }
 
-  /// \brief Reverse the knot vector
+  /*!
+   * \brief Reflect the interior knots while preserving the clamped endpoints exactly.
+   *
+   * Distinct knots that round to the same value are separated using adjacent representable values.
+   * This preserves span counts and knot multiplicities,
+   * but reversing twice may not recover the original interior knots exactly.
+   */
   void reverse()
   {
-    const axom::IndexType nkts = m_knots.size();
-    const axom::IndexType knot_mid = (nkts + 1) / 2;
-
-    // Flip the vector
-    for(int i = 0; i < knot_mid; ++i)
+    const axom::IndexType first = m_deg + 1;
+    const auto last = m_knots.size() - first;
+    if(first >= last)
     {
-      axom::utilities::swap(m_knots[i], m_knots[nkts - 1 - i]);
+      return;
     }
 
-    // Replace each knot with sum - knot_value
-    const T the_sum = getMinKnot() + getMaxKnot();
-    for(int i = 0; i < nkts; ++i)
+    const T a = getMinKnot();
+    const T b = getMaxKnot();
+    std::reverse(m_knots.data() + first, m_knots.data() + last);
+
+    // Reflect u about the midpoint of [a, b], i.e. a + b - u.
+    // For like-signed endpoints, subtract first to avoid overflowing a + b.
+    // For opposite signs, add first to avoid overflowing a difference.
+    auto reflect = [a, b](T u) -> T {
+      if(a >= 0)
+      {
+        return a + (b - u);
+      }
+      return b <= 0 ? b - (u - a) : (a + b) - u;
+    };
+
+    // If reflection rounds onto b, work backward from b,
+    // placing each distinct knot just below its successor.
+    auto pack_knots_below_max = [&](axom::IndexType first_unreflected) {
+      for(auto end = last; end > first;)
+      {
+        const T knot = m_knots[end - 1];
+        const T upper = m_knots[end];
+        const bool already_reflected = end <= first_unreflected;
+        if(already_reflected && knot < upper)
+        {
+          break;  // The remaining reflected knots already fit.
+        }
+
+        // Never group an original knot with an already reflected one.
+        const auto begin = already_reflected ? first : first_unreflected;
+        const T value = std::nextafter(upper, a);
+        do
+        {
+          m_knots[--end] = value;
+        } while(end > begin && m_knots[end - 1] == knot);
+      }
+    };
+
+    // Reflect each distinct knot once, preserving its multiplicity.
+    for(auto i = first; i < last;)
     {
-      m_knots[i] = the_sum - m_knots[i];
+      const T knot = m_knots[i];
+      const T previous = m_knots[i - 1];
+      T value = reflect(knot);
+      if(value <= previous)
+      {
+        value = std::nextafter(previous, b);
+      }
+      if(value >= b)
+      {
+        pack_knots_below_max(i);
+        return;
+      }
+
+      do
+      {
+        m_knots[i++] = value;
+      } while(i < last && m_knots[i] == knot);
     }
   }
 

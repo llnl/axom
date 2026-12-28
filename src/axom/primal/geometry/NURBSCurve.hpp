@@ -805,7 +805,13 @@ public:
   /// \brief Get maximum knot value
   T getMaxKnot() const { return m_knotvec.getMaxKnot(); }
 
-  /// \brief Reverses the order of the NURBS curve's control points and weights
+  /*!
+   * \brief Reverse the curve's orientation on the same parameter interval.
+   *
+   * At a degree-zero jump, the reversed curve takes its right-hand value,
+   * which corresponds to the original curve's left limit.
+   * \see KnotVector::reverse() for rounding of reflected knots.
+   */
   void reverseOrientation()
   {
     const axom::IndexType npts = getNumControlPoints();

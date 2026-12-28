@@ -1197,6 +1197,77 @@ TEST(primal_nurbscurve, nurbs_reverse_orientation)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_nonuniform_interval)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {0, 0}, Point {1, 1}, Point {2, 0}, Point {3, 1}};
+  const axom::Array<double> weights {1, 2, 3, 4};
+  const axom::Array<double> knots {0.1, 0.1, 0.1, 0.3, 0.7, 0.7, 0.7};
+  const Curve curve(points, weights, knots);
+  Curve reversed(curve);
+  reversed.reverseOrientation();
+
+  ASSERT_TRUE(reversed.isValidNURBS());
+  EXPECT_EQ(0.1, reversed.getMinKnot());
+  EXPECT_EQ(0.7, reversed.getMaxKnot());
+  EXPECT_EQ(points[3], reversed.evaluate(0.1));
+  EXPECT_EQ(points[0], reversed.evaluate(0.7));
+  for(double t : {0.15, 0.3, 0.4, 0.55, 0.65})
+  {
+    const Point expected = curve.evaluate(t);
+    const Point actual = reversed.evaluate(0.8 - t);
+    EXPECT_NEAR(expected[0], actual[0], 1e-13);
+    EXPECT_NEAR(expected[1], actual[1], 1e-13);
+  }
+
+  reversed.reverseOrientation();
+  EXPECT_EQ(points, reversed.getControlPoints());
+  EXPECT_EQ(weights, reversed.getWeights());
+  EXPECT_DOUBLE_EQ(0.3, reversed.getKnot(3));
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_short_span)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {0, 0}, Point {1, 1}, Point {2, 0}};
+  const axom::Array<double> knots {0, 0, 1e-18, 1, 1};
+  Curve curve(points, knots);
+  curve.reverseOrientation();
+
+  ASSERT_TRUE(curve.isValidNURBS());
+  ASSERT_EQ(2, curve.getNumKnotSpans());
+  EXPECT_EQ(1.0, curve.getMaxKnot());
+  EXPECT_EQ(points[1], curve.evaluate(curve.getKnot(2)));
+  EXPECT_EQ(points[0], curve.evaluate(1.0));
+  const auto pieces = curve.extractBezier();
+  ASSERT_EQ(2, pieces.size());
+  EXPECT_EQ(points[2], pieces[0][0]);
+  EXPECT_EQ(points[1], pieces[0][1]);
+  EXPECT_EQ(points[1], pieces[1][0]);
+  EXPECT_EQ(points[0], pieces[1][1]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_degree_zero_jump)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {1, 2}, Point {3, 4}};
+  const axom::Array<double> knots {0.0, 0.25, 1.0};
+  Curve curve(points, knots);
+  curve.reverseOrientation();
+  ASSERT_TRUE(curve.isValidNURBS());
+  EXPECT_EQ(0.75, curve.getKnot(1));
+  EXPECT_EQ(points[1], curve.evaluate(0.5));
+  // The reversed curve is right-continuous, so the jump takes the original left limit.
+  EXPECT_EQ(points[0], curve.evaluate(0.75));
+  EXPECT_EQ(points[0], curve.evaluate(1.0));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, nurbs_knot_normalization)
 {
   // Define a nurbs curve that represents a circle
