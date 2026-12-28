@@ -21,11 +21,7 @@
 // C++ includes
 #include <math.h>
 
-namespace axom
-{
-namespace primal
-{
-namespace detail
+namespace axom::primal::detail
 {
 /*!
  * \brief Computes the winding number for a 2D point wrt a 2D polygon
@@ -295,6 +291,7 @@ double bezier_winding_number_memoized(const Point<T, 2>& q,
   const int deg = nurbs_cache.getDegree();
   if(deg <= 0)
   {
+    isOnCurve = false;
     return 0.0;
   }
 
@@ -570,6 +567,7 @@ double nurbs_winding_number(const Point<T, 2>& q,
   const int deg = nurbs.getDegree();
   if(deg <= 0)
   {
+    isOnCurve = false;
     return 0.0;
   }
 
@@ -598,6 +596,4 @@ double nurbs_winding_number(const Point<T, 2>& q,
   return gwn;
 }
 
-}  // end namespace detail
-}  // end namespace primal
-}  // end namespace axom
+}  // end namespace axom::primal::detail

@@ -482,6 +482,62 @@ TEST(primal_winding_number, nurbs_winding_numbers)
   }
 }
 
+TEST(primal_winding_number, degree_zero_nurbs)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  using Cache = primal::detail::NURBSCurveGWNCache<double>;
+
+  // From the origin the segment joining these points subtends a quarter turn.
+  const Point points[] = {Point {1, -1}, Point {1, 1}};
+  const Point origin {0, 0};
+  const Curve segment(points, 2, /* degree */ 1);
+  EXPECT_NEAR(0.25, winding_number(origin, Cache(segment)), 1e-14);
+
+  // A degree-zero curve jumps between the points without traversing that segment.
+  const Curve curve(points, 2, /* degree */ 0);
+  const Cache cache(curve);
+  for(const Point& query : {origin, Point {1, 0}, points[0], Point {1 + 1e-10, 0}})
+  {
+    SCOPED_TRACE(query);
+    bool on_curve = true;
+    EXPECT_EQ(0.0, primal::detail::nurbs_winding_number(query, curve, on_curve));
+    EXPECT_FALSE(on_curve);
+
+    on_curve = true;
+    EXPECT_EQ(0.0, winding_number(query, cache, on_curve));
+    EXPECT_FALSE(on_curve);
+  }
+
+  // Splitting at the jump must preserve the total winding contribution.
+  Curve left, right;
+  curve.bisect(left, right);
+  EXPECT_EQ(winding_number(origin, curve),
+            winding_number(origin, left) + winding_number(origin, right));
+  EXPECT_EQ(winding_number(origin, cache),
+            winding_number(origin, Cache(left)) + winding_number(origin, Cache(right)));
+}
+
+TEST(primal_winding_number, degree_zero_nurbs_containment)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  using Cache = primal::detail::NURBSCurveGWNCache<double>;
+
+  // Matching endpoints do not connect the four corners into a square for degree zero splines.
+  const Point corners[] = {Point {1, -1}, Point {1, 1}, Point {-1, 1}, Point {-1, -1}, Point {1, -1}};
+  primal::CurvedPolygon<Curve> polygon;
+  for(int i = 0; i < 4; ++i)
+  {
+    polygon.addEdge(Curve(corners + i, 2, /* degree */ 0));
+  }
+
+  const primal::CurvedPolygon<Cache> cached(polygon);
+  const Point origin {0, 0};
+  EXPECT_FALSE(primal::in_curved_polygon(origin, polygon));
+  EXPECT_FALSE(primal::in_curved_polygon(origin, cached));
+}
+
 TEST(primal_winding_number, nurbs_patch_gwn_cache_accessors_are_zero_copy)
 {
   using Patch = primal::NURBSPatch<double, 3>;
