@@ -1049,7 +1049,11 @@ public:
    *
    * \param [in] t The parameter value
    *
-   * \return The first curvature derivative with respect to the curve parameter
+   * \pre The curve has nonzero speed at \a t.
+   *
+   * \return The first curvature derivative with respect to the curve parameter.
+   *         In 3D, returns zero at zero curvature, including at a cusp of
+   *         the curvature where the derivative is undefined.
    */
   double curvatureDerivative(T t) const
   {

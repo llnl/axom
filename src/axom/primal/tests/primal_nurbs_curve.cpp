@@ -1579,6 +1579,25 @@ TEST(primal_nurbscurve, curvature_derivative3d)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, curvature_derivative3d_straight)
+{
+  using PointType = primal::Point<double, 3>;
+  using NURBSCurveType = primal::NURBSCurve<double, 3>;
+
+  // A straight curve with nonconstant speed.
+  const PointType data[] = {PointType {0.0, 0.0, 0.0},
+                            PointType {1.0, 0.0, 0.0},
+                            PointType {3.0, 0.0, 0.0}};
+  const NURBSCurveType curve(data, 3, 2);
+
+  for(double t : {0.0, 0.3, 0.5, 1.0})
+  {
+    EXPECT_EQ(0.0, curve.curvature(t));
+    EXPECT_EQ(0.0, curve.curvatureDerivative(t));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, curvature_reverse_orientation)
 {
   constexpr int DIM = 2;

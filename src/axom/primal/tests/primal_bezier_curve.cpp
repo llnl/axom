@@ -438,6 +438,12 @@ TEST(primal_curvature_operator, curvature_derivative_2d)
   const VectorType D3 {0.0, 0.0};
 
   EXPECT_NEAR(primal::curvatureDerivative(D1, D2, D3), -3.0 / std::sqrt(2.0), 1e-14);
+
+  // For (t, t^3), signed curvature crosses zero with slope 6 at t = 0.
+  const VectorType tangent {1.0, 0.0};
+  const VectorType zero {0.0, 0.0};
+  const VectorType third {0.0, 6.0};
+  EXPECT_EQ(6.0, primal::curvatureDerivative(tangent, zero, third));
 }
 
 //------------------------------------------------------------------------------
@@ -450,6 +456,62 @@ TEST(primal_curvature_operator, curvature_derivative_3d)
   const VectorType D3 {0.0, 0.0, 0.0};
 
   EXPECT_NEAR(primal::curvatureDerivative(D1, D2, D3), 3.0 / std::sqrt(2.0), 1e-14);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_curvature_operator, curvature_derivative_3d_isolated_zeros)
+{
+  using VectorType = primal::Vector<double, 3>;
+
+  // For (t, t^3, 0), curvature behaves like 6 |t| near zero.
+  // Even very small nonzero curvatures must retain the two distinct slopes.
+  auto cubic = [](double t) {
+    const VectorType D1 {1.0, 3 * t * t, 0.0};
+    const VectorType D2 {0.0, 6 * t, 0.0};
+    const VectorType D3 {0.0, 6.0, 0.0};
+    return primal::curvatureDerivative(D1, D2, D3);
+  };
+  EXPECT_NEAR(-6.0, cubic(-1e-18), 1e-14);
+  EXPECT_EQ(0.0, cubic(0.0));  // By convention at the cusp.
+  EXPECT_NEAR(6.0, cubic(1e-18), 1e-14);
+
+  // For (t, t^4, 0), curvature behaves like 12 t^2 and is smooth at zero.
+  auto quartic = [](double t) {
+    const VectorType D1 {1.0, 4 * t * t * t, 0.0};
+    const VectorType D2 {0.0, 12 * t * t, 0.0};
+    const VectorType D3 {0.0, 24 * t, 0.0};
+    return primal::curvatureDerivative(D1, D2, D3);
+  };
+  EXPECT_NEAR(-24e-6, quartic(-1e-6), 1e-14);
+  EXPECT_EQ(0.0, quartic(0.0));
+  EXPECT_NEAR(24e-6, quartic(1e-6), 1e-14);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziercurve, curvature_derivative_3d_straight)
+{
+  using PointType = primal::Point<double, 3>;
+  using BezierCurveType = primal::BezierCurve<double, 3>;
+
+  // The curve (2t + t^2, 0, 0) has parallel, nonzero first and second derivatives.
+  const PointType data[] = {PointType {0.0, 0.0, 0.0},
+                            PointType {1.0, 0.0, 0.0},
+                            PointType {3.0, 0.0, 0.0}};
+  const BezierCurveType curve(data, 2);
+
+  // In a general direction the cross product may be nonzero due to roundoff.
+  const PointType oblique[] = {PointType {0.0, 0.0, 0.0},
+                               PointType {0.3, 0.7, -1.1},
+                               PointType {0.9, 2.1, -3.3}};
+  const BezierCurveType obliqueCurve(oblique, 2);
+
+  for(double t : {0.0, 0.3, 0.5, 1.0})
+  {
+    EXPECT_EQ(0.0, curve.curvature(t));
+    EXPECT_EQ(0.0, curve.curvatureDerivative(t));
+    EXPECT_NEAR(0.0, obliqueCurve.curvature(t), 1e-14);
+    EXPECT_NEAR(0.0, obliqueCurve.curvatureDerivative(t), 1e-13);
+  }
 }
 
 //------------------------------------------------------------------------------

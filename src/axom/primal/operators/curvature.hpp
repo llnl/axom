@@ -60,15 +60,20 @@ T curvature(const VectorType& Dt, const VectorType& DtDt)
 }
 
 /*!
- * \brief Evaluates the first parameter derivative of curvature using supplied
- *        curve derivatives.
+ * \brief Evaluates the first parameter derivative of curvature using supplied curve derivatives.
  *
  * \param[in] D1 The 1st derivative of the curve.
  * \param[in] D2 The 2nd derivative of the curve.
  * \param[in] D3 The 3rd derivative of the curve.
  *
- * \return The curvature derivative evaluated with respect to the curve
- *         parameter.
+ * \pre The curve has nonzero speed (\a D1 is nonzero).
+ *
+ * \return The curvature derivative evaluated with respect to the curve parameter.
+ *
+ * \note In 3D, curvature is unsigned. At zero curvature we return zero.
+ *       This is the derivative on straight segments and at smooth interior minima.
+ *       At a cusp of the curvature, the derivative is undefined and zero is a convention.
+ *       In 2D we differentiate signed curvature.
  */
 template <typename VectorType, typename T = typename VectorType::CoordType>
 T curvatureDerivative(const VectorType& D1, const VectorType& D2, const VectorType& D3)
@@ -88,8 +93,13 @@ T curvatureDerivative(const VectorType& D1, const VectorType& D2, const VectorTy
   else
   {
     const auto cross12 = VectorType::cross_product(D1, D2);
-    const auto cross13 = VectorType::cross_product(D1, D3);
     const double cross12_norm = cross12.norm();
+    if(cross12_norm == 0.0)
+    {
+      return T(0);
+    }
+
+    const auto cross13 = VectorType::cross_product(D1, D3);
     const double cross_term = cross12.dot(cross13);
     const double d1_dot_d2 = D1.dot(D2);
     return static_cast<T>(cross_term / (cross12_norm * d1_norm3) -
