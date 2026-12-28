@@ -1113,17 +1113,26 @@ public:
    * \param [in] t The parameter value at which to evaluate
    * \param [in] d The number of derivatives to evaluate
    * \param [out] eval The point on the curve at t
-   * \param [out] ders An array of the first d derivatives at t
+   * \param [out] ders Resized to hold the first \a d derivatives at \a t
    * 
    * Implementation adapted from Algorithm A3.2 on p. 93 of "The NURBS Book".
    * Rational derivatives from Algorithm A4.2 on p. 127 of "The NURBS Book".
    * 
    * \pre Requires \a t in the span of the knots (up to a small tolerance)
    * 
-   * \note If t is outside the knot span up to this tolerance, it is clamped to the span
+   * \note If \a t is outside the knot span up to this tolerance, it is clamped to the span
+   * \note If \a d==0, this function only evaluates the curve at \a t without any derivatives
    */
   void evaluateDerivatives(T t, int d, PointType& eval, axom::Array<VectorType>& ders) const
   {
+    SLIC_ASSERT(d >= 0);
+    if(d == 0)
+    {
+      eval = evaluate(t);
+      ders.clear();
+      return;
+    }
+
     SLIC_ASSERT(m_knotvec.isValidParameter(t));
     t = axom::utilities::clampVal(t, getMinKnot(), getMaxKnot());
 

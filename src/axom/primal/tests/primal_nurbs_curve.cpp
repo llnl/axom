@@ -599,6 +599,58 @@ TEST(primal_nurbscurve, first_derivatives)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, evaluate_derivatives_for_each_count)
+{
+  using Curve = primal::NURBSCurve<double, 3>;
+  using PointType = Curve::PointType;
+  using VectorType = Curve::VectorType;
+
+  constexpr int npts = 4;
+  const PointType data[npts] = {PointType {0.6, 1.2, 1.0},
+                                PointType {1.3, 1.6, 1.8},
+                                PointType {2.9, 2.4, 2.3},
+                                PointType {3.2, 3.5, 3.0}};
+  const double weights[npts] = {1.0, 2.0, 3.0, 4.0};
+
+  for(int degree = 0; degree < npts; ++degree)
+  {
+    for(bool rational : {false, true})
+    {
+      const Curve curve = rational ? Curve(data, weights, npts, degree) : Curve(data, npts, degree);
+
+      for(double t : {0.0, 0.3, 0.5, 1.0})
+      {
+        SCOPED_TRACE(::testing::Message()
+                     << "degree=" << degree << ", rational=" << rational << ", t=" << t);
+        const PointType expected = curve.evaluate(t);
+        PointType point;
+        axom::Array<VectorType> reference;
+        curve.evaluateDerivatives(t, 4, point, reference);
+        ASSERT_EQ(4, reference.size());
+
+        // Request the point alone with both an empty and a previously populated array.
+        axom::Array<VectorType> ders;
+        for(int d : {0, 1, 2, 3, 0})
+        {
+          SCOPED_TRACE(d);
+          PointType eval;
+          curve.evaluateDerivatives(t, d, eval, ders);
+          ASSERT_EQ(d, ders.size());
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(expected[i], eval[i], 1e-13);
+            for(int k = 0; k < d; ++k)
+            {
+              EXPECT_NEAR(reference[k][i], ders[k][i], 1e-11);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, second_derivatives)
 {
   SLIC_INFO("Testing NURBS second derivative calculation");
