@@ -868,6 +868,123 @@ TEST(primal_nurbscurve, curve_splitting)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, degree_zero_insertion)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using PointType = Curve::PointType;
+  const axom::Array<PointType> points {PointType {1, 2}, PointType {3, 4}, PointType {5, 6}};
+  const axom::Array<double> weights {2, 3, 4};
+  const axom::Array<double> knots {0.0, 0.25, 0.75, 1.0};
+
+  for(bool rational : {false, true})
+  {
+    SCOPED_TRACE(rational);
+    const Curve original = rational ? Curve(points, weights, knots) : Curve(points, knots);
+    Curve curve(original);
+    ASSERT_EQ(0, curve.getDegree());
+
+    // Subdividing the middle span duplicates only its point and weight.
+    EXPECT_EQ(2, curve.insertKnot(0.5, 3));
+    ASSERT_TRUE(curve.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.25, 0.5, 0.75, 1.0}), curve.getKnots().getArray());
+    EXPECT_EQ((axom::Array<PointType> {points[0], points[1], points[1], points[2]}),
+              curve.getControlPoints());
+    EXPECT_EQ(rational, curve.isRational());
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2, 3, 3, 4}), curve.getWeights());
+    }
+    for(double t : {0.0, 0.25, 0.375, 0.5, 0.625, 0.75, 1.0})
+    {
+      EXPECT_EQ(original.evaluate(t), curve.evaluate(t));
+    }
+
+    const Curve inserted(curve);
+    EXPECT_EQ(2, curve.insertKnot(0.5));
+    curve.insertKnot(0.25, 2);
+    curve.insertKnot(0.0);
+    curve.insertKnot(1.0);
+    EXPECT_EQ(inserted, curve);
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, degree_zero_split)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using PointType = Curve::PointType;
+  const axom::Array<PointType> points {PointType {1, 2}, PointType {3, 4}};
+  const axom::Array<double> weights {2, 3};
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+
+  for(bool rational : {false, true})
+  {
+    SCOPED_TRACE(rational);
+    const Curve curve = rational ? Curve(points, weights, knots) : Curve(points, knots);
+    Curve left, right;
+
+    // Inside a constant span both children take the same value at the split.
+    ASSERT_TRUE(curve.split(0.25, left, right));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ(rational, left.isRational());
+    EXPECT_EQ(rational, right.isRational());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.25}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.25, 0.5, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points[0], left.evaluate(0.25));
+    EXPECT_EQ(points[0], right.evaluate(0.25));
+    EXPECT_EQ(points[1], right.evaluate(0.5));
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2.0}), left.getWeights());
+      EXPECT_EQ(weights, right.getWeights());
+    }
+
+    // At the jump, the first child ends at the left limit. The second
+    // starts with the original curve's value at the knot.
+    curve.bisect(left, right);
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ(0.5, left.getMaxKnot());
+    EXPECT_EQ(0.5, right.getMinKnot());
+    EXPECT_EQ(points[0], left.evaluate(0.5));
+    EXPECT_EQ(points[1], curve.evaluate(0.5));
+    EXPECT_EQ(curve.evaluate(0.5), right.evaluate(0.5));
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2.0}), left.getWeights());
+      EXPECT_EQ((axom::Array<double> {3.0}), right.getWeights());
+    }
+
+    // Normalize an in-place split inside the last span.
+    left = curve;
+    ASSERT_TRUE(left.split(0.75, left, right, true));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 2.0 / 3.0, 1.0}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.0, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points, left.getControlPoints());
+    EXPECT_EQ(points[1], right.evaluate(0.0));
+    if(rational)
+    {
+      EXPECT_EQ(weights, left.getWeights());
+      EXPECT_EQ((axom::Array<double> {3.0}), right.getWeights());
+    }
+
+    // Split the remaining single span, reusing the input as the right child.
+    ASSERT_TRUE(right.split(0.5, left, right));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.5}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.5, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points[1], left.evaluate(0.5));
+    EXPECT_EQ(points[1], right.evaluate(0.5));
+    EXPECT_EQ(left.getWeights(), right.getWeights());
+    EXPECT_EQ(rational, right.isRational());
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, bezier_extraction)
 {
   SLIC_INFO("Testing NURBS Bezier extraction");

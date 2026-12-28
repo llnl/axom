@@ -18,9 +18,7 @@
 #include <ostream>
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T>
@@ -40,7 +38,7 @@ std::ostream& operator<<(std::ostream& os, const KnotVector<T>& kVec);
  * This class maintains the degree and requirements on a knot vector, namely
  *  > Monotonicity (u_i <= u_i+1)
  *  > Open/Clamped-ness (degree + 1 knots at beginning and end)
- *  > Continuity (maximum internal knot multiplicity = degree)
+ *  > Internal knot multiplicity at most max(degree, 1)
  */
 template <typename T>
 class KnotVector
@@ -79,9 +77,8 @@ public:
    *
    * \param [in] knots the knot vector
    * \param [in] degree the degree of the curve
-   * \pre \a degree >= 1. When degree is less than 0, the KnotVector is invalid
-   * \pre The \a knots can be empty when the degree is -1, otherwise knots.data() is not \a nullptr
-   * \sa isValid() tests conditions for a valid knot span instance
+   * \pre \a degree >= 0. At degree zero, each knot occurs exactly once.
+   * \pre The supplied knots and degree must satisfy isValid().
    */
   KnotVector(axom::ArrayView<const T> knots, int degree)
     : KnotVector(knots, degree, SkipValidityChecks {})
@@ -227,6 +224,9 @@ public:
 
   /// \brief Return the degree of the knot vector
   int getDegree() const { return m_deg; }
+
+  /// \brief Internal knots may occur up to degree times, or once for degree zero.
+  int getMaxInternalMultiplicity() const { return axom::utilities::max(m_deg, 1); }
 
   /*!
    * \brief Reset the knot vector for the given degree
@@ -388,11 +388,11 @@ public:
       else
       {
         this_multiplicity++;
-        if(this_multiplicity > m_deg)
+        if(this_multiplicity > getMaxInternalMultiplicity())
         {
           SLIC_WARNING_ROOT_IF(
             verbose,
-            axom::fmt::format("Invalid KnotVector: internal knot multiplicity exceeds degree "
+            axom::fmt::format("Invalid KnotVector: internal knot multiplicity exceeds its limit "
                               "(knot={}, multiplicity={}, degree={})",
                               this_knot,
                               this_multiplicity,
@@ -581,8 +581,8 @@ public:
    * \param [in] t The value of the knot to insert
    * \param [in] r The number of times to insert the knot
    *  
-   * \pre Assumes that the input span is correct for input t, and that
-   *  the knot is not present enough times to exceed the degree 
+   * \pre The span contains \a t and the resulting internal multiplicity
+   *      does not exceed getMaxInternalMultiplicity().
    */
   void insertKnotBySpan(axom::IndexType span, T t, int r)
   {
@@ -600,12 +600,11 @@ public:
    * \brief Insert a knot into the vector to have the given multiplicity
    * 
    * \param [in] t The value of the knot to insert
-   * \param [in] target_mutliplicity The number of times the knot will be present
+   * \param [in] target_multiplicity The requested multiplicity of the knot
    *
    * \pre Assumes that the input t is within the knot vector (up to some tolerance)
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Insertion stops at getMaxInternalMultiplicity(). Endpoints are unchanged.
    */
   void insertKnot(T t, int target_multiplicity)
   {
@@ -614,11 +613,11 @@ public:
     int multiplicity;
     const auto span = findSpan(t, multiplicity);
 
-    // Compute how many knots should be inserted
-    const int r =
-      axom::utilities::clampVal(target_multiplicity - multiplicity, 0, m_deg - multiplicity);
-
-    insertKnotBySpan(span, t, r);
+    const int target = axom::utilities::min(target_multiplicity, getMaxInternalMultiplicity());
+    if(target > multiplicity)
+    {
+      insertKnotBySpan(span, t, target - multiplicity);
+    }
   }
 
   /// \brief Checks if given parameter is in knot span (to a tolerance)
@@ -1196,9 +1195,7 @@ public:
    * \param [out] k2 The second knot vector
    * \param [in] normalize Whether to normalize the output knot vectors
    * 
-   * \warning Assumes that the multiplicity of the knot at which 
-   *  the vector will be split is equal to the degree, or the
-   *  returned knot vectors will be invalid
+   * \pre The split knot is interior and has multiplicity getMaxInternalMultiplicity().
    */
   void splitBySpan(axom::IndexType span, KnotVector& k1, KnotVector& k2, bool normalize = false) const
   {
@@ -1207,24 +1204,26 @@ public:
     const auto nkts = getNumKnots();
 
     // Create a copy of the vector in case k1 or k2 is the same as *this
-    KnotVector<T> data(*this);
+    const KnotVector<T> data(*this);
 
     // Copy the degree
     k1.m_deg = m_deg;
     k2.m_deg = m_deg;
 
-    // Copy the knots
-    k1.m_knots.resize(span + 2);
+    // Clamp both children at the split knot. At degree zero the single
+    // existing copy already clamps the end of the first child.
+    const auto left_size = span + (m_deg == 0 ? 1 : 2);
+    k1.m_knots.resize(left_size);
     k2.m_knots.resize(nkts - span + m_deg);
 
-    k1.m_knots[span + 1] = data[span];
-    for(int i = 0; i < span + 1; ++i)
+    for(axom::IndexType i = 0; i < left_size - 1; ++i)
     {
       k1.m_knots[i] = data[i];
     }
+    k1.m_knots[left_size - 1] = data[span];
 
     k2.m_knots[0] = data[span];
-    for(int i = 0; i < nkts - span + m_deg - 1; ++i)
+    for(axom::IndexType i = 0; i < nkts - span + m_deg - 1; ++i)
     {
       k2.m_knots[i + 1] = data[span + i - m_deg + 1];
     }
@@ -1256,10 +1255,10 @@ public:
     int multiplicity;
     axom::IndexType span = findSpan(t, multiplicity);
 
+    const int r = getMaxInternalMultiplicity() - multiplicity;
     k1 = *this;
-    k1.insertKnotBySpan(span, t, m_deg - multiplicity);
-
-    k1.splitBySpan(span + m_deg - multiplicity, k1, k2, normalize);
+    k1.insertKnotBySpan(span, t, r);
+    k1.splitBySpan(span + r, k1, k2, normalize);
   }
 
   ///@}
@@ -1324,8 +1323,7 @@ std::ostream& operator<<(std::ostream& os, const KnotVector<T>& kvector)
   kvector.print(os);
   return os;
 }
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::KnotVector using fmt
 template <typename T>

@@ -33,9 +33,7 @@
 
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -52,10 +50,12 @@ std::ostream& operator<<(std::ostream& os, const NURBSCurve<T, NDIMS>& bCurve);
  * \tparam T the coordinate type, e.g., double, float, etc.
  * \tparam NDIMS the number of dimensions
  *
- * A NURBS curve has degree `p`, `n+1` control points, optionally `n+1` weights, 
- * and a knot vector of length `k+1`. A valid curve has k+1 = n+p+2
- * The curve must be open (clamped on each end) and continuous (unless p = 0)
- * 
+ * A curve of degree p with n+1 control points has n+p+2 knots and optionally n+1 weights.
+ * The knot vector is clamped at both ends. Curves of positive degree are continuous.
+ *
+ * A degree-zero curve is a piecewise constant collection of points, with one control point per knot span.
+ * A curve with jumps cannot serve as a continuous boundary edge.
+ *
  * Polynomial (Nonrational) NURBS curves are identified by an empty weights array.
  */
 template <typename T, int NDIMS>
@@ -95,19 +95,18 @@ public:
    * - For valid curves, npts must be greater than the degree 
    * - The weights array is optional. The curve is polynomial (non-rational) if weights are not provided
    * - When weights are provided, their size must match the number of control points
-   * - The knot vector must satisfy continuity and openness conditions
+   * - For valid curves, the knot vector must satisfy KnotVector::isValid().
    */
 
   /*!
    * \brief Constructor for a simple NURBS curve that reserves space for
    *  the minimum (sensible) number of points for the given degree
    *
-   * \param [in] deg the degree of the resulting curve
+   * \param [in] degree the degree of the resulting curve
    * 
-   * \note A uniform knot vector is constructed such that the curve is continuous
+   * \note A valid curve constructed this way has one knot span.
    * \pre degree is greater than or equal to -1
-   * \note When the degree is -1, no space is reserved and the NURBS curve is not valid, 
-   *       i.e. in this case, \a curve.isValid() will return false
+   * \note A degree of -1 creates an empty curve for which isValidNURBS() returns false.
    */
   explicit NURBSCurve(int degree = -1) : NURBSCurve(degree + 1, degree) { }
 
@@ -117,7 +116,7 @@ public:
     * \param [in] npts the number of control points
     * \param [in] degree the degree of the curve
     * 
-    * \note A uniform knot vector is constructed such that the curve is continuous
+    * \note The knot vector is uniform. At degree zero each span is constant.
     * \note This constructor reserves space for the control points, but does not set them
     * 
     * \pre npts > degree, degree >= -1
@@ -833,18 +832,17 @@ public:
    *
    * \param [in] t The parameter value of the knot to insert
    * \param [in] target_multiplicity The multiplicity of the knot to insert
-   * \return The index of the new knot
    * 
    * Algorithm A5.1 on p. 151 of "The NURBS Book"
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Internal knot multiplicity is limited to the degree, or one for degree zero.
+   *       Inserting a new knot at degree zero duplicates the span's point and weight.
    * 
    * \pre Requires \a t in the span of the knots (up to a small tolerance)
    * 
    * \note If t is outside the knot span up to this tolerance, it is clamped to the span
    * 
-   * \return The (maximum) index of the new knot
+   * \return The span index of \a t after insertion.
    */
   axom::IndexType insertKnot(T t, int target_multiplicity = 1)
   {
@@ -862,11 +860,26 @@ public:
     int s = 0;
     const auto span = m_knotvec.findSpan(t, s);
 
-    // Fix the maximum multiplicity of the knot
-    int r = axom::utilities::min(target_multiplicity - s, p - s);
+    const int target =
+      axom::utilities::min(target_multiplicity, m_knotvec.getMaxInternalMultiplicity());
+    const int r = target - s;
     if(r <= 0)
     {
       return span;  // Early exit if no knots to add
+    }
+
+    // A degree-zero span is a single point. Both new spans inherit its point and weight.
+    if(p == 0)
+    {
+      const PointType point = m_controlPoints[span];
+      m_controlPoints.insert(span + 1, point);
+      if(isRational)
+      {
+        const T weight = m_weights[span];
+        m_weights.insert(span + 1, weight);
+      }
+      m_knotvec.insertKnotBySpan(span, t, 1);
+      return span + 1;
     }
 
     // Save unaltered control points
@@ -976,6 +989,8 @@ public:
    * 
    * \pre Requires \a t in the span of the knots (up to a small tolerance).
    *
+   * \note At degree zero, evaluation at an interior knot returns the value of the
+   *       span to its right. Evaluation at the final knot uses the last span.
    * \note If t is outside the knot span up to this tolerance, it is clamped to the span
    */
   PointType evaluate(T t) const
@@ -1122,6 +1137,8 @@ public:
    * 
    * \note If \a t is outside the knot span up to this tolerance, it is clamped to the span
    * \note If \a d==0, this function only evaluates the curve at \a t without any derivatives
+   * \note At degree zero, the returned derivatives are those of the selected span
+   *       and are all zero. At a jump the curve itself is not differentiable.
    */
   void evaluateDerivatives(T t, int d, PointType& eval, axom::Array<VectorType>& ders) const
   {
@@ -1234,10 +1251,11 @@ public:
    * \param [out] n2 Second output NURBS curve
    * \param [in] normalizeParameters Whether to normalize the output curves
    * 
-   * If t is at the knot u_0 or u_max, will return the original curve and
-   *  a degenerate curve with the first or last control point
+   * \note Splitting inside a degree-zero span gives both children the same value at the split.
+   *       At a jump, \a n1 ends at the left limit and \a n2 starts at the original curve's
+   *       right-hand value at \a t.
    *
-   * \pre Requires \a t in the *strict interior* of the span of the knots
+   * \pre Requires \a t in the strict interior of the span of the knots
    * 
    * \return True if and only if the curve was split (i.e., t is in the knot span)
    */
@@ -1273,49 +1291,36 @@ public:
     }
 
     const bool isCurveRational = this->isRational();
-    const int p = getDegree();
-
     n1 = *this;
 
-    // Will make the multiplicity of the knot equal to p,
-    //  even if it is already >= 1
-    auto s = n1.insertKnot(t, p);
-    auto nkts = n1.getNumKnots();
+    // Refine the split knot to its maximum internal multiplicity.
+    const auto span = n1.insertKnot(t, m_knotvec.getMaxInternalMultiplicity());
+    n1.m_knotvec.splitBySpan(span, n1.m_knotvec, n2.m_knotvec, normalizeParameters);
 
-    // Split the knot vector, add to the returned curves
-    KnotVectorType k1, k2;
-    n1.getKnots().splitBySpan(s, k1, k2);
-
-    n1.m_knotvec = k1;
-    n2.m_knotvec = k2;
-
-    // Copy the control points
-    n2.m_controlPoints.resize(nkts - s - 1);
-    n2.m_weights.resize(isCurveRational ? nkts - s - 1 : 0);
-    for(int i = 0; i < n2.m_controlPoints.size(); ++i)
+    // The children share a control point only for positive degrees.
+    const auto left_count = n1.m_knotvec.getNumControlPoints();
+    const auto right_count = n2.m_knotvec.getNumControlPoints();
+    const auto right_start = n1.getNumControlPoints() - right_count;
+    n2.m_controlPoints.resize(right_count);
+    n2.m_weights.resize(isCurveRational ? right_count : 0);
+    for(axom::IndexType i = 0; i < right_count; ++i)
     {
-      n2.m_controlPoints[nkts - s - 2 - i] = n1.m_controlPoints[n1.m_controlPoints.size() - 1 - i];
-
+      n2.m_controlPoints[i] = n1.m_controlPoints[right_start + i];
       if(isCurveRational)
       {
-        n2.m_weights[nkts - s - 2 - i] = n1.m_weights[n1.m_weights.size() - 1 - i];
+        n2.m_weights[i] = n1.m_weights[right_start + i];
       }
     }
 
-    n1.m_controlPoints.resize(s - p + 1);
-    n1.m_weights.resize(isCurveRational ? s - p + 1 : 0);
-
-    if(normalizeParameters)
-    {
-      n1.normalize();
-      n2.normalize();
-    }
+    n1.m_controlPoints.resize(left_count);
+    n1.m_weights.resize(isCurveRational ? left_count : 0);
 
     return true;
   }
 
   /*!
    * \brief Splits a NURBS curve into two curves at the middle parameter value
+   * \see split() for the endpoint convention at a degree-zero jump.
    *
    * \param [out] n1 First output NURBS curve
    * \param [out] n2 Second output NURBS curve
@@ -1578,8 +1583,7 @@ std::ostream& operator<<(std::ostream& os, const NURBSCurve<T, NDIMS>& nCurve)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::NURBSCurve using fmt
 template <typename T, int NDIMS>

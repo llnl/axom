@@ -440,6 +440,53 @@ TEST(primal_knotvector, split)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_knotvector, degree_zero_insertion)
+{
+  using KnotVector = primal::KnotVector<double>;
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+  KnotVector kv(knots, 0);
+
+  // Even when more copies are requested, a degree-zero knot occurs only once.
+  kv.insertKnot(0.25, 3);
+  const axom::Array<double> expected {0.0, 0.25, 0.5, 1.0};
+  EXPECT_EQ(expected, kv.getArray());
+  for(double t : expected)
+  {
+    kv.insertKnot(t, 2);
+  }
+  EXPECT_EQ(expected, kv.getArray());
+  EXPECT_TRUE(kv.isValid());
+
+  const axom::Array<double> repeated {0.0, 0.5, 0.5, 1.0};
+  EXPECT_FALSE(KnotVector(repeated, 0, KnotVector::SkipValidityChecks {}).isValid());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, degree_zero_split)
+{
+  using KnotVector = primal::KnotVector<double>;
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+  const KnotVector kv(knots, 0);
+  KnotVector left, right;
+
+  kv.split(0.25, left, right);
+  EXPECT_TRUE(left.isValid());
+  EXPECT_TRUE(right.isValid());
+  EXPECT_EQ((axom::Array<double> {0.0, 0.25}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.25, 0.5, 1.0}), right.getArray());
+
+  // An existing knot becomes an endpoint of each child, with no extra copies.
+  kv.split(0.5, left, right);
+  EXPECT_EQ((axom::Array<double> {0.0, 0.5}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.5, 1.0}), right.getArray());
+
+  left = kv;
+  left.split(0.75, left, right, true);
+  EXPECT_EQ((axom::Array<double> {0.0, 2.0 / 3.0, 1.0}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.0, 1.0}), right.getArray());
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_knotvector, skip_validity_checks_constructors)
 {
   using SkipTag = primal::KnotVector<double>::SkipValidityChecks;
