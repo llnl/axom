@@ -1771,16 +1771,14 @@ public:
           }
         }
 
-        // Store the size after each de Casteljau reduction is made
+        // Last active indices in the control net.
         int end_u = ord_u;
         int end_v = ord_v;
 
-        // Do de Casteljau over the longer direction first
-        if(ord_u >= ord_v)
-        {
+        auto reduce_u = [&]() {
           while(end_u > 1)
           {
-            end_u -= 1;
+            --end_u;
             for(int k = 0; k <= end_u; ++k)
             {
               for(int q = 0; q <= end_v; ++q)
@@ -1789,10 +1787,12 @@ public:
               }
             }
           }
+        };
 
+        auto reduce_v = [&]() {
           while(end_v > 1)
           {
-            end_v -= 1;
+            --end_v;
             for(int k = 0; k <= end_v; ++k)
             {
               for(int p = 0; p <= end_u; ++p)
@@ -1801,32 +1801,18 @@ public:
               }
             }
           }
+        };
+
+        // Reduce the longer direction first.
+        if(ord_u >= ord_v)
+        {
+          reduce_u();
+          reduce_v();
         }
         else
         {
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= end_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
+          reduce_v();
+          reduce_u();
         }
 
         // Each differentiation contributes its order and one forward difference.
