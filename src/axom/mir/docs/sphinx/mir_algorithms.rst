@@ -159,27 +159,27 @@ that are specific to ELVIRA.
 +---------------------------------+------------------------------------------------------+
 | Option                          | Description                                          |
 +=================================+======================================================+
-|``cleanmesh: 0 | 1``             | The ``cleanmesh`` option is set to 1 by default and  |
+| ``cleanmesh: 0 | 1``            | The ``cleanmesh`` option is set to 1 by default and  |
 |                                 | it is used during MIR for 3D meshes to enable a phase|
 |                                 | where the algorithm merges like vertices and merges  |
 |                                 | like polyhedral faces. The ``cleanmesh`` option can  |
 |                                 | be set to 0 to disable these operations, saving time |
 |                                 | when these de-duplications are not necessary.        |
-+---------------------------------+------------------------------------------------------|
-|``plane: 0 | 1``                 | If ``plane`` is set to 1 then the MIR output will    |
++---------------------------------+------------------------------------------------------+
+| ``plane: 0 | 1``                | If ``plane`` is set to 1 then the MIR output will    |
 |                                 | contain "normal" and "offset" fields that            |
 |                                 | contain the normal and offset, respectively, for the |
 |                                 | clipping plane used to produce each zone fragment. If|
 |                                 | ``plane`` is set to 0 then these fields are not      |
 |                                 | created. The default value is 0 (off).               |
 +---------------------------------+------------------------------------------------------+
-|``pointmesh: 0 | 1``             | If ``pointmesh`` is set to 1 then the algorithm will |
+| ``pointmesh: 0 | 1``            | If ``pointmesh`` is set to 1 then the algorithm will |
 |                                 | produce point mesh output instead of polygonal or    |
 |                                 | polyhedral output. Point mesh coordinates are located|
 |                                 | at the origin of the fragment clipping planes.       |
 |                                 | The default value is 0 (off).                        |
 +---------------------------------+------------------------------------------------------+
-|``point_tolerance: float``       | The ``point_tolerance`` option is used to set the    |
+| ``point_tolerance: float``      | The ``point_tolerance`` option is used to set the    |
 |                                 | tolerance used to merge points together in 3D ELVIRA.|
 |                                 | The value must be greater than 0. Points closer than |
 |                                 | the tolerance will be merged together in the coordset|
@@ -188,7 +188,7 @@ that are specific to ELVIRA.
 |                                 | default value is 1.e-10.                             |
 +---------------------------------+------------------------------------------------------+
 
-.. literalinclude:: ../../tests/mir_elvira2d.cpp
+.. literalinclude:: ../../tests/mir_elvira2d_impl.hpp
    :start-after: _elvira_mir_start
    :end-before: _elvira_mir_end
    :language: C++
