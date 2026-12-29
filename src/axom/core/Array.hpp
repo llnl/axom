@@ -223,7 +223,7 @@ public:
     requires(DIM == 1);
 
   /*!
-   * \brief Constructs a mulit-dimensional Array instance with the given number of elements.
+   * \brief Constructs a multi-dimensional Array instance with the given number of elements.
    *
    * \param [in] shape the number of elements in each dimension
    * \param [in] allocator the allocator to use (optional)
