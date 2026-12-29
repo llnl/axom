@@ -109,7 +109,7 @@ public:
       !m_patches[patchArrayIndex].getControlPoints().empty();
   }
 
-  /// Returns the patch index of each patch from the last read(). Entry i is i.
+  /// Returns the patch index of each patch from the last read().
   axom::ArrayView<const int> getPatchIds() const { return m_patchIds.view(); }
 
   /*!
