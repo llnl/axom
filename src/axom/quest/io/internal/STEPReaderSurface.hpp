@@ -28,7 +28,9 @@ namespace axom::quest::internal
 /// Copy the knot sequence, including repeated knots for multiplicity.
 inline axom::Array<double> copyKnotSequence(const TColStd_Array1OfReal& knots)
 {
-  return axom::Array<double>(axom::ArrayView<const double>(&knots.First(), knots.Length()));
+  // Use the same allocator as the control points and the knots received over MPI.
+  const axom::ArrayView<const double> view(&knots.First(), knots.Length());
+  return axom::Array<double>(view, axom::getDefaultAllocatorID());
 }
 
 /// Returns the tolerance for restricting a spline to the parameters [\a first, \a last] with Segment().
