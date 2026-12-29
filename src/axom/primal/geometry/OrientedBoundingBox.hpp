@@ -663,7 +663,7 @@ template <typename T, int NDIMS>
 Point<T, NDIMS> OrientedBoundingBox<T, NDIMS>::furthestPoint(const PointType& pt) const
 {
   Point<T, NDIMS> pt_l = this->toLocal(pt);
-  Vector<T, NDIMS> res;
+  Vector<T, NDIMS> res(this->m_c);
   for(int i = 0; i < NDIMS; i++)
   {
     // since the local coordinates are individually constrained, we can simply
