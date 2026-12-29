@@ -127,6 +127,9 @@ public:
    * \brief Random-access iterator over all stored positions, including removed entries.
    *
    * Iterators refer to the originating set, which must outlive them.
+   *
+   * \tparam T The set's element type.
+   * \tparam Const \c true for const element access or \c false for mutable element access.
    */
   template <typename T, bool Const>
   class DynamicSetIterator : public IteratorBase<DynamicSetIterator<T, Const>, PositionType>
