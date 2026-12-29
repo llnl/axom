@@ -459,6 +459,41 @@ TEST(primal_curvature_operator, curvature_derivative_3d)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_curvature_operator, curvature_derivative_3d_underflow)
+{
+  auto check = [](auto h) {
+    using T = decltype(h);
+    using VectorType = primal::Vector<T, 3>;
+
+    // With unit speed and perpendicular acceleration, curvature is |h|.
+    // Its derivative is the component of D3 along the acceleration.
+    const VectorType D1 {1, 0, 0};
+    const VectorType D2 {0, h, 0};
+    const VectorType D3 {0, 6, 0};
+    EXPECT_EQ(std::abs(h), primal::curvature(D1, D2));
+    EXPECT_EQ(h > 0 ? 6 : -6, primal::curvatureDerivative(D1, D2, D3));
+
+    // If D3 equals D2, the unnormalized dot product also underflows.
+    EXPECT_EQ(std::abs(h), primal::curvatureDerivative(D1, D2, D2));
+  };
+
+  // Each value is representable, but its square rounds to zero.
+  check(1e-24f);
+  check(-1e-24f);
+  check(1e-200);
+  check(-1e-200);
+
+  // A subnormal squared norm also loses precision. The acceleration direction
+  // is (0, 3/5, 4/5), so the projection of D3 onto it is 4.
+  using Vec = primal::Vector<float, 3>;
+  const Vec D1 {1, 0, 0};
+  const Vec D2 {0, 3e-22f, 4e-22f};
+  const Vec D3 {0, 0, 5};
+  EXPECT_FLOAT_EQ(5e-22f, primal::curvature(D1, D2));
+  EXPECT_FLOAT_EQ(4.f, primal::curvatureDerivative(D1, D2, D3));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_curvature_operator, curvature_derivative_3d_isolated_zeros)
 {
   using VectorType = primal::Vector<double, 3>;

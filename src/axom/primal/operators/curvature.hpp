@@ -20,8 +20,24 @@
 
 #include "axom/slic/interface/slic.hpp"
 
+#include <cmath>
+
 namespace axom::primal
 {
+namespace detail
+{
+// Fall back to a scaled norm if squaring the components underflows or overflows.
+template <typename VectorType>
+double curvatureCrossNorm(const VectorType& cross)
+{
+  const auto squared = cross.dot(cross);
+  if(std::isnormal(squared))
+  {
+    return std::sqrt(static_cast<double>(squared));
+  }
+  return std::hypot(cross[0], cross[1], cross[2]);
+}
+}  // namespace detail
 
 /*! 
  * \brief Evaluates the curvature, given the derivatives.
@@ -53,7 +69,8 @@ T curvature(const VectorType& Dt, const VectorType& DtDt)
   {
     const double dt_norm = Dt.norm();
     SLIC_ASSERT(dt_norm != 0.0);
-    return static_cast<T>(VectorType::cross_product(Dt, DtDt).norm() / (dt_norm * dt_norm * dt_norm));
+    const auto cross = VectorType::cross_product(Dt, DtDt);
+    return static_cast<T>(detail::curvatureCrossNorm(cross) / (dt_norm * dt_norm * dt_norm));
   }
 }
 
@@ -91,16 +108,22 @@ T curvatureDerivative(const VectorType& D1, const VectorType& D2, const VectorTy
   else
   {
     const auto cross12 = VectorType::cross_product(D1, D2);
-    const double cross12_norm = cross12.norm();
+    const double cross12_norm = detail::curvatureCrossNorm(cross12);
     if(cross12_norm == 0.0)
     {
       return T(0);
     }
 
+    // For C = D1 x D2, the derivative of |C| is (C / |C|) dot (D1 x D3).
+    // Divide first to avoid underflow when both cross products are tiny.
     const auto cross13 = VectorType::cross_product(D1, D3);
-    const double cross_term = cross12.dot(cross13);
+    double cross_norm_derivative = 0.0;
+    for(int i = 0; i < 3; ++i)
+    {
+      cross_norm_derivative += (cross12[i] / cross12_norm) * cross13[i];
+    }
     const double d1_dot_d2 = D1.dot(D2);
-    return static_cast<T>(cross_term / (cross12_norm * d1_norm3) -
+    return static_cast<T>(cross_norm_derivative / d1_norm3 -
                           3.0 * cross12_norm * d1_dot_d2 / d1_norm5);
   }
 }
