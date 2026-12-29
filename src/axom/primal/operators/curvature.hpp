@@ -24,21 +24,6 @@
 
 namespace axom::primal
 {
-namespace detail
-{
-// Fall back to a scaled norm if squaring the components underflows or overflows.
-template <typename VectorType>
-double curvatureCrossNorm(const VectorType& cross)
-{
-  const auto squared = cross.dot(cross);
-  if(std::isnormal(squared))
-  {
-    return std::sqrt(static_cast<double>(squared));
-  }
-  return std::hypot(cross[0], cross[1], cross[2]);
-}
-}  // namespace detail
-
 /*! 
  * \brief Evaluates the curvature, given the derivatives.
  *  
@@ -70,7 +55,11 @@ T curvature(const VectorType& Dt, const VectorType& DtDt)
     const double dt_norm = Dt.norm();
     SLIC_ASSERT(dt_norm != 0.0);
     const auto cross = VectorType::cross_product(Dt, DtDt);
-    return static_cast<T>(detail::curvatureCrossNorm(cross) / (dt_norm * dt_norm * dt_norm));
+    // Fall back to hypot if squaring the components underflows or overflows.
+    const auto squared = cross.dot(cross);
+    const double cross_norm = std::isnormal(squared) ? std::sqrt(static_cast<double>(squared))
+                                                     : std::hypot(cross[0], cross[1], cross[2]);
+    return static_cast<T>(cross_norm / (dt_norm * dt_norm * dt_norm));
   }
 }
 
@@ -107,20 +96,40 @@ T curvatureDerivative(const VectorType& D1, const VectorType& D2, const VectorTy
   }
   else
   {
-    const auto cross12 = VectorType::cross_product(D1, D2);
-    const double cross12_norm = detail::curvatureCrossNorm(cross12);
-    if(cross12_norm == 0.0)
-    {
-      return T(0);
-    }
-
     // For C = D1 x D2, the derivative of |C| is (C / |C|) dot (D1 x D3).
-    // Divide first to avoid underflow when both cross products are tiny.
+    const auto cross12 = VectorType::cross_product(D1, D2);
     const auto cross13 = VectorType::cross_product(D1, D3);
-    double cross_norm_derivative = 0.0;
-    for(int i = 0; i < 3; ++i)
+    const auto squared = cross12.dot(cross12);
+    double cross12_norm;
+    double cross_norm_derivative;
+    if(std::isnormal(squared))
     {
-      cross_norm_derivative += (cross12[i] / cross12_norm) * cross13[i];
+      // Divide first to avoid underflow when both cross products are tiny.
+      cross12_norm = std::sqrt(static_cast<double>(squared));
+      cross_norm_derivative = 0.0;
+      for(int i = 0; i < 3; ++i)
+      {
+        cross_norm_derivative += (cross12[i] / cross12_norm) * cross13[i];
+      }
+    }
+    else
+    {
+      // A norm that underflows to a subnormal value has lost precision, so dividing
+      // by it distorts the direction. Scale by a power of two, which is exact.
+      const auto largest = axom::abs(cross12.array()).max();
+      if(largest == 0)
+      {
+        return T(0);
+      }
+      const int exponent = std::ilogb(largest);
+      VectorType scaled;
+      for(int i = 0; i < 3; ++i)
+      {
+        scaled[i] = std::ldexp(cross12[i], -exponent);
+      }
+      const double scaled_norm = scaled.norm();
+      cross12_norm = std::ldexp(scaled_norm, exponent);
+      cross_norm_derivative = scaled.dot(cross13) / scaled_norm;
     }
     const double d1_dot_d2 = D1.dot(D2);
     return static_cast<T>(cross_norm_derivative / d1_norm3 -

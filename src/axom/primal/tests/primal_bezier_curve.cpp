@@ -18,6 +18,7 @@
 #include "axom/primal/operators/squared_distance.hpp"
 
 #include <cmath>
+#include <limits>
 
 namespace primal = axom::primal;
 
@@ -491,6 +492,21 @@ TEST(primal_curvature_operator, curvature_derivative_3d_underflow)
   const Vec D3 {0, 0, 5};
   EXPECT_FLOAT_EQ(5e-22f, primal::curvature(D1, D2));
   EXPECT_FLOAT_EQ(4.f, primal::curvatureDerivative(D1, D2, D3));
+
+  // The norm of (0, -s, s) rounds to s, so dividing by it gives a
+  // direction of length sqrt(2) instead of a unit direction.
+  auto check_subnormal = [](auto s) {
+    using T = decltype(s);
+    using VectorType = primal::Vector<T, 3>;
+    const VectorType D1 {1, 0, 0};
+    const VectorType D2 {0, s, s};
+    const VectorType D3 {0, 1, 1};
+    EXPECT_NEAR(std::sqrt(T(2)),
+                primal::curvatureDerivative(D1, D2, D3),
+                4 * std::numeric_limits<T>::epsilon());
+  };
+  check_subnormal(std::numeric_limits<float>::denorm_min());
+  check_subnormal(std::numeric_limits<double>::denorm_min());
 }
 
 //------------------------------------------------------------------------------
