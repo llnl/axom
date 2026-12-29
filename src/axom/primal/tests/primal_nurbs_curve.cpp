@@ -15,7 +15,7 @@
 
 #include "axom/primal/geometry/NURBSCurve.hpp"
 #include "axom/primal/operators/intersect.hpp"
-#include <math.h>
+#include <cmath>
 
 namespace primal = axom::primal;
 
@@ -966,6 +966,38 @@ TEST(primal_nurbscurve, degree_zero_insertion)
     curve.insertKnot(1.0);
     EXPECT_EQ(inserted, curve);
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, normalized_split_preserves_short_span)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {1, -1}, Point {1, 0}, Point {1, 1}};
+  const axom::Array<double> knots {-1., -1e-18, 0., 1.};
+  const Curve curve(points, knots);
+
+  // On the left child, 1 - 1e-18 rounds to 1. Keep the last span distinct
+  // so each point still has its own span and its own Bezier piece.
+  Curve left, right;
+  ASSERT_TRUE(curve.split(0., left, right, true));
+  ASSERT_TRUE(left.isValidNURBS());
+  ASSERT_TRUE(right.isValidNURBS());
+  ASSERT_EQ(2, left.getNumKnotSpans());
+  ASSERT_EQ(1, right.getNumKnotSpans());
+  EXPECT_EQ(0., left.getMinKnot());
+  EXPECT_EQ(std::nextafter(1., 0.), left.getKnot(1));
+  EXPECT_EQ(1., left.getMaxKnot());
+  EXPECT_EQ(points[1], left.evaluate(1.));
+  EXPECT_EQ(points[2], right.evaluate(0.));
+
+  const auto leftPieces = left.extractBezier();
+  const auto rightPieces = right.extractBezier();
+  ASSERT_EQ(2, leftPieces.size());
+  ASSERT_EQ(1, rightPieces.size());
+  EXPECT_EQ(points[0], leftPieces[0][0]);
+  EXPECT_EQ(points[1], leftPieces[1][0]);
+  EXPECT_EQ(points[2], rightPieces[0][0]);
 }
 
 //------------------------------------------------------------------------------

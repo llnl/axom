@@ -280,6 +280,67 @@ TEST(primal_knotvector, normalize)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_colliding_knots)
+{
+  using KnotVector = primal::KnotVector<double>;
+
+  // The first two distinct interior knots round to the lower endpoint.
+  // The double knot must move as a unit.
+  const axom::Array<double> knots {0., 0., 0., 1e-18, 1e-18, 2e-18, 1., 1., 1.};
+  KnotVector kv(knots, 2);
+  kv.rescale(1., 2.);
+  ASSERT_TRUE(kv.isValid());
+  const double first = std::nextafter(1., 2.);
+  EXPECT_EQ(1., kv.getMinKnot());
+  EXPECT_EQ(first, kv[3]);
+  EXPECT_EQ(first, kv[4]);
+  EXPECT_EQ(std::nextafter(first, 2.), kv[5]);
+  EXPECT_EQ(2., kv.getMaxKnot());
+  EXPECT_EQ(3, kv.getNumKnotSpans());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, normalize_colliding_knots)
+{
+  // Both interior knots round to 0.5 after shifting the domain by one.
+  const axom::Array<double> knots {-1., -1., 0., 1e-18, 1., 1.};
+  primal::KnotVector<double> kv(knots, 1);
+  kv.normalize();
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ(0.5, kv[2]);
+  EXPECT_EQ(std::nextafter(0.5, 1.), kv[3]);
+  EXPECT_EQ(3, kv.getNumKnotSpans());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_narrow_interval)
+{
+  // There are exactly two representable values between a and b.
+  // Both interior knots round onto b and must be placed from right to left.
+  const float a = 1.f;
+  const float x = std::nextafter(a, 2.f);
+  const float y = std::nextafter(x, 2.f);
+  const float b = std::nextafter(y, 2.f);
+  const axom::Array<float> knots {0.f, 0.9f, 0.95f, 1.f};
+  primal::KnotVector<float> kv(knots, 0);
+  kv.rescale(a, b);
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ((axom::Array<float> {a, x, y, b}), kv.getArray());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, normalize_large_interval)
+{
+  // The length of this interval overflows even though its endpoints are finite.
+  const double max = std::numeric_limits<double>::max();
+  const axom::Array<double> knots {-max, -max / 2, 0., max / 2, max};
+  primal::KnotVector<double> kv(knots, 0);
+  kv.normalize();
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ((axom::Array<double> {0., 0.25, 0.5, 0.75, 1.}), kv.getArray());
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_knotvector, derivative_basis_workspace_matches_reference)
 {
   {

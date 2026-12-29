@@ -501,53 +501,50 @@ public:
   ///@{
   /// \name Query/modify KnotVector parametrization
 
-  /// \brief Normalize the knot vector to the span of [0, 1]
-  void normalize()
-  {
-    const T min_knot = getMinKnot();
-    if(const T span = getMaxKnot() - min_knot; span > 0)
-    {
-      for(T& knot : m_knots)
-      {
-        knot = (knot - min_knot) / span;
-      }
-    }
-    else
-    {
-      for(T& knot : m_knots)
-      {
-        knot = T {};
-      }
-    }
-  }
+  /// \brief Rescale the knot vector to [0, 1], preserving distinct spans.
+  void normalize() { rescale(T {0}, T {1}); }
 
   /*!
-   * \brief Rescale the knot vector to the span of [a, b]
-   * 
+   * \brief Rescale the knot vector to [a, b]
+   *
    * \param [in] a The lower bound of the new knot vector
    * \param [in] b The upper bound of the new knot vector
-   * 
-   * \pre Requires a < b
+   *
+   * \pre The interval [a, b] must have a < b and enough representable values for all distinct knots.
+   * \note Knots that round to the same value are separated using adjacent representable values,
+   *       preserving span counts and multiplicities.
    */
   void rescale(T a, T b)
   {
     SLIC_ASSERT(a < b);
 
-    const T min_knot = getMinKnot();
-    if(const T span = getMaxKnot() - min_knot; span > 0)
+    // Empty or undersized vectors have no pair of clamped endpoints.
+    if(m_deg < 0 || m_knots.size() / 2 <= m_deg)
     {
-      for(T& knot : m_knots)
-      {
-        knot = axom::utilities::lerp(a, b, (knot - min_knot) / span);
-      }
+      return;
     }
-    else
+
+    const T lo = getMinKnot();
+    const T hi = getMaxKnot();
+    if(!(lo < hi))
     {
-      for(T& knot : m_knots)
-      {
-        knot = a;
-      }
+      m_knots.fill(a);
+      return;
     }
+
+    // Set the clamped endpoints exactly, independent of interpolation roundoff.
+    for(int i = 0; i <= m_deg; ++i)
+    {
+      m_knots[i] = a;
+      m_knots[m_knots.size() - 1 - i] = b;
+    }
+
+    const T span = hi - lo;
+    mapInteriorKnots([=](T u) {
+      // Halve the coordinates if the length of the original interval overflows.
+      const T t = std::isfinite(span) ? (u - lo) / span : (u / 2 - lo / 2) / (hi / 2 - lo / 2);
+      return axom::utilities::lerp(a, b, t);
+    });
   }
 
   /*!
@@ -581,50 +578,7 @@ public:
       return b <= 0 ? b - (u - a) : (a + b) - u;
     };
 
-    // If reflection rounds onto b, work backward from b,
-    // placing each distinct knot just below its successor.
-    auto pack_knots_below_max = [&](axom::IndexType first_unreflected) {
-      for(auto end = last; end > first;)
-      {
-        const T knot = m_knots[end - 1];
-        const T upper = m_knots[end];
-        const bool already_reflected = end <= first_unreflected;
-        if(already_reflected && knot < upper)
-        {
-          break;  // The remaining reflected knots already fit.
-        }
-
-        // Never group an original knot with an already reflected one.
-        const auto begin = already_reflected ? first : first_unreflected;
-        const T value = std::nextafter(upper, a);
-        do
-        {
-          m_knots[--end] = value;
-        } while(end > begin && m_knots[end - 1] == knot);
-      }
-    };
-
-    // Reflect each distinct knot once, preserving its multiplicity.
-    for(auto i = first; i < last;)
-    {
-      const T knot = m_knots[i];
-      const T previous = m_knots[i - 1];
-      T value = reflect(knot);
-      if(value <= previous)
-      {
-        value = std::nextafter(previous, b);
-      }
-      if(value >= b)
-      {
-        pack_knots_below_max(i);
-        return;
-      }
-
-      do
-      {
-        m_knots[i++] = value;
-      } while(i < last && m_knots[i] == knot);
-    }
+    mapInteriorKnots(reflect);
   }
 
   /*!
@@ -1365,6 +1319,64 @@ public:
   }
 
 private:
+  // Map each distinct interior knot once, preserving its multiplicity.
+  // The caller sets the endpoints and orders the knots so their mapped
+  // values increase before rounding.
+  template <typename Transform>
+  void mapInteriorKnots(Transform transform)
+  {
+    const axom::IndexType first = m_deg + 1;
+    const auto last = m_knots.size() - first;
+    const T a = getMinKnot();
+    const T b = getMaxKnot();
+
+    // If a knot rounds onto b, work backward from b,
+    // placing each distinct knot just below its successor.
+    auto pack_knots_below_max = [&](axom::IndexType first_unmapped) {
+      for(auto end = last; end > first;)
+      {
+        const T knot = m_knots[end - 1];
+        const T upper = m_knots[end];
+        const bool already_mapped = end <= first_unmapped;
+        if(already_mapped && knot < upper)
+        {
+          break;  // The remaining mapped knots already fit.
+        }
+
+        // Never group an original knot with an already mapped one.
+        const auto begin = already_mapped ? first : first_unmapped;
+        const T value = std::nextafter(upper, a);
+        SLIC_ERROR_IF(value <= a, "Too few representable values for the distinct knots");
+        do
+        {
+          m_knots[--end] = value;
+        } while(end > begin && m_knots[end - 1] == knot);
+      }
+    };
+
+    // Move a colliding knot just past its predecessor if there is room.
+    for(auto i = first; i < last;)
+    {
+      const T knot = m_knots[i];
+      const T previous = m_knots[i - 1];
+      T value = transform(knot);
+      if(value <= previous)
+      {
+        value = std::nextafter(previous, b);
+      }
+      if(value >= b)
+      {
+        pack_knots_below_max(i);
+        return;
+      }
+
+      do
+      {
+        m_knots[i++] = value;
+      } while(i < last && m_knots[i] == knot);
+    }
+  }
+
   int m_deg;
   axom::Array<T> m_knots;
 };
