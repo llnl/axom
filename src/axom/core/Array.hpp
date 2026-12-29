@@ -1062,6 +1062,18 @@ public:
   /// @}
 
 protected:
+  /*!
+   * \brief Tag argument for calling protected Array constructor.
+   *
+   *  Since we can't have an "explicit" designated intializer constructor, this
+   *  tag class makes its constructor explicit to avoid ambiguities with braced-
+   *  initialization for the protected constructor.
+   */
+  struct CtorTag
+  {
+    explicit CtorTag() = default;
+  };
+
   struct CtorArgs
   {
     axom::StackArray<axom::IndexType, DIM> shape;
@@ -1069,8 +1081,15 @@ protected:
     bool default_init {true};
     int allocator_id {axom::detail::getAllocatorID<SPACE>()};
   };
+
+  /*!
+   * \brief Initialize an Array instance.
+   *
+   *  This is an internal constructor intended for delegating calls from public-
+   *  facing constructors.
+   */
   template <typename... Args>
-  Array(CtorArgs args, Args... base_args);
+  Array(CtorTag, CtorArgs args, Args... base_args);
 
   /*!
    * \brief Initialize an Array instance with the given number of elements.
@@ -1192,21 +1211,21 @@ Array<T, DIM, SPACE, StoragePolicy>::Array()
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements}})
+  : Array(CtorTag {}, CtorArgs {.shape = {num_elements}})
 { }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, IndexType num_elements)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements}, .default_init = false})
+  : Array(CtorTag {}, CtorArgs {.shape = {num_elements}, .default_init = false})
 { }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, axom::Allocator allocator)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements}, .allocator_id = allocator.getID()})
+  : Array(CtorTag {}, CtorArgs {.shape = {num_elements}, .allocator_id = allocator.getID()})
 { }
 
 //------------------------------------------------------------------------------
@@ -1215,14 +1234,16 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                                            IndexType num_elements,
                                            axom::Allocator allocator)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements}, .default_init = false, .allocator_id = allocator.getID()})
+  : Array(
+      CtorTag {},
+      CtorArgs {.shape = {num_elements}, .default_init = false, .allocator_id = allocator.getID()})
 { }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            axom::Allocator allocator)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()})
+  : Array(CtorTag {}, CtorArgs {.shape = shape, .allocator_id = allocator.getID()})
 { }
 
 //------------------------------------------------------------------------------
@@ -1230,7 +1251,8 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            axom::ArrayStrideOrder rowOrColumn,
                                            axom::Allocator allocator)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
+  : Array(CtorTag {},
+          CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
           MDMapping<DIM> {shape, rowOrColumn, 1})
 {
   if constexpr(DIM > 1)
@@ -1248,7 +1270,8 @@ template <typename DirType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            const axom::StackArray<DirType, DIM>& slowestDirs,
                                            axom::Allocator allocator)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
+  : Array(CtorTag {},
+          CtorArgs {.shape = shape, .allocator_id = allocator.getID()},
           MDMapping<DIM> {shape, slowestDirs, 1})
 { }
 
@@ -1256,7 +1279,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexTyp
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            int allocator_id)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id})
+  : Array(CtorTag {}, CtorArgs {.shape = shape, .allocator_id = allocator_id})
 { }
 
 //------------------------------------------------------------------------------
@@ -1264,7 +1287,8 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            axom::ArrayStrideOrder rowOrColumn,
                                            int allocator_id)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id},
+  : Array(CtorTag {},
+          CtorArgs {.shape = shape, .allocator_id = allocator_id},
           MDMapping<DIM> {shape, rowOrColumn, 1})
 {
   if constexpr(DIM > 1)
@@ -1282,7 +1306,8 @@ template <typename DirType>
 Array<T, DIM, SPACE, StoragePolicy>::Array(const axom::StackArray<axom::IndexType, DIM>& shape,
                                            const axom::StackArray<DirType, DIM>& slowestDirs,
                                            int allocator_id)
-  : Array(CtorArgs {.shape = shape, .allocator_id = allocator_id},
+  : Array(CtorTag {},
+          CtorArgs {.shape = shape, .allocator_id = allocator_id},
           MDMapping<DIM> {shape, slowestDirs, 1})
 { }
 
@@ -1291,7 +1316,7 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(Args... args)
   requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
-  : Array(CtorArgs {.shape = {{static_cast<IndexType>(args)...}}})
+  : Array(CtorTag {}, CtorArgs {.shape = {{static_cast<IndexType>(args)...}}})
 { }
 
 //------------------------------------------------------------------------------
@@ -1299,14 +1324,15 @@ template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename... Args>
 Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized, Args... args)
   requires(sizeof...(Args) == DIM && detail::all_types_are_integral<Args...>::value)
-  : Array(CtorArgs {.shape = {{static_cast<IndexType>(args)...}}, .default_init = false})
+  : Array(CtorTag {}, CtorArgs {.shape = {{static_cast<IndexType>(args)...}}, .default_init = false})
 { }
 
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 Array<T, DIM, SPACE, StoragePolicy>::Array(IndexType num_elements, IndexType capacity, int allocator_id)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements}, .capacity = capacity, .allocator_id = allocator_id})
+  : Array(CtorTag {},
+          CtorArgs {.shape = {num_elements}, .capacity = capacity, .allocator_id = allocator_id})
 { }
 
 //------------------------------------------------------------------------------
@@ -1316,7 +1342,8 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
                                            IndexType capacity,
                                            int allocator_id)
   requires(DIM == 1)
-  : Array(CtorArgs {.shape = {num_elements},
+  : Array(CtorTag {},
+          CtorArgs {.shape = {num_elements},
                     .capacity = capacity,
                     .default_init = false,
                     .allocator_id = allocator_id})
@@ -1325,7 +1352,7 @@ Array<T, DIM, SPACE, StoragePolicy>::Array(ArrayOptions::Uninitialized,
 //------------------------------------------------------------------------------
 template <typename T, int DIM, MemorySpace SPACE, typename StoragePolicy>
 template <typename... Args>
-Array<T, DIM, SPACE, StoragePolicy>::Array(CtorArgs args, Args... base_args)
+Array<T, DIM, SPACE, StoragePolicy>::Array(CtorTag, CtorArgs args, Args... base_args)
   : ArrayBase<T, DIM, Array<T, DIM, SPACE, StoragePolicy>>(args.shape, base_args...)
   , m_allocator_id(args.allocator_id)
   , m_arrayOps(m_allocator_id)
