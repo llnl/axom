@@ -1360,8 +1360,8 @@ public:
   /*!
    * \brief Reverses the order of one direction of the NURBS patch's control points and weights
    *
-   * This method does not affect the position of the patch in space, or its 
-   *  trimming curves, but it does reverse the patch's normal vectors. 
+   * Reflects the trimming curves in parameter space to preserve the visible
+   * surface in physical space and reverses the patch's normal vectors.
    * 
    * \param [in] axis orientation of patch. 0 to reverse in u, 1 for reverse in v
    */
@@ -1400,20 +1400,7 @@ public:
     }
 
     m_knotvec_u.reverse();
-
-    // Mirror the trimming curves on the u-axis
-    auto min_u = m_knotvec_u[0];
-    auto max_u = m_knotvec_u[m_knotvec_u.getNumKnots() - 1];
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][0] = min_u + max_u - curve[i][0];
-      }
-
-      curve.reverseOrientation();
-    }
+    reflectTrimmingCurves(0);
   }
 
   /// \brief Reverses the order of the control points, weights, and knots on the second axis
@@ -1439,20 +1426,7 @@ public:
     }
 
     m_knotvec_v.reverse();
-
-    // Mirror the trimming curves on the v-axis
-    auto min_v = m_knotvec_v[0];
-    auto max_v = m_knotvec_v[m_knotvec_v.getNumKnots() - 1];
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][1] = min_v + max_v - curve[i][1];
-      }
-
-      curve.reverseOrientation();
-    }
+    reflectTrimmingCurves(1);
   }
 
   /*!
@@ -4360,6 +4334,23 @@ public:
   }
 
 private:
+  // Reflect the trim control points with the knots, then reverse each curve
+  // to preserve the orientation of the trimming loops in parameter space.
+  void reflectTrimmingCurves(int axis)
+  {
+    const auto& knots = axis == 0 ? m_knotvec_u : m_knotvec_v;
+    const T a = knots.getMinKnot();
+    const T b = knots.getMaxKnot();
+    for(auto& curve : m_trimmingCurves)
+    {
+      for(auto& pt : curve.getControlPoints())
+      {
+        pt[axis] = detail::reflectParameter(pt[axis], a, b);
+      }
+      curve.reverseOrientation();
+    }
+  }
+
   /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in x
   /// \warning Does not check that the resulting curves are valid
   void rescaleTrimmingCurves_u(T a, T b, T c, T d)

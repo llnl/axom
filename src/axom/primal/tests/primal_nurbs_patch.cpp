@@ -2223,6 +2223,47 @@ TEST(primal_nurbspatch, reverse_orientation)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, reverse_orientation_trimming_curves)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+
+  for(int axis : {0, 1})
+  {
+    SCOPED_TRACE(axis);
+    // The sum of the endpoints loses the 1. The endpoints must still swap exactly.
+    Patch patch(1, 1);
+    patch.rescale(-1.e16, 1.);
+    patch.makeTriviallyTrimmed();
+    patch.reverseOrientation(axis);
+    EXPECT_TRUE(patch.isTriviallyTrimmed(/* tolerance */ 0.));
+
+    // Stress-test reversal on a short interval far from zero.
+    // Near 1.e16, doubles are spaced 2 apart, so both endpoints are exactly representable.
+    // Near their sum, doubles are spaced 4 apart. The exact sum 2.e16 + 10
+    // lies halfway between 2.e16 + 8 and 2.e16 + 12 and rounds to the former
+    // under round-to-nearest-even. Thus (a + b) - t would shift every trim
+    // coordinate on this axis by -2, or 20% of the interval length of 10.
+    constexpr double a = 1.e16;
+    constexpr double b = a + 10;
+    Patch triangle(1, 1);
+    triangle.rescale(a, b);
+
+    // Trim to the triangle u + v <= 0.4 in normalized coordinates.
+    triangle.addTrimmingCurve(Curve::make_linear_segment_nurbs({a, a}, {a + 4, a}));
+    triangle.addTrimmingCurve(Curve::make_linear_segment_nurbs({a + 4, a}, {a, a + 4}));
+    triangle.addTrimmingCurve(Curve::make_linear_segment_nurbs({a, a + 4}, {a, a}));
+    triangle.reverseOrientation(axis);
+    triangle.normalize();
+
+    EXPECT_EQ(axis == 0, triangle.isVisible(0.9, 0.1));
+    EXPECT_EQ(axis == 1, triangle.isVisible(0.1, 0.9));
+    EXPECT_FALSE(triangle.isVisible(0.6, 0.1));
+    EXPECT_FALSE(triangle.isVisible(0.1, 0.6));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, swap_axes)
 {
   const int DIM = 3;

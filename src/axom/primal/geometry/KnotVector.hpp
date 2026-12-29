@@ -22,6 +22,32 @@
 
 namespace axom::primal
 {
+namespace detail
+{
+// Reflect a knot or trimming coordinate about the midpoint of [a, b].
+// Exchange endpoints exactly, even when a + b rounds or overflows.
+template <typename T>
+T reflectParameter(T t, T a, T b)
+{
+  if(t == a)
+  {
+    return b;
+  }
+  if(t == b)
+  {
+    return a;
+  }
+
+  // For like-signed endpoints, subtract first to avoid overflowing a + b.
+  // For opposite signs, add first to avoid overflowing a difference.
+  if(a >= 0)
+  {
+    return a + (b - t);
+  }
+  return b <= 0 ? b - (t - a) : (a + b) - t;
+}
+}  // namespace detail
+
 // Forward declare the templated classes and operator functions
 template <typename T>
 class KnotVector;
@@ -567,18 +593,7 @@ public:
     const T b = getMaxKnot();
     std::reverse(m_knots.data() + first, m_knots.data() + last);
 
-    // Reflect u about the midpoint of [a, b], i.e. a + b - u.
-    // For like-signed endpoints, subtract first to avoid overflowing a + b.
-    // For opposite signs, add first to avoid overflowing a difference.
-    auto reflect = [a, b](T u) -> T {
-      if(a >= 0)
-      {
-        return a + (b - u);
-      }
-      return b <= 0 ? b - (u - a) : (a + b) - u;
-    };
-
-    mapInteriorKnots(reflect);
+    mapInteriorKnots([a, b](T u) { return detail::reflectParameter(u, a, b); });
   }
 
   /*!
