@@ -1372,8 +1372,7 @@ public:
           }
         }
 
-        // By now, the first 2x2 submatrix of dCmat should have
-        //  all the intermediate values needed
+        // By now, the first 2x2 submatrix of dCmat should have all the intermediate values needed
 
         // Compute first order derivatives
         // clang-format off
@@ -1383,7 +1382,7 @@ public:
                                   v * (dCmat(1, 1) - dCmat(0, 1)) );
           Dv[i] = ord_v * ( (1 - u) * (dCmat(0, 1) - dCmat(0, 0)) + 
                                   u * (dCmat(1, 1) - dCmat(1, 0)) );
-          DuDv[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
+          DuDv[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
           eval[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) + (1 - u) * v * dCmat(0, 1) + u * v * dCmat(1, 1);
         }
         else if (end_u == 1 && end_v == 0)
@@ -1632,7 +1631,7 @@ public:
                                   v * (dCmat(1, 1) - dCmat(0, 1)) );
           Dv[i] = ord_v * ( (1 - u) * (dCmat(0, 1) - dCmat(0, 0)) + 
                                   u * (dCmat(1, 1) - dCmat(1, 0)) );
-          DuDv[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
+          DuDv[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
           eval[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) + (1 - u) * v * dCmat(0, 1) + u * v * dCmat(1, 1);
         }
         else if (end_u == 1 && end_v == 0)
@@ -1748,13 +1747,13 @@ public:
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
+    if(ord_u == 0 || ord_v == 0)
+    {
+      return VectorType {};
+    }
+
     if(!isRational())
     {
-      if(ord_u == 0 || ord_v == 0)
-      {
-        return VectorType {};
-      }
-
       VectorType val;
       axom::Array<T, 2> dCmat(ord_u + 1, ord_v + 1);
 
@@ -1814,7 +1813,7 @@ public:
         }
 
         // Each differentiation contributes its order and one forward difference.
-        val[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
+        val[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
       }
 
       return val;

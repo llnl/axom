@@ -1013,19 +1013,64 @@ TEST(primal_bezierpatch, polynomial_mixed_derivative)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_bezierpatch, mixed_derivative_separable_coordinates)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  using VectorType = Patch::VectorType;
+
+  // The x coordinate depends only on v and the y coordinate only on u.
+  const PointType points[] = {{1.0, 0.0, 0.0}, {1.e16, 0.0, 0.0}, {1.0, 1.0, 0.0}, {1.e16, 1.0, 0.0}};
+  const Patch patch(points, 1, 1);
+  constexpr double u = 0.25;
+  constexpr double v = 0.75;
+  const VectorType zero {};
+
+  EXPECT_EQ(zero, patch.dudv(u, v));
+  EXPECT_EQ(zero, patch.dvdu(u, v));
+
+  PointType eval;
+  VectorType du, dv, dudu, dvdv, mixed;
+  patch.evaluateLinearDerivatives(u, v, eval, du, dv, mixed);
+  EXPECT_EQ(zero, mixed);
+  patch.evaluateSecondDerivatives(u, v, eval, du, dv, dudu, dvdv, mixed);
+  EXPECT_EQ(zero, mixed);
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_bezierpatch, mixed_derivative_zero_order)
 {
   using Patch = primal::BezierPatch<double, 3>;
   using PointType = Patch::PointType;
   const PointType points[] = {PointType {0, 0, 0}, PointType {1, 2, 0}, PointType {2, 0, 3}};
-  const Patch constant_u(points, 0, 2);
-  const Patch constant_v(points, 2, 0);
-  const Patch::VectorType zero(0.0);
 
-  for(double t : {0.0, 0.3, 1.0})
+  auto check_zero = [](const Patch& patch) {
+    const Patch::VectorType zero {};
+    for(double t : {0.0, 0.3, 1.0})
+    {
+      SCOPED_TRACE(t);
+      EXPECT_EQ(zero, patch.dudv(t, t));
+      EXPECT_EQ(zero, patch.dvdu(t, t));
+    }
+  };
+
+  for(Patch patch : {Patch(points, 0, 2), Patch(points, 2, 0), Patch(points, 0, 0)})
   {
-    EXPECT_EQ(zero, constant_u.dudv(0.5, t));
-    EXPECT_EQ(zero, constant_v.dudv(t, 0.5));
+    SCOPED_TRACE(::testing::Message()
+                 << "orders " << patch.getOrder_u() << ", " << patch.getOrder_v());
+    check_zero(patch);
+
+    patch.makeRational();
+    double weight = 1.0;
+    for(double& w : patch.getWeights())
+    {
+      w = weight++;
+    }
+    check_zero(patch);
+
+    // The cubed weight underflows in the rational quotient formula.
+    patch.getWeights().fill(1.e-120);
+    check_zero(patch);
   }
 }
 
