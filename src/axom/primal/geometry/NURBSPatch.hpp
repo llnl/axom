@@ -29,6 +29,8 @@
 #include "axom/primal/operators/detail/winding_number_2d_impl.hpp"
 #include "axom/primal/operators/detail/intersect_bezier_impl.hpp"
 
+#include <cmath>
+#include <limits>
 #include <ostream>
 #include <math.h>
 
@@ -1619,13 +1621,14 @@ public:
    *
    * \param [in] scaleFactor Each end of each parameter interval is extended by
    *             (scaleFactor - 1) times the original interval length.
+   *             A factor of one only removes trimming curves if requested.
    * \param [in] removeTrimmingCurves If true, remove all trimming curves
    *             and make the entire expanded patch visible.
    *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
-   * \note By default, existing trimming curves are preserved.
-   *       An untrimmed patch is trimmed to its original parameter domain.
+   * \note For factors greater than one, see expandParameterSpace() for
+   *       endpoint rounding and trimming behavior.
    * 
    * \warning Method becomes numerically unstable for large values of scaleFactor,
    *           or for rational patches with a large range of weights.
@@ -1633,14 +1636,27 @@ public:
   void scaleParameterSpace(double scaleFactor, bool removeTrimmingCurves = false)
   {
     SLIC_ASSERT(scaleFactor >= 1.0);
+    if(scaleFactor == 1.0)
+    {
+      if(removeTrimmingCurves)
+      {
+        makeUntrimmed();
+      }
+      return;
+    }
+
     SLIC_WARNING_IF(scaleFactor > 1.15,
                     "Expanding patch parameter space is numerically unstable "
                     "for large values of scaleFactor.");
 
-    double expansionAmount_u = (getMaxKnot_u() - getMinKnot_u()) * (scaleFactor - 1.0);
-    double expansionAmount_v = (getMaxKnot_v() - getMinKnot_v()) * (scaleFactor - 1.0);
-
-    expandParameterSpace(expansionAmount_u, expansionAmount_v, removeTrimmingCurves);
+    // Keep a positive extension even if the product underflows to zero.
+    auto extension = [scaleFactor](double length) {
+      return axom::utilities::max(length * (scaleFactor - 1.0),
+                                  std::numeric_limits<double>::denorm_min());
+    };
+    expandParameterSpace(extension(getMaxKnot_u() - getMinKnot_u()),
+                         extension(getMaxKnot_v() - getMinKnot_v()),
+                         removeTrimmingCurves);
   }
 
   /*!
@@ -1652,10 +1668,16 @@ public:
    * \param [in] removeTrimmingCurves If true, remove all trimming curves
    *             and make the entire expanded patch visible.
    *
+   * \pre Both expansion amounts must be positive.
+   *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
    * \note By default, existing trimming curves are preserved.
    *       An untrimmed patch is trimmed to its original parameter domain.
+   *
+   * \note If a positive extension rounds away, the endpoint moves to the
+   *       next representable knot in that direction. If any new endpoint
+   *       would be nonfinite, the patch is left unchanged.
    * 
    * \warning Method becomes numerically unstable for values of expansionAmount that are
    *           a large fraction of the existing parameter size, or for rational patches 
@@ -1671,6 +1693,29 @@ public:
                     "Expanding patch parameter space is numerically unstable "
                     "for values of expansionAmount that are a large fraction of "
                     "the patch's length in parameter space.");
+
+    // The old endpoints become interior knots. Each new endpoint must be
+    // distinct from its neighbor to preserve the clamped multiplicity.
+    auto extend = [](T endpoint, double delta) {
+      const T value = static_cast<T>(endpoint + delta);
+      if(value != endpoint)
+      {
+        return value;
+      }
+      constexpr T inf = std::numeric_limits<T>::infinity();
+      return std::nextafter(endpoint, delta < 0 ? -inf : inf);
+    };
+
+    const T new_min_u = extend(getMinKnot_u(), -expansionAmount_u);
+    const T new_max_u = extend(getMaxKnot_u(), expansionAmount_u);
+    const T new_min_v = extend(getMinKnot_v(), -expansionAmount_v);
+    const T new_max_v = extend(getMaxKnot_v(), expansionAmount_v);
+    if(!std::isfinite(new_min_u) || !std::isfinite(new_max_u) || !std::isfinite(new_min_v) ||
+       !std::isfinite(new_max_v))
+    {
+      SLIC_WARNING("Cannot expand the patch beyond the finite knot range.");
+      return;
+    }
 
     if(removeTrimmingCurves)
     {
@@ -1739,11 +1784,12 @@ public:
     const auto numKnots_u = m_knotvec_u.getNumKnots();
     const auto numKnots_v = m_knotvec_v.getNumKnots();
 
-    // Scale the endpoint differences by the degree and the ratio of the
-    // extension to the adjacent knot span. Rational weights may limit each step.
-    const double alpha_min_v = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
-    const double alpha_max_v = deg_v * expansionAmount_v /
-      (m_knotvec_v[numKnots_v - 1] - m_knotvec_v[numKnots_v - deg_v - 2]);
+    // Use the actual signed extension at each end since rounding can differ.
+    // Rational weights may limit each step.
+    const double alpha_min_v =
+      (new_min_v - getMinKnot_v()) / (m_knotvec_v[deg_v + 1] - getMinKnot_v()) * deg_v;
+    const double alpha_max_v =
+      (new_max_v - getMaxKnot_v()) / (getMaxKnot_v() - m_knotvec_v[numKnots_v - deg_v - 2]) * deg_v;
 
     // Add the control points on the v direction
     for(int i = 0; i < n; ++i)
@@ -1812,9 +1858,10 @@ public:
       }
     }
 
-    const double alpha_min_u = deg_u * expansionAmount_u / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
-    const double alpha_max_u = deg_u * expansionAmount_u /
-      (m_knotvec_u[numKnots_u - 1] - m_knotvec_u[numKnots_u - deg_u - 2]);
+    const double alpha_min_u =
+      (new_min_u - getMinKnot_u()) / (m_knotvec_u[deg_u + 1] - getMinKnot_u()) * deg_u;
+    const double alpha_max_u =
+      (new_max_u - getMaxKnot_u()) / (getMaxKnot_u() - m_knotvec_u[numKnots_u - deg_u - 2]) * deg_u;
 
     // Add the control points on the u direction
     //  Note that this method uses values added in the v direction,
@@ -1890,7 +1937,7 @@ public:
     newKnotVec_u.resize(numKnots_u + 2 * m_knotvec_u.getDegree());
     for(int i = 0; i <= deg_u; ++i)
     {
-      newKnotVec_u[i] = m_knotvec_u[0] - expansionAmount_u;
+      newKnotVec_u[i] = new_min_u;
     }
     for(axom::IndexType i = 0; i < numKnots_u - 2; ++i)
     {
@@ -1898,14 +1945,14 @@ public:
     }
     for(int i = 0; i <= deg_u; ++i)
     {
-      newKnotVec_u[i + deg_u + numKnots_u - 1] = m_knotvec_u[numKnots_u - 1] + expansionAmount_u;
+      newKnotVec_u[i + deg_u + numKnots_u - 1] = new_max_u;
     }
 
     // Fix the v knot vector
     newKnotVec_v.resize(numKnots_v + 2 * m_knotvec_v.getDegree());
     for(int i = 0; i <= deg_v; ++i)
     {
-      newKnotVec_v[i] = m_knotvec_v[0] - expansionAmount_v;
+      newKnotVec_v[i] = new_min_v;
     }
     for(axom::IndexType i = 0; i < numKnots_v - 2; ++i)
     {
@@ -1913,7 +1960,7 @@ public:
     }
     for(int i = 0; i <= deg_v; ++i)
     {
-      newKnotVec_v[i + deg_v + numKnots_v - 1] = m_knotvec_v[numKnots_v - 1] + expansionAmount_v;
+      newKnotVec_v[i + deg_v + numKnots_v - 1] = new_max_v;
     }
 
     m_controlPoints = newControlPoints;

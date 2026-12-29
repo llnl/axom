@@ -21,6 +21,9 @@
 
 #include "axom/core/numerics/matvecops.hpp"
 
+#include <cmath>
+#include <limits>
+
 namespace primal = axom::primal;
 
 //------------------------------------------------------------------------------
@@ -1351,6 +1354,85 @@ TEST(primal_nurbspatch, scale_parameter_space_unequal_intervals)
       EXPECT_NEAR(original[i], interior[i], 1e-12);
     }
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, scale_parameter_space_by_one)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  const Patch original(2, 2, 1, 1);
+  Patch patch(original);
+  patch.scaleParameterSpace(1.0);
+  EXPECT_EQ(original, patch);
+
+  patch.makeTriviallyTrimmed();
+  const Patch trimmed(patch);
+  patch.scaleParameterSpace(1.0);
+  EXPECT_EQ(trimmed, patch);
+
+  patch.scaleParameterSpace(1.0, true);
+  EXPECT_EQ(original, patch);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, scale_parameter_space_rounded_endpoints)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(2, 2, 1, 1);
+  for(int i = 0; i < 2; ++i)
+  {
+    for(int j = 0; j < 2; ++j)
+    {
+      patch(i, j) = Patch::PointType {double(i), double(j), 0.0};
+    }
+  }
+
+  // At 2^53 the spacing between doubles changes from 1 to 2.
+  // The requested extension of 0.16 rounds away at all four endpoints.
+  const double a = std::ldexp(1.0, 53);
+  const double b = a + 16.0;
+  patch.rescale_u(a, b);
+  patch.rescale_v(-b, -a);
+  patch.scaleParameterSpace(1.01, true);
+  ASSERT_TRUE(patch.isValidNURBS());
+  EXPECT_EQ(a - 1, patch.getMinKnot_u());
+  EXPECT_EQ(b + 2, patch.getMaxKnot_u());
+  EXPECT_EQ(-b - 2, patch.getMinKnot_v());
+  EXPECT_EQ(-a + 1, patch.getMaxKnot_v());
+
+  // The unit square extends by 1/16 per unit of parameter distance.
+  const auto lower = patch.evaluate(a - 1, -b - 2);
+  const auto upper = patch.evaluate(b + 2, -a + 1);
+  EXPECT_DOUBLE_EQ(-1.0 / 16, lower[0]);
+  EXPECT_DOUBLE_EQ(-2.0 / 16, lower[1]);
+  EXPECT_DOUBLE_EQ(1.0 + 2.0 / 16, upper[0]);
+  EXPECT_DOUBLE_EQ(1.0 + 1.0 / 16, upper[1]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, scale_parameter_space_underflow)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(2, 2, 1, 1);
+  // The requested extension is half the smallest positive double.
+  const double length = std::numeric_limits<double>::min() / 2;
+  patch.rescale_u(0.0, length);
+  patch.scaleParameterSpace(std::nextafter(1.0, 2.0), true);
+  ASSERT_TRUE(patch.isValidNURBS());
+  EXPECT_EQ(-std::numeric_limits<double>::denorm_min(), patch.getMinKnot_u());
+  EXPECT_EQ(std::nextafter(length, 1.0), patch.getMaxKnot_u());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, expand_parameter_space_at_finite_limit)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch patch(2, 2, 1, 1);
+  patch.rescale_u(0.0, std::numeric_limits<double>::max());
+  patch.makeTriviallyTrimmed();
+  const Patch original(patch);
+  patch.expandParameterSpace(0.05, 0.05, true);
+  EXPECT_EQ(original, patch);
 }
 
 //------------------------------------------------------------------------------
