@@ -20,9 +20,7 @@
 
 #include "axom/slic/interface/slic.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 
 /*! 
@@ -107,5 +105,4 @@ T curvatureDerivative(const VectorType& D1, const VectorType& D2, const VectorTy
   }
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal

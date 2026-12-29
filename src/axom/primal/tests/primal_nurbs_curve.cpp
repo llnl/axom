@@ -66,6 +66,7 @@ TEST(primal_nurbscurve, is_linear_predicate)
     c.setWeight(1, 2.0);
     c.setWeight(2, 0.5);
     EXPECT_TRUE(c.isLinear(tol));
+    EXPECT_TRUE(c.isLinear(tol, true));
   }
 
   // Strict mode requires a uniform control-point distribution along the endpoint segment
@@ -94,6 +95,33 @@ TEST(primal_nurbscurve, is_linear_predicate)
     c[2] = PointType {1.0, 0.0};
     EXPECT_TRUE(c.isLinear(tol, /*useStrictLinear=*/false));
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, is_linear_strict_checks_control_point_spacing)
+{
+  using PointType = primal::Point<double, 2>;
+  const PointType data[] = {PointType {0., 0.}, PointType {0.5, 0.}, PointType {1., 0.}};
+  primal::NURBSCurve<double, 2> curve(data, 3, 2);
+
+  // Inserting a knot preserves C(t) = (t, 0) but changes the control point spacing.
+  curve.insertKnot(0.5);
+  ASSERT_EQ(4, curve.getNumControlPoints());
+  EXPECT_EQ(0.25, curve[1][0]);
+  EXPECT_EQ(0.75, curve[2][0]);
+  EXPECT_TRUE(curve.isLinear());
+  EXPECT_FALSE(curve.isLinear(1e-8, true));
+  for(double t : {0.0, 0.125, 0.25, 0.5, 0.875, 1.0})
+  {
+    EXPECT_NEAR(t, curve.evaluate(t)[0], 1e-15);
+  }
+
+  // Conversely, evenly spaced control points can give a nonuniform speed.
+  curve[1][0] = 1. / 3.;
+  curve[2][0] = 2. / 3.;
+  EXPECT_TRUE(curve.isLinear());
+  EXPECT_TRUE(curve.isLinear(1e-8, true));
+  EXPECT_GT(curve.evaluate(0.25)[0], 0.25);
 }
 
 //------------------------------------------------------------------------------
@@ -799,6 +827,38 @@ TEST(primal_nurbscurve, knot_insertion)
       EXPECT_NEAR(p[i], p_knots[i], 1e-13);
     }
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, insert_knot_return_value)
+{
+  using PointType = primal::Point<double, 2>;
+  const PointType data[] = {PointType {0., 0.},
+                            PointType {1., 1.},
+                            PointType {2., 0.},
+                            PointType {3., 1.}};
+  // The initial knots are {0, 0, 0, 0.5, 1, 1, 1}.
+  primal::NURBSCurve<double, 2> curve(data, 4, 2);
+
+  EXPECT_EQ(3, curve.insertKnot(0.25));
+  EXPECT_EQ(0.25, curve.getKnot(3));
+
+  // The span starts at the last copy of 0.5, even when insertion is a no-op.
+  EXPECT_EQ(4, curve.insertKnot(0.5));
+  EXPECT_EQ(8, curve.getNumKnots());
+  EXPECT_EQ(5, curve.insertKnot(0.5, 2));
+  EXPECT_EQ(0.5, curve.getKnot(4));
+  EXPECT_EQ(0.5, curve.getKnot(5));
+  EXPECT_EQ(5, curve.insertKnot(0.5));
+  EXPECT_EQ(9, curve.getNumKnots());
+
+  // The endpoints select the first and last nonempty spans.
+  EXPECT_EQ(2, curve.insertKnot(0.0));
+  EXPECT_EQ(0.0, curve.getKnot(2));
+  const auto last = curve.getNumControlPoints() - 1;
+  EXPECT_EQ(last, curve.insertKnot(1.0));
+  EXPECT_EQ(0.5, curve.getKnot(last));
+  EXPECT_EQ(9, curve.getNumKnots());
 }
 
 //------------------------------------------------------------------------------

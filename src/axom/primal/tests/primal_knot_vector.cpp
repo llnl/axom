@@ -149,6 +149,14 @@ TEST(primal_knotvector, set_degree)
   EXPECT_EQ(5, kvector.getDegree());
   EXPECT_EQ(12, kvector.getNumKnots());
 
+  // Increasing the degree resets to a single span even if fewer points are needed.
+  kvector.setDegree(2);
+  EXPECT_EQ(6, kvector.getNumControlPoints());
+  EXPECT_EQ(4, kvector.getNumKnotSpans());
+  kvector.setDegree(3);
+  EXPECT_EQ(4, kvector.getNumControlPoints());
+  EXPECT_EQ(1, kvector.getNumKnotSpans());
+
   // Reset everything
   kvector.clear();
   EXPECT_EQ(-1, kvector.getDegree());

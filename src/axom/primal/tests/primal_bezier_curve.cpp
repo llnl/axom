@@ -871,6 +871,38 @@ TEST(primal_beziercurve, isLinear)
   }
 }
 
+//------------------------------------------------------------------------------
+TEST(primal_beziercurve, isLinear_squared_tolerance_per_point)
+{
+  using PointType = primal::Point<double, 2>;
+  using BezierCurveType = primal::BezierCurve<double, 2>;
+
+  // Each interior point is exactly at the squared tolerance in both modes.
+  // Summing the squared distances would give three times the tolerance.
+  constexpr double height = 0.125;
+  constexpr double tol = height * height;
+  const PointType data[] = {PointType {0., 0.},
+                            PointType {1., height},
+                            PointType {2., height},
+                            PointType {3., height},
+                            PointType {4., 0.}};
+  BezierCurveType curve(data, 4);
+  EXPECT_TRUE(curve.isLinear(tol));
+  EXPECT_TRUE(curve.isLinear(tol, true));
+
+  const primal::Segment<double, 2> segment(data[0], data[4]);
+  for(double t : {0.1, 0.3, 0.5, 0.7, 0.9})
+  {
+    EXPECT_LE(primal::squared_distance(curve.evaluate(t), segment), tol);
+  }
+
+  // One point beyond the tolerance suffices to reject the curve.
+  curve[2][1] = 2 * height;
+  EXPECT_FALSE(curve.isLinear(tol));
+  EXPECT_FALSE(curve.isLinear(tol, true));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_beziercurve, reverseOrientation)
 {
   SLIC_INFO("Testing reverseOrientation() on Bezier curves");

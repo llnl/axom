@@ -34,9 +34,7 @@
 
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -4718,8 +4716,7 @@ std::ostream& operator<<(std::ostream& os, const NURBSPatch<T, NDIMS>& nPatch)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::NURBSPatch using fmt
 template <typename T, int NDIMS>

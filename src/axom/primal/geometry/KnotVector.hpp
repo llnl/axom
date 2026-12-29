@@ -63,15 +63,9 @@ public:
   /**
    * \name Constructors for KnotVector
    *  
-   * The KnotVector class provides constructors that allow initialization from a user-supplied array of knots
-   * and a specified degree and enforces several conditions to ensure validity: 
-   * - the degree must be at least -1
-   * - the knot array must contain at least \a (degree + 1) elements, 
-   * - if the knot array is not empty, its data pointer must not be nullptr.
-   * 
-   * These checks guarantee that the constructed KnotVector adheres to the requirements for B-Spline/NURBS curves,
-   * such as monotonicity, clamped ends, and appropriate internal knot multiplicity. The isValid() method is used
-   * to verify that the resulting instance meets all necessary criteria for a valid knot span.
+   * Constructors that take a knot array assert isValid() by default.
+   * To validate potentially invalid input yourself, pass SkipValidityChecks
+   * and call isValid() on the resulting knot vector.
    */
 
   /*!
@@ -233,12 +227,11 @@ public:
   /*!
    * \brief Reset the knot vector for the given degree
    *
-   * \param [in] degree The target degree
-   * 
-   * If the target degree is greater than the current degree, the knot vector
-   *  must be expanded to remain valid (clamped)
-   * 
-   * \warning This method will always replace existing knot values
+   * \param [in] degree The nonnegative target degree
+   *
+   * \warning This replaces all knots with a uniform knot vector on [0, 1].
+   *          Increasing the degree creates a single span requiring \a degree + 1 control points.
+   *          Otherwise the implied control point count stays the same.
    */
   void setDegree(int degree)
   {
@@ -281,7 +274,7 @@ public:
    * 
    *  \param [in] verbose When true, emits a warning message describing the first failing check.
    * 
-   *  \note Only the *first* validation error is reported when \a verbose is true.
+   *  \note Only the first validation error is reported when \a verbose is true.
    *        Fix that error and call \a isValid(true) again to discover subsequent errors.
    * 
    *  \return true if the knot vector satisfies all validity conditions, false otherwise
@@ -458,11 +451,12 @@ public:
   const T& operator[](axom::IndexType i) const { return m_knots[i]; }
 
   /*!
-   * \brief Setter for the knot vector
+   * \brief Access a knot by mutable reference
    *
    * \param [in] i The vector index
    * 
-   * \pre Assumes that the knot vector will remain valid after the change
+   * \pre The knot vector must be valid when this accessor is called.
+   * \note The caller must preserve validity. Writes through the returned reference are unchecked.
    * 
    * \return A reference to the knot value at index i
    */
@@ -685,7 +679,7 @@ public:
     return (t >= getMinKnot() - EPS) && (t <= getMaxKnot() + EPS);
   }
 
-  /// \brief Checks if given parameter is *interior* to knot span (to a tolerance)
+  /// \brief Check whether t lies strictly between the endpoints, with no tolerance.
   bool isValidInteriorParameter(T t) const { return (t > getMinKnot()) && (t < getMaxKnot()); }
 
   ///@}
@@ -830,8 +824,8 @@ public:
    * 
    * \param [in] t The parameter value
    * 
-   * \pre Assumes that the input t is within the knot vector (up to a tolerance)
-   * 
+   * \pre \a t lies in the closed knot domain.
+   *
    * \return An array of the `m_deg + 1` non-zero basis functions evaluated at t
    */
   axom::Array<T> calculateBasisFunctions(T t) const
@@ -847,11 +841,12 @@ public:
    * \param [in] t The parameter value
    * \param [in] n The number of derivatives to compute
    * 
-   * Implementation adapted from Algorithm A2.2 on page 70 of "The NURBS Book".
+   * Implementation adapted from Algorithm A2.3 of "The NURBS Book" (2nd edition).
    *
    * \pre Assumes that the input t is within the provided knot span
    * 
-   * \return An array of the `n + 1` derivatives evaluated at t
+   * \return Basis function values in row zero and derivatives of orders 1 through \a n
+   *         in the corresponding rows.
    */
   axom::Array<axom::Array<T>> derivativeBasisFunctionsBySpan(axom::IndexType span, T t, int n) const
   {
@@ -1029,6 +1024,7 @@ public:
   /*!
    * \brief Evaluates the NURBS basis functions and derivatives using a caller-supplied workspace
    *
+   * \pre The span contains \a t and \a n is between zero and the degree, inclusive.
    * \note This overload avoids per-call dynamic allocations by reusing memory in \a workspace.
    * \warning The returned views are only valid until \a workspace is reused.
    */
@@ -1231,9 +1227,9 @@ public:
    * \param [in] t The parameter value
    * \param [in] n The number of derivatives to compute
    * 
-   * \pre Assumes that the input t is within the knot vector (up to a tolerance)
-   * 
-   * \return An array of the `n + 1` derivatives evaluated at t
+   * \pre \a t lies in the closed knot domain.
+   *
+   * \return Basis function values in row zero and derivatives of orders 1 through \a n in the corresponding rows.
    */
   axom::Array<axom::Array<T>> derivativeBasisFunctions(T t, int n) const
   {

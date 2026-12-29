@@ -26,9 +26,7 @@
 
 #include <ostream>
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -2214,5 +2212,4 @@ std::ostream& operator<<(std::ostream& os, const BezierPatch<T, NDIMS>& bPatch)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal

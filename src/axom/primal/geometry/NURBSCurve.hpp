@@ -361,8 +361,8 @@ public:
   /*!
    * \brief Construct a multi-span, rational, degree 2 NURBS curve from the angles of a circular arc
    *
-   * \param [in] theta_0 The starting angle of the arc
-   * \param [in] theta_1 The ending angle of the arc
+   * \param [in] theta_0 The starting angle of the arc in radians
+   * \param [in] theta_1 The ending angle of the arc in radians
    * \param [in] u, v The center of the 2D circle
    * \param [in] radius The radius of the circle
    * 
@@ -372,7 +372,8 @@ public:
    * \note The arc is assumed to be counter-clockwise, unless \p theta_1 < \p theta_0,
    *   in which case the arc is clockwise.
    *        
-   * \pre Requires a 2D NURBS curve, and the arc is less than a full circle
+   * \pre The curve is 2D and the angles differ by at most 2 pi radians.
+   * \return The circular arc, or an empty curve if the angles are equal.
    */
   static NURBSCurve make_circular_arc_nurbs(T theta_0, T theta_1, T u, T v, T radius)
   {
@@ -519,13 +520,13 @@ public:
   axom::IndexType getNumControlPoints() const { return m_controlPoints.size(); }
 
   /*!
-   * \brief Set the number control points
+   * \brief Resize the control point array and, for rational curves, the weight array.
    *
    * \param [in] npts The target number of control points
    * 
-   * \warning This method does NOT change the existing control points, 
-   *  i.e. does not perform degree elevation/reduction. 
-   *  Will replace existing knot vector with a uniform one.
+   * \pre \a npts exceeds the curve degree.
+   * \warning This replaces the knot vector with a uniform one on [0, 1].
+   *          The caller must initialize any new control points and weights.
    */
   void setNumControlPoints(axom::IndexType npts)
   {
@@ -683,18 +684,16 @@ public:
   }
 
   /*!
-   * \brief Predicate to check if the NURBS curve is approximately linear
+   * \brief Check whether the control points lie near the segment joining the endpoints.
    *
-   * This function checks if the interior control points of the NURBSCurve
-   * are approximately on the line segment defined by its two endpoints.
+   * \param [in] tol Maximum squared distance for each interior control point.
+   * \param [in] useStrictLinear If true, measure the distance to the corresponding
+   *   evenly spaced point on the segment. Otherwise, use the nearest point on the segment.
    *
-   * \param [in] tol Threshold for squared distance
-   * \param [in] useStrictLinear If true, checks that the control points are
-   *   evenly spaced along the endpoint segment (in addition to being near the
-   *   segment). This is a stronger condition and may return false for curves
-   *   that are geometrically linear but have a non-uniform control-point
-   *   distribution along the segment.
-   * \return True if curve is near-linear
+   * \return True if every interior control point satisfies the tolerance.
+   *
+   * \note Both modes ignore knots and weights. Even spacing of the control points
+   *       is neither necessary nor sufficient for constant speed along the segment.
    */
   bool isLinear(double tol = 1e-8, bool useStrictLinear = false) const
   {
@@ -837,7 +836,7 @@ public:
    * \brief Insert a knot with given multiplicity
    *
    * \param [in] t The parameter value of the knot to insert
-   * \param [in] target_multiplicity The multiplicity of the knot to insert
+   * \param [in] target_multiplicity Requested total multiplicity of the knot (must be positive)
    * 
    * Algorithm A5.1 on p. 151 of "The NURBS Book"
    * 
@@ -848,7 +847,9 @@ public:
    * 
    * \note If t is outside the knot span up to this tolerance, it is clamped to the span
    * 
-   * \return The span index of \a t after insertion.
+   * \return The span index after clamping and insertion, even if no knot was added.
+   *         This is the last index with knot value \a t, except at the upper endpoint,
+   *         where it is the last index below that endpoint (getNumControlPoints() - 1).
    */
   axom::IndexType insertKnot(T t, int target_multiplicity = 1)
   {
@@ -1252,18 +1253,22 @@ public:
   /*!
    * \brief Splits a NURBS curve into two curves at a given parameter value
    *
-   * \param [in] t parameter value at which to evaluate
+   * \param [in] t Parameter value at which to split the curve
    * \param [out] n1 First output NURBS curve
    * \param [out] n2 Second output NURBS curve
-   * \param [in] normalizeParameters Whether to normalize the output curves
+   * \param [in] normalizeParameters Whether to rescale each child's domain to [0, 1]
    * 
    * \note Splitting inside a degree-zero span gives both children the same value at the split.
    *       At a jump, \a n1 ends at the left limit and \a n2 starts at the original curve's
    *       right-hand value at \a t.
    *
-   * \pre Requires \a t in the strict interior of the span of the knots
-   * 
-   * \return True if and only if the curve was split (i.e., t is in the knot span)
+   * \pre \a t must lie strictly between getMinKnot() and getMaxKnot().
+   *
+   * \return True if the curve was split.
+   *         With assertions disabled, a parameter at or beyond either endpoint returns false.
+   *         At or below the minimum, \a n1 is empty.
+   *         At or above the maximum, \a n2 is empty.
+   *         In either case the other child represents the entire curve.
    */
   bool split(T t,
              NURBSCurve<T, NDIMS>& n1,
