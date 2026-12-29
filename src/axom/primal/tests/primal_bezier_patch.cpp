@@ -955,7 +955,7 @@ TEST(primal_bezierpatch, polynomial_mixed_derivative)
   using VectorType = Patch::VectorType;
 
   const double params[] = {0.0, 0.3, 0.5, 0.6, 1.0};
-  for(int p = 1; p <= 3; ++p)    // tests orders 1 to 3 in p
+  for(int p = 1; p <= 3; ++p)  // tests orders 1 to 3 in p
   {
     for(int q = 1; q <= 3; ++q)  // ... and orders 1 to 3 in q
     {

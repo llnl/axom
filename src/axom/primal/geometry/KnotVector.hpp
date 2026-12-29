@@ -46,6 +46,16 @@ T reflectParameter(T t, T a, T b)
   }
   return b <= 0 ? b - (t - a) : (a + b) - t;
 }
+
+// Map a knot or trimming coordinate from [lo, hi] to [a, b].
+template <typename T>
+T rescaleParameter(T u, T lo, T hi, T a, T b)
+{
+  // Halve the coordinates if the length of the original interval overflows.
+  const T span = hi - lo;
+  const T t = std::isfinite(span) ? (u - lo) / span : (u / 2 - lo / 2) / (hi / 2 - lo / 2);
+  return axom::utilities::lerp(a, b, t);
+}
 }  // namespace detail
 
 // Forward declare the templated classes and operator functions
@@ -565,12 +575,7 @@ public:
       m_knots[m_knots.size() - 1 - i] = b;
     }
 
-    const T span = hi - lo;
-    mapInteriorKnots([=](T u) {
-      // Halve the coordinates if the length of the original interval overflows.
-      const T t = std::isfinite(span) ? (u - lo) / span : (u / 2 - lo / 2) / (hi / 2 - lo / 2);
-      return axom::utilities::lerp(a, b, t);
-    });
+    mapInteriorKnots([=](T u) { return detail::rescaleParameter(u, lo, hi, a, b); });
   }
 
   /*!

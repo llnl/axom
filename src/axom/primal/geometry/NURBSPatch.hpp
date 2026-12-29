@@ -1399,8 +1399,7 @@ public:
       }
     }
 
-    m_knotvec_u.reverse();
-    reflectTrimmingCurves(0);
+    transformKnotsAndTrims(0, KnotTransform::Reverse);
   }
 
   /// \brief Reverses the order of the control points, weights, and knots on the second axis
@@ -1425,8 +1424,7 @@ public:
       }
     }
 
-    m_knotvec_v.reverse();
-    reflectTrimmingCurves(1);
+    transformKnotsAndTrims(1, KnotTransform::Reverse);
   }
 
   /*!
@@ -1480,42 +1478,19 @@ public:
   }
 
   /// \brief Normalize the knot vectors to the span [0, 1]
-  void normalize()
-  {
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), 0.0, 1.0);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), 0.0, 1.0);
-
-    m_knotvec_u.normalize();
-    m_knotvec_v.normalize();
-  }
+  void normalize() { rescale(T {0}, T {1}); }
 
   /// \brief Normalize the knot vector in u to the span [0, 1]
-  void normalize_u()
-  {
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), 0.0, 1.0);
-
-    m_knotvec_u.normalize();
-  }
+  void normalize_u() { rescale_u(T {0}, T {1}); }
 
   /// \brief Normalize the knot vector in v to the span [0, 1]
-  void normalize_v()
-  {
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), 0.0, 1.0);
-
-    m_knotvec_v.normalize();
-  }
+  void normalize_v() { rescale_v(T {0}, T {1}); }
 
   /// \brief Normalize to the span [0, N] x [0, M] where N and M are the number of spans in u and v
   void normalizeBySpan()
   {
-    const T n = static_cast<T>(m_knotvec_u.getNumKnotSpans());
-    const T m = static_cast<T>(m_knotvec_v.getNumKnotSpans());
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), T {0}, n);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), T {0}, m);
-
-    m_knotvec_u.rescale(T {0}, n);
-    m_knotvec_v.rescale(T {0}, m);
+    rescale_u(T {0}, static_cast<T>(m_knotvec_u.getNumKnotSpans()));
+    rescale_v(T {0}, static_cast<T>(m_knotvec_v.getNumKnotSpans()));
   }
 
   /*!
@@ -1528,13 +1503,8 @@ public:
    */
   void rescale(T a, T b)
   {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), a, b);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), a, b);
-
-    m_knotvec_u.rescale(a, b);
-    m_knotvec_v.rescale(a, b);
+    rescale_u(a, b);
+    rescale_v(a, b);
   }
 
   /*!
@@ -1545,14 +1515,7 @@ public:
    * 
    * \pre Requires a < b
    */
-  void rescale_u(T a, T b)
-  {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), a, b);
-
-    m_knotvec_u.rescale(a, b);
-  }
+  void rescale_u(T a, T b) { transformKnotsAndTrims(0, KnotTransform::Rescale, a, b); }
 
   /*!
    * \brief Rescale the knot vector in v to the span of [a, b]
@@ -1562,14 +1525,7 @@ public:
    * 
    * \pre Requires a < b
    */
-  void rescale_v(T a, T b)
-  {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), a, b);
-
-    m_knotvec_v.rescale(a, b);
-  }
+  void rescale_v(T a, T b) { transformKnotsAndTrims(1, KnotTransform::Rescale, a, b); }
 
   /// \brief Function to check if the u parameter is within the knot span
   bool isValidParameter_u(T u, T EPS = 1e-8) const
@@ -4334,51 +4290,59 @@ public:
   }
 
 private:
-  // Reflect the trim control points with the knots, then reverse each curve
-  // to preserve the orientation of the trimming loops in parameter space.
-  void reflectTrimmingCurves(int axis)
+  enum class KnotTransform
   {
-    const auto& knots = axis == 0 ? m_knotvec_u : m_knotvec_v;
-    const T a = knots.getMinKnot();
-    const T b = knots.getMaxKnot();
+    Reverse,
+    Rescale
+  };
+
+  // Reverse the current domain or rescale it to [a, b] along one axis.
+  void transformKnotsAndTrims(int axis, KnotTransform op, T a = 0, T b = 1)
+  {
+    SLIC_ASSERT_MSG(axis == 0 || axis == 1, "Axis must be 0 (u) or 1 (v)");
+    auto& knots = axis == 0 ? m_knotvec_u : m_knotvec_v;
+    const T lo = knots.getMinKnot();
+    const T hi = knots.getMaxKnot();
+    const bool reverse = op == KnotTransform::Reverse;
+
+    // Only trimmed patches with interior knots need the original knot indices.
+    const bool track_interior =
+      !m_trimmingCurves.empty() && knots.getNumKnots() > 2 * (knots.getDegree() + 1);
+    const KnotVectorType original = track_interior ? knots : KnotVectorType {};
+    if(reverse)
+    {
+      knots.reverse();
+    }
+    else
+    {
+      knots.rescale(a, b);
+    }
+
+    auto map_coordinate = [&](T t) {
+      // Rounding can force distinct knots apart. An exact match must follow
+      // the final knot, including any adjustment made to preserve its span.
+      if(track_interior && original.isValidInteriorParameter(t))
+      {
+        const auto i = original.findSpan(t);
+        if(original[i] == t)
+        {
+          return knots[reverse ? knots.getNumKnots() - 1 - i : i];
+        }
+      }
+      return reverse ? detail::reflectParameter(t, lo, hi)
+                     : detail::rescaleParameter(t, lo, hi, a, b);
+    };
+
     for(auto& curve : m_trimmingCurves)
     {
       for(auto& pt : curve.getControlPoints())
       {
-        pt[axis] = detail::reflectParameter(pt[axis], a, b);
+        pt[axis] = map_coordinate(pt[axis]);
       }
-      curve.reverseOrientation();
-    }
-  }
-
-  /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in x
-  /// \warning Does not check that the resulting curves are valid
-  void rescaleTrimmingCurves_u(T a, T b, T c, T d)
-  {
-    SLIC_ASSERT(a < b);
-    SLIC_ASSERT(c < d);
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
+      if(reverse)
       {
-        curve[i][0] = c + (d - c) * (curve[i][0] - a) / (b - a);
-      }
-    }
-  }
-
-  /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in y
-  /// \warning Does not check that the resulting curves are valid
-  void rescaleTrimmingCurves_v(T a, T b, T c, T d)
-  {
-    SLIC_ASSERT(a < b);
-    SLIC_ASSERT(c < d);
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][1] = c + (d - c) * (curve[i][1] - a) / (b - a);
+        // Preserve the orientation of the trimming loop in parameter space.
+        curve.reverseOrientation();
       }
     }
   }

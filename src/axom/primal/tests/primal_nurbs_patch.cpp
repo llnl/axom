@@ -2264,6 +2264,97 @@ TEST(primal_nurbspatch, reverse_orientation_trimming_curves)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, trim_alignment_after_knot_collisions)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+
+  // Each span of this piecewise bilinear strip has unit width in x.
+  // Trim at the second interior knot, so the right edge is always at x = 2.
+  auto make_strip = [](const axom::Array<double>& knots) {
+    Patch patch(4, 2, 1, 1);
+    patch.getKnots_u() = Patch::KnotVectorType(knots, 1);
+    for(int i = 0; i < 4; ++i)
+    {
+      patch(i, 0) = Patch::PointType {double(i), 0., 0.};
+      patch(i, 1) = Patch::PointType {double(i), 1., 0.};
+    }
+
+    const double left = knots[0];
+    const double right = knots[3];
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({left, 0.}, {right, 0.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({right, 0.}, {right, 1.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({right, 1.}, {left, 1.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({left, 1.}, {left, 0.}));
+    return patch;
+  };
+
+  auto check_edge = [](const Patch& patch, const char* operation) {
+    SCOPED_TRACE(operation);
+    ASSERT_TRUE(patch.isValidNURBS());
+    for(const auto& uv : patch.getTrimmingCurve(1).getControlPoints())
+    {
+      EXPECT_EQ(2., patch.evaluate(uv[0], uv[1])[0]);
+    }
+  };
+
+  for(int axis : {0, 1})
+  {
+    SCOPED_TRACE(axis);
+    // Near 1.e16 doubles are spaced 2 apart. Reflecting 4 and 5 gives the
+    // same rounded value, so the knot for 5 must move down one more step.
+    Patch reversed = make_strip({2., 2., 4., 5., 1.e16, 1.e16});
+    // Subtracting -1.e16 from either 0 or 1 rounds to 1.e16. The second
+    // knot must move one step above the midpoint of the new interval.
+    Patch scaled = make_strip({-1.e16, -1.e16, 0., 1., 1.e16, 1.e16});
+    if(axis == 1)
+    {
+      reversed.swapAxes();
+      scaled.swapAxes();
+    }
+
+    reversed.reverseOrientation(axis);
+    check_edge(reversed, "reverse");
+    reversed.reverseOrientation(axis);
+    check_edge(reversed, "reverse twice");
+
+    Patch normalized = scaled;
+    normalized.normalize();
+    check_edge(normalized, "normalize");
+
+    Patch by_span = scaled;
+    by_span.normalizeBySpan();
+    check_edge(by_span, "normalize by span");
+
+    scaled.rescale(0., 2.);
+    check_edge(scaled, "rescale");
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, trim_coordinates_off_knots)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+
+  // The trim extends outside the patch and ends one step past the knot at u = 0.5.
+  // Neither end should be snapped to a knot.
+  Patch patch(3, 2, 1, 1);
+  const double t = std::nextafter(0.5, 1.);
+  patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({-1., 0.}, {t, 0.}));
+  patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({t, 0.}, {t, 1.}));
+  patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({t, 1.}, {-1., 0.}));
+
+  patch.rescale_u(0., 2.);
+  EXPECT_EQ(-2., patch.getTrimmingCurve(0).getInitPoint()[0]);
+  EXPECT_EQ(2. * t, patch.getTrimmingCurve(0).getEndPoint()[0]);
+
+  patch.reverseOrientation_u();
+  EXPECT_EQ(2. - 2. * t, patch.getTrimmingCurve(0).getInitPoint()[0]);
+  EXPECT_EQ(4., patch.getTrimmingCurve(0).getEndPoint()[0]);
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, swap_axes)
 {
   const int DIM = 3;
