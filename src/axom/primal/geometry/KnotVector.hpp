@@ -554,23 +554,30 @@ public:
    * \pre The interval [a, b] must have a < b and enough representable values for all distinct knots.
    * \note Knots that round to the same value are separated using adjacent representable values,
    *       preserving span counts and multiplicities.
+   *       Rescaling to the current endpoints leaves the knots unchanged.
+   *
+   * \return True if any knot was moved from its affinely mapped value to keep the spans distinct
    */
-  void rescale(T a, T b)
+  bool rescale(T a, T b)
   {
     SLIC_ASSERT(a < b);
 
     // Empty or undersized vectors have no pair of clamped endpoints.
     if(m_deg < 0 || m_knots.size() / 2 <= m_deg)
     {
-      return;
+      return false;
     }
 
     const T lo = getMinKnot();
     const T hi = getMaxKnot();
+    if(lo == a && hi == b)
+    {
+      return false;
+    }
     if(!(lo < hi))
     {
       m_knots.fill(a);
-      return;
+      return false;
     }
 
     // Set the clamped endpoints exactly, independent of interpolation roundoff.
@@ -580,7 +587,7 @@ public:
       m_knots[m_knots.size() - 1 - i] = b;
     }
 
-    mapInteriorKnots([=](T u) { return detail::rescaleParameter(u, lo, hi, a, b); });
+    return mapInteriorKnots([=](T u) { return detail::rescaleParameter(u, lo, hi, a, b); });
   }
 
   /*!
@@ -589,21 +596,23 @@ public:
    * Distinct knots that round to the same value are separated using adjacent representable values.
    * This preserves span counts and knot multiplicities,
    * but reversing twice may not recover the original interior knots exactly.
+   *
+   * \return True if any knot was moved from its reflected value to keep the spans distinct
    */
-  void reverse()
+  bool reverse()
   {
     const axom::IndexType first = m_deg + 1;
     const auto last = m_knots.size() - first;
     if(first >= last)
     {
-      return;
+      return false;
     }
 
     const T a = getMinKnot();
     const T b = getMaxKnot();
     std::reverse(m_knots.data() + first, m_knots.data() + last);
 
-    mapInteriorKnots([a, b](T u) { return detail::reflectParameter(u, a, b); });
+    return mapInteriorKnots([a, b](T u) { return detail::reflectParameter(u, a, b); });
   }
 
   /*!
@@ -1347,8 +1356,9 @@ private:
   // Map each distinct interior knot once, preserving its multiplicity.
   // The caller sets the endpoints and orders the knots so their mapped
   // values increase before rounding.
+  // Returns true if any knot was moved from its mapped value to keep the spans distinct.
   template <typename Transform>
-  void mapInteriorKnots(Transform transform)
+  bool mapInteriorKnots(Transform transform)
   {
     const axom::IndexType first = m_deg + 1;
     const auto last = m_knots.size() - first;
@@ -1380,6 +1390,7 @@ private:
     };
 
     // Move a colliding knot just past its predecessor if there is room.
+    bool separated = false;
     for(auto i = first; i < last;)
     {
       const T knot = m_knots[i];
@@ -1388,11 +1399,12 @@ private:
       if(value <= previous)
       {
         value = std::nextafter(previous, b);
+        separated = true;
       }
       if(value >= b)
       {
         pack_knots_below_max(i);
-        return;
+        return true;
       }
 
       do
@@ -1400,6 +1412,7 @@ private:
         m_knots[i++] = value;
       } while(i < last && m_knots[i] == knot);
     }
+    return separated;
   }
 
   int m_deg;

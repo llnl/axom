@@ -1364,6 +1364,11 @@ public:
    * surface in physical space and reverses the patch's normal vectors.
    * 
    * \param [in] axis orientation of patch. 0 to reverse in u, 1 for reverse in v
+   *
+   * \note If rounding forces distinct knots apart, trimming curve control points are
+   *       mapped through the resulting piecewise linear knot map. Each coordinate stays
+   *       within its original knot span, but a span narrowed to a few representable
+   *       values cannot preserve coordinates inside it.
    */
   void reverseOrientation(int axis)
   {
@@ -1500,6 +1505,11 @@ public:
    * \param [in] b The upper bound of the new knot vector
    * 
    * \pre Requires a < b
+   * \note Rescaling to the current endpoints leaves the patch unchanged.
+   * \note If rounding forces distinct knots apart, trimming curve control points are
+   *       mapped through the resulting piecewise linear knot map. Each coordinate stays
+   *       within its original knot span, but a span narrowed to a few representable
+   *       values cannot preserve coordinates inside it.
    */
   void rescale(T a, T b)
   {
@@ -4304,30 +4314,29 @@ private:
     const T lo = knots.getMinKnot();
     const T hi = knots.getMaxKnot();
     const bool reverse = op == KnotTransform::Reverse;
+    if(!reverse && lo == a && hi == b)
+    {
+      return;
+    }
 
-    // Only trimmed patches with interior knots need the original knot indices.
+    // Only trimmed patches with interior knots can need the original knots.
     const bool track_interior =
       !m_trimmingCurves.empty() && knots.getNumKnots() > 2 * (knots.getDegree() + 1);
     const KnotVectorType original = track_interior ? knots : KnotVectorType {};
-    if(reverse)
-    {
-      knots.reverse();
-    }
-    else
-    {
-      knots.rescale(a, b);
-    }
+    const bool separated = reverse ? knots.reverse() : knots.rescale(a, b);
+    const KnotVectorType& final_knots = knots;
+    const axom::IndexType last = final_knots.getNumKnots() - 1;
 
     auto map_coordinate = [&](T t) {
-      // Rounding can force distinct knots apart. An exact match must follow
-      // the final knot, including any adjustment made to preserve its span.
-      if(track_interior && original.isValidInteriorParameter(t))
+      // If rounding forced knots apart, the knot map is no longer affine.
+      // Map each interior coordinate from its original span onto the final span,
+      // so trims stay aligned with the knots that bound them.
+      if(separated && original.isValidInteriorParameter(t))
       {
         const auto i = original.findSpan(t);
-        if(original[i] == t)
-        {
-          return knots[reverse ? knots.getNumKnots() - 1 - i : i];
-        }
+        const T start = final_knots[reverse ? last - i : i];
+        const T end = final_knots[reverse ? last - i - 1 : i + 1];
+        return detail::rescaleParameter(t, original[i], original[i + 1], start, end);
       }
       return reverse ? detail::reflectParameter(t, lo, hi)
                      : detail::rescaleParameter(t, lo, hi, a, b);

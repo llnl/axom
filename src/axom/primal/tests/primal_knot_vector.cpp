@@ -280,6 +280,24 @@ TEST(primal_knotvector, normalize)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_to_current_endpoints)
+{
+  // Mapping the interior knot through [0, 1] underflows to zero.
+  // Rescaling to the current endpoints must leave every knot unchanged.
+  const axom::Array<double> knots {0., 0., 1.e-150, 1.e200, 1.e200};
+  primal::KnotVector<double> kv(knots, 1);
+  EXPECT_FALSE(kv.rescale(0., 1.e200));
+  EXPECT_EQ(knots, kv.getArray());
+
+  // Affinely mapped knots that stay distinct are not reported as separated.
+  primal::KnotVector<double> distinct(axom::Array<double> {0., 0., 0.25, 1., 1.}, 1);
+  EXPECT_FALSE(distinct.rescale(0., 2.));
+  EXPECT_EQ((axom::Array<double> {0., 0., 0.5, 2., 2.}), distinct.getArray());
+  EXPECT_FALSE(distinct.reverse());
+  EXPECT_EQ((axom::Array<double> {0., 0., 1.5, 2., 2.}), distinct.getArray());
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_knotvector, rescale_colliding_knots)
 {
   using KnotVector = primal::KnotVector<double>;
@@ -288,7 +306,7 @@ TEST(primal_knotvector, rescale_colliding_knots)
   // The double knot must move as a unit.
   const axom::Array<double> knots {0., 0., 0., 1e-18, 1e-18, 2e-18, 1., 1., 1.};
   KnotVector kv(knots, 2);
-  kv.rescale(1., 2.);
+  EXPECT_TRUE(kv.rescale(1., 2.));
   ASSERT_TRUE(kv.isValid());
   const double first = std::nextafter(1., 2.);
   EXPECT_EQ(1., kv.getMinKnot());
@@ -588,7 +606,7 @@ TEST(primal_knotvector, reverse_colliding_knots)
   const double y = std::nextafter(x, 1.0);
   const axom::Array<double> knots {0, 0, 0, x, x, y, 1, 1, 1};
   KnotVector kv(knots, 2);
-  kv.reverse();
+  EXPECT_TRUE(kv.reverse());
   ASSERT_TRUE(kv.isValid());
   EXPECT_EQ(3, kv.getNumKnotSpans());
   EXPECT_DOUBLE_EQ(0.7, kv[3]);

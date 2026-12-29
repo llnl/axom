@@ -2401,6 +2401,98 @@ TEST(primal_nurbspatch, rescale_off_knot_trim_on_narrow_interval)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, rescale_to_current_endpoints)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+
+  // Mapping the trim coordinates through [0, 1] underflows to zero.
+  // Rescaling to the current endpoints must leave them unchanged.
+  Patch patch(1, 1);
+  patch.rescale_u(0., 1.e200);
+  patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({1.e-150, 0.}, {2.e-150, 1.}));
+  const Patch original(patch);
+
+  patch.rescale_u(0., 1.e200);
+  EXPECT_EQ(original, patch);
+  patch.rescale_v(0., 1.);
+  EXPECT_EQ(original, patch);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, trim_spans_after_knot_collisions)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+
+  // Build a piecewise bilinear strip where x increases by one across each span.
+  // Trim it from the knot at x = s to the middle of the next span, at x = s + 1/2.
+  auto make_strip = [](const axom::Array<double>& knots, int s) {
+    const int npts = knots.size() - 2;
+    Patch patch(npts, 2, 1, 1);
+    patch.getKnots_u() = Patch::KnotVectorType(knots, 1);
+    for(int i = 0; i < npts; ++i)
+    {
+      patch(i, 0) = Patch::PointType {double(i), 0., 0.};
+      patch(i, 1) = Patch::PointType {double(i), 1., 0.};
+    }
+
+    const double left = knots[s + 1];
+    const double right = (knots[s + 1] + knots[s + 2]) / 2;
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({left, 0.}, {right, 0.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({right, 0.}, {right, 1.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({right, 1.}, {left, 1.}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({left, 1.}, {left, 0.}));
+    return patch;
+  };
+
+  // The left edge stays on its knot. Several knots in this strip are separated
+  // by single floating-point steps, so the right edge cannot stay exactly at
+  // the middle of its span, but it must not leave the span.
+  auto check_edges = [](const Patch& patch, int s, int axis, const char* operation) {
+    SCOPED_TRACE(operation);
+    ASSERT_TRUE(patch.isValidNURBS());
+    const auto& knots = axis == 0 ? patch.getKnots_u() : patch.getKnots_v();
+    EXPECT_EQ(knots.getNumKnots() - 3, knots.getNumKnotSpans());
+    for(const auto& uv : patch.getTrimmingCurve(3).getControlPoints())
+    {
+      EXPECT_EQ(s, patch.evaluate(uv[0], uv[1])[0]);
+    }
+    for(const auto& uv : patch.getTrimmingCurve(1).getControlPoints())
+    {
+      const double x = patch.evaluate(uv[0], uv[1])[0];
+      EXPECT_LE(s, x);
+      EXPECT_GE(s + 1, x);
+    }
+  };
+
+  for(int axis : {0, 1})
+  {
+    SCOPED_TRACE(axis);
+    // Near 1.e16 doubles are spaced 2 apart. Reflecting the knots 4 through 8
+    // pushes them onto the upper endpoint, and they are packed below it.
+    Patch reversed = make_strip({2., 2., 4., 5., 6., 7., 8., 1.e16, 1.e16}, 3);
+    // Normalizing maps the knots 0 through 4 within a few steps of 0.5.
+    Patch normalized = make_strip({-1.e16, -1.e16, 0., 1., 2., 3., 4., 1.e16, 1.e16}, 4);
+    if(axis == 1)
+    {
+      reversed.swapAxes();
+      normalized.swapAxes();
+    }
+
+    auto knots = axis == 0 ? reversed.getKnots_u() : reversed.getKnots_v();
+    ASSERT_TRUE(knots.reverse());
+    reversed.reverseOrientation(axis);
+    check_edges(reversed, 3, axis, "reverse");
+
+    knots = axis == 0 ? normalized.getKnots_u() : normalized.getKnots_v();
+    ASSERT_TRUE(knots.rescale(0., 1.));
+    normalized.normalize();
+    check_edges(normalized, 4, axis, "normalize");
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, swap_axes)
 {
   const int DIM = 3;
