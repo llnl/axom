@@ -196,6 +196,60 @@ TEST(quest_gwn_methods, fast_gwn_query_clear)
 }
 
 //------------------------------------------------------------------------------
+TEST(quest_gwn_methods, degree_zero_patches)
+{
+  using Patch = axom::primal::NURBSPatch<double, 3>;
+  using Point = Patch::PointType;
+  const Point points[] = {Point {0., 0., 0.},
+                          Point {0., 1., 0.},
+                          Point {1., 0., 0.},
+                          Point {1., 1., 0.}};
+  Patch segments(points, 2, 2, 0, 1);
+  segments.addTrimmingCurve(
+    Patch::TrimmingCurveType::make_circular_arc_nurbs(0., 2. * M_PI, 0.5, 0.5, 0.25));
+  Patch square(points, 2, 2, 1, 1);
+  square.makeTriviallyTrimmed();
+
+  // Sample one unit above each corner of the unit square.
+  mfem::DataCollection dc("degree_zero_patches");
+  axom::quest::generate_gwn_query_mesh(dc, square.boundingBox(), {0., 0.}, {1., 1.}, {1, 1}, 1);
+  const auto& winding = *dc.GetField("winding");
+  ASSERT_EQ(4, winding.Size());
+  for(bool direct : {false, true})
+  {
+    SCOPED_TRACE(direct);
+    axom::quest::NURBSPatchGWNQuery<axom::SEQ_EXEC> query;
+    const axom::Array<Patch> regular {square};
+    const axom::Array<Patch> mixed {segments, square};
+    const axom::Array<Patch> degenerate {segments};
+    query.preprocess(regular, direct);
+    query.query(dc, axom::primal::WindingTolerances {}, 1.);
+    const mfem::Vector reference(winding);
+
+    // Adding the segments must leave both direct and approximate results unchanged.
+    query.preprocess(mixed, direct);
+    query.query(dc, axom::primal::WindingTolerances {}, 1.);
+    for(int i = 0; i < winding.Size(); ++i)
+    {
+      EXPECT_DOUBLE_EQ(reference[i], winding[i]);
+      if(direct)
+      {
+        // The square covers one quarter of a cube face seen from the center.
+        EXPECT_NEAR(-1. / 24., winding[i], 1e-8);
+      }
+    }
+
+    // Filtering all patches must also clear the previous winding field.
+    query.preprocess(degenerate, direct);
+    query.query(dc, axom::primal::WindingTolerances {}, 1.);
+    for(int i = 0; i < winding.Size(); ++i)
+    {
+      EXPECT_EQ(0., winding[i]);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(quest_gwn_methods, gwn_moment_data_dipole_2d)
 {
   using Point2D = axom::primal::Point<double, 2>;

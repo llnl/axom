@@ -35,9 +35,7 @@
 
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 namespace detail
 {
@@ -155,8 +153,18 @@ public:
 
   /// \brief Initialize the cache with the data for a single NURBS patch
   NURBSPatchGWNCache(const NURBSPatch<T, 3>& a_patch, bool computeNormal = true)
-    : m_alteredPatch(a_patch.cleanedTrimmedRepresentation())
   {
+    // A degree-zero direction gives zero area on every span. Skip clipping
+    // and subdivision even when the caller supplies the normal separately.
+    if(a_patch.getDegree_u() == 0 || a_patch.getDegree_v() == 0)
+    {
+      m_alteredPatch = a_patch;
+      markDegenerate(0.0);
+      return;
+    }
+
+    m_alteredPatch = a_patch.cleanedTrimmedRepresentation();
+
     // If requested, we can defer calculation of the surface normal (and therefore cast direction)
     //  and use a value provided externally via setNormalAndSurfaceArea() and setCastDirection()
     if(computeNormal)
@@ -168,17 +176,7 @@ public:
 
       if(normal_area.second <= 0.0)
       {
-        // Degenerate or invalid surface: ignore it by clearing trimming curves so
-        // winding-number evaluation returns early with 0.
-        m_alteredPatch.setTrimmingCurves({});
-        m_curveQuadratureMaps.resize(0);
-
-        m_normal = Vector<T, 3> {};
-        m_castDirection = Vector<T, 3> {};
-        m_surfaceArea = normal_area.second;
-        m_pboxDiag = m_alteredPatch.getParameterSpaceDiagonal();
-        m_bBox = m_alteredPatch.boundingBox();
-        m_oBox = m_alteredPatch.orientedBoundingBox();
+        markDegenerate(normal_area.second);
         return;
       }
 
@@ -330,6 +328,18 @@ public:
   }
 
 private:
+  // Keep the patch bounds but leave no visible surface to integrate.
+  void markDegenerate(double surfaceArea)
+  {
+    m_alteredPatch.setTrimmingCurves({});
+    m_normal = Vector<T, 3> {};
+    m_castDirection = Vector<T, 3> {};
+    m_surfaceArea = surfaceArea;
+    m_pboxDiag = m_alteredPatch.getParameterSpaceDiagonal();
+    m_bBox = m_alteredPatch.boundingBox();
+    m_oBox = m_alteredPatch.orientedBoundingBox();
+  }
+
   // The patch is private to prevent dirtying the cache by changing the patch,
   //  and because the stored internal patch is altered from the original input
   NURBSPatch<T, 3> m_alteredPatch;
@@ -519,5 +529,4 @@ struct nurbs_cache_3d_traits<axom::OMP_EXEC>
 };
 #endif
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal

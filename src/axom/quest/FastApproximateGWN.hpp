@@ -9,9 +9,7 @@
 
 #include <ranges>
 
-namespace axom
-{
-namespace quest
+namespace axom::quest
 {
 namespace detail
 {
@@ -656,10 +654,13 @@ axom::Array<primal::NURBSPatch<T, 3>> subdivide_patches(
   // Then compute a bounding box of all the surfaces
   for(auto& surf : input_patches_view)
   {
+    // Skip zero-area patches before clipping can split a degree-zero span.
+    if(surf.getDegree_u() == 0 || surf.getDegree_v() == 0 || surf.getNumTrimmingCurves() == 0)
+    {
+      continue;
+    }
+
     auto the_patch = surf;
-
-    if(the_patch.getNumTrimmingCurves() == 0) continue;
-
     the_patch.normalize();
     the_patch.clipToCurves();
 
@@ -668,6 +669,11 @@ axom::Array<primal::NURBSPatch<T, 3>> subdivide_patches(
 
     candidates.push_back(the_patch);
     total_bbox.addBox(the_patch.boundingBox());
+  }
+
+  if(candidates.empty())
+  {
+    return candidates;
   }
 
   if(candidates.size() >= max_patches)
@@ -730,5 +736,4 @@ axom::Array<primal::NURBSPatch<T, 3>> subdivide_patches(
   return candidates;
 }
 
-}  // end namespace quest
-}  // end namespace axom
+}  // end namespace axom::quest

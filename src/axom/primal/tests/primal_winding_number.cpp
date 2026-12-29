@@ -18,6 +18,7 @@
 #include <iostream>
 #include <fstream>
 #include <type_traits>
+#include <utility>
 
 namespace primal = axom::primal;
 
@@ -536,6 +537,49 @@ TEST(primal_winding_number, degree_zero_nurbs_containment)
   const Point origin {0, 0};
   EXPECT_FALSE(primal::in_curved_polygon(origin, polygon));
   EXPECT_FALSE(primal::in_curved_polygon(origin, cached));
+}
+
+TEST(primal_winding_number, degree_zero_patches)
+{
+  using Point = primal::Point<double, 3>;
+  using Vector = primal::Vector<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Cache = primal::detail::NURBSPatchGWNCache<double>;
+  const Point query {2., 3., 1.};
+  const Vector direction {0., 0., 1.};
+  const Point points[] = {Point {0., 0., 0.},
+                          Point {0., 1., 0.},
+                          Point {1., 0., 0.},
+                          Point {1., 1., 0.}};
+
+  // Seen from the center of a unit cube, its bottom face subtends 1/6 of the sphere.
+  // This patch's normal points into the cube.
+  const Point center {0.5, 0.5, 0.5};
+  const Patch square(points, 2, 2, 1, 1);
+  EXPECT_NEAR(-1. / 6., primal::winding_number(center, square), 1e-8);
+
+  for(auto [p, q] : {std::pair {0, 1}, std::pair {1, 0}, std::pair {0, 0}})
+  {
+    SCOPED_TRACE(axom::fmt::format("degrees ({}, {})", p, q));
+    const primal::BezierPatch<double, 3> bezier(points, p, q);
+    EXPECT_EQ(0., primal::winding_number(query, bezier));
+
+    // With two spans in a degree-zero direction, the unit square's control net
+    // represents two separate segments or four isolated points.
+    Patch patch(points, 2, 2, p, q);
+    patch.makeTriviallyTrimmed();
+    EXPECT_EQ(0., primal::detail::nurbs_winding_number(query, patch, direction));
+    const Cache deferred(patch, /* computeNormal */ false);
+    EXPECT_EQ(0., primal::winding_number(query, deferred));
+
+    // An interior trim would trigger clipping in both directions.
+    patch.setTrimmingCurves(
+      {Patch::TrimmingCurveType::make_circular_arc_nurbs(0., 2. * M_PI, 0.5, 0.5, 0.25)});
+    const Cache cache(patch);
+    EXPECT_EQ(0., cache.getSurfaceArea());
+    EXPECT_EQ(0., primal::winding_number(query, cache));
+    EXPECT_EQ(0., primal::winding_number(query, patch));
+  }
 }
 
 TEST(primal_winding_number, nurbs_patch_gwn_cache_accessors_are_zero_copy)

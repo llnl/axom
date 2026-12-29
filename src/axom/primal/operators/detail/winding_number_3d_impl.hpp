@@ -25,11 +25,7 @@
 #include <math.h>
 #include <optional>
 
-namespace axom
-{
-namespace primal
-{
-namespace detail
+namespace axom::primal::detail
 {
 /// Type to indicate orientation of singularities relative to surface
 enum class DiscontinuityAxis
@@ -546,8 +542,9 @@ double nurbs_winding_number(const Point<T, 3>& query,
                             const double disk_size = 0.01,
                             const double EPS = 1e-8)
 {
-  // Skip processing of degenerate surfaces
-  if(nurbs.getNumControlPoints_u() <= 1 || nurbs.getNumControlPoints_v() <= 1)
+  // A degree-zero direction can have several control points, one per span.
+  // The resulting disjoint curves or points have no oriented area.
+  if(nurbs.getKnots_u().getDegree() <= 0 || nurbs.getKnots_v().getDegree() <= 0)
   {
     return 0.0;
   }
@@ -920,6 +917,4 @@ double nurbs_winding_number(const Point<T, 3>& query,
   return the_gwn;
 }
 
-}  // end namespace detail
-}  // end namespace primal
-}  // end namespace axom
+}  // end namespace axom::primal::detail

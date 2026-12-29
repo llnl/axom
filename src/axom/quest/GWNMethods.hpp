@@ -843,7 +843,10 @@ public:
         m_processed_patches_view = m_subdivided_patches.view();
       }
 
-      m_fast_query.initialize(m_processed_patches_view);
+      if(!m_processed_patches_view.empty())
+      {
+        m_fast_query.initialize(m_processed_patches_view);
+      }
     }
     else
     {
@@ -851,6 +854,11 @@ public:
       //  the trimmed representation for more precise moment calculation
       for(auto& surf : m_input_patches_view)
       {
+        // A degree-zero direction contributes no area and cannot be clipped.
+        if(surf.getDegree_u() == 0 || surf.getDegree_v() == 0)
+        {
+          continue;
+        }
         auto cleaned = surf.cleanedTrimmedRepresentation();
         if(cleaned.getNumTrimmingCurves() == 0)
         {
@@ -913,7 +921,8 @@ public:
     }
     else
     {
-      SLIC_WARNING(
+      SLIC_WARNING_IF(
+        !m_processed_patches_view.empty(),
         "Quest warning: Patch GWN evaluation is prohibitively slow without memoization.");
       m_fast_query.evaluate(dc, m_processed_patches_view, tol, query_point);
     }

@@ -968,6 +968,8 @@ double winding_number(const Point<T, 3>& query,
  * \param [in] disk_size The size of extracted disks as a percent of parameter bbox diagonal
  * \param [in] EPS Miscellaneous numerical tolerance level for nonphysical distances
  *
+ * \note A patch of degree zero in either direction contributes zero winding.
+ *
  * \warning Because the constructed cache object is discarded after gwn evaluation,
  *  this method is not accelerated via memoization
  * 
