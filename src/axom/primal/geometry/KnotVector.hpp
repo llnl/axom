@@ -54,7 +54,12 @@ T rescaleParameter(T u, T lo, T hi, T a, T b)
   // Halve the coordinates if the length of the original interval overflows.
   const T span = hi - lo;
   const T t = std::isfinite(span) ? (u - lo) / span : (u / 2 - lo / 2) / (hi / 2 - lo / 2);
-  return axom::utilities::lerp(a, b, t);
+
+  // Interpolate offsets from the nearer endpoint to preserve small distances
+  // on intervals far from zero. Across zero, use the endpoints directly
+  // since their difference can overflow.
+  const T origin = (a > 0 || b < 0) ? (t < 0.5 ? a : b) : T {0};
+  return origin + axom::utilities::lerp(a - origin, b - origin, t);
 }
 }  // namespace detail
 

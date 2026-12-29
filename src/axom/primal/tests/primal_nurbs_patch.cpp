@@ -2355,6 +2355,52 @@ TEST(primal_nurbspatch, trim_coordinates_off_knots)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, rescale_off_knot_trim_on_narrow_interval)
+{
+  auto check = [](auto a, auto step, int n) {
+    using T = decltype(a);
+    using Patch = primal::NURBSPatch<T, 3>;
+    using Curve = typename Patch::TrimmingCurveType;
+    SCOPED_TRACE(a);
+
+    // Trim the unit square to its upper left corner, a square of side 1/n.
+    Patch patch(1, 1);
+    patch(0, 0) = {0, 0, 0};
+    patch(1, 0) = {1, 0, 0};
+    patch(0, 1) = {0, 1, 0};
+    patch(1, 1) = {1, 1, 0};
+    const T top = static_cast<T>(n);
+    const T bottom = top - 1;
+    patch.rescale(0, top);
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({0, bottom}, {1, bottom}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({1, bottom}, {1, top}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({1, top}, {0, top}));
+    patch.addTrimmingCurve(Curve::make_linear_segment_nurbs({0, top}, {0, bottom}));
+
+    // The target intervals span n floating-point steps.
+    // The inner corner should be exactly one step from each boundary.
+    // Interpolating the large endpoints directly can round it onto the boundary and collapse the trim.
+    const T b = a + n * step;
+    for(int pass = 0; pass < 2; ++pass)
+    {
+      SCOPED_TRACE(pass);
+      // The second pass rescales each interval to itself.
+      patch.rescale_u(a, b);
+      patch.rescale_v(-b, -a);
+      const auto uv = patch.getTrimmingCurve(0).getEndPoint();
+      EXPECT_EQ(a + step, uv[0]);
+      EXPECT_EQ(-a - step, uv[1]);
+      const auto point = patch.evaluate(uv[0], uv[1]);
+      EXPECT_NEAR(1 / top, point[0], std::numeric_limits<T>::epsilon());
+      EXPECT_NEAR(bottom / top, point[1], std::numeric_limits<T>::epsilon());
+    }
+  };
+
+  check(1.e6f, 0.0625f, 3);
+  check(1.e16, 2., 9);
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, swap_axes)
 {
   const int DIM = 3;
