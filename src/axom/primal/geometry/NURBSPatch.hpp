@@ -29,6 +29,7 @@
 #include "axom/primal/operators/detail/winding_number_2d_impl.hpp"
 #include "axom/primal/operators/detail/intersect_bezier_impl.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <ostream>
@@ -4320,9 +4321,13 @@ private:
     }
 
     // Only trimmed patches with interior knots can need the original knots.
-    const bool track_interior =
-      !m_trimmingCurves.empty() && knots.getNumKnots() > 2 * (knots.getDegree() + 1);
-    const KnotVectorType original = track_interior ? knots : KnotVectorType {};
+    // Copying them into a host array avoids the overhead of the default allocator.
+    axom::Array<T> original(0, 0, axom::MALLOC_ALLOCATOR_ID);
+    if(!m_trimmingCurves.empty() && knots.getNumKnots() > 2 * (knots.getDegree() + 1))
+    {
+      original.resize(knots.getNumKnots());
+      std::copy(knots.getArray().begin(), knots.getArray().end(), original.begin());
+    }
     const bool separated = reverse ? knots.reverse() : knots.rescale(a, b);
     const KnotVectorType& final_knots = knots;
     const axom::IndexType last = final_knots.getNumKnots() - 1;
@@ -4331,9 +4336,11 @@ private:
       // If rounding forced knots apart, the knot map is no longer affine.
       // Map each interior coordinate from its original span onto the final span,
       // so trims stay aligned with the knots that bound them.
-      if(separated && original.isValidInteriorParameter(t))
+      if(separated && lo < t && t < hi)
       {
-        const auto i = original.findSpan(t);
+        // Find the span i with original[i] <= t < original[i + 1].
+        const axom::IndexType i =
+          std::upper_bound(original.begin(), original.end(), t) - original.begin() - 1;
         const T start = final_knots[reverse ? last - i : i];
         const T end = final_knots[reverse ? last - i - 1 : i + 1];
         return detail::rescaleParameter(t, original[i], original[i + 1], start, end);
