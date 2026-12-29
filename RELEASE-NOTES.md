@@ -53,6 +53,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   a Conduit mesh blueprint.
 - Primal: Adds analytic `intersection_volume()` overloads for a sphere and tetrahedron, available on host and device.
 - Spin: Adds a `BucketedLinearBVH` policy to `spin::BVH` which allows multiple primitives in the same leaf node.
+- Quest: Adds options for `BucketedLinearBVH` and `SpaceFillingCurve::Hilbert` for fast GWN queries.
 
 ### Removed
 - Slam removes the duplicate set aliases introduced in v0.15.0.
