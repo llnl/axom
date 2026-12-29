@@ -75,7 +75,7 @@ type of intersector used to determine intersections. The default intersection us
 based intersection method, though other intersectors could be created to perform plane
 or sphere intersections.
 
-.. literalinclude:: ../../tests/bump_clipfield.cpp
+.. literalinclude:: ../../tests/bump_clipfield_impl.hpp
    :start-after: _bump_utilities_clipfield_begin
    :end-before: _bump_utilities_clipfield_end
    :language: C++
@@ -290,7 +290,7 @@ supports renaming nodes using a map that converts a local mesh's node ids to the
 output node numbering, enabling meshes to be merged such that some nodes get combined.
 A derived class can also merge matsets.
 
-.. literalinclude:: ../../tests/bump_mergemeshes.cpp
+.. literalinclude:: ../../tests/bump_mergemeshes_impl.hpp
    :start-after: _bump_utilities_mergemeshes_begin
    :end-before: _bump_utilities_mergemeshes_end
    :language: C++
@@ -425,7 +425,7 @@ sorted list of unique outputs, along with a list of offsets into the original va
 one representative value in the original list for each unique value. This class is used to help
 merge points.
 
-.. literalinclude:: ../../tests/bump_clipfield.cpp
+.. literalinclude:: ../../tests/bump_clipfield_impl.hpp
    :start-after: _bump_utilities_unique_begin
    :end-before: _bump_utilities_unique_end
    :language: C++

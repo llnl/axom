@@ -256,6 +256,23 @@ TEST(slam_set_dynamicset, findIndexOptional)
   EXPECT_FALSE(miss.has_value());
 }
 
+TEST(slam_set_dynamicset, const_iterator_object)
+{
+  SetType set(3);
+  const auto it = set.begin() + 1;
+  *it = 42;
+  it[1] = 43;
+  EXPECT_EQ(&set[1], it.operator->());
+
+  const SetType::const_iterator converted = it;
+  EXPECT_EQ(it, converted);
+  EXPECT_NE(converted, set.end());
+  EXPECT_EQ(1, converted.index());
+  EXPECT_EQ(42, *converted);
+  EXPECT_EQ(43, converted[1]);
+  EXPECT_EQ(&set[1], converted.operator->());
+}
+
 TEST(slam_set_dynamicset, iterator)
 {
   SetType s(MAX_SET_SIZE);

@@ -10,7 +10,8 @@
  *
  * Object concepts describe positional access, related elements and mapped values.
  * They ignore top-level const and reference qualification, but preserve the
- * constness of elements and values.
+ * constness of elements and values. Include Ranges.hpp separately for
+ * host-only integration with the C++20 ranges library.
  */
 
 #pragma once
@@ -37,14 +38,27 @@ using position_t = typename model_t<T>::PositionType;
 template <typename T>
 using element_t = typename model_t<T>::ElementType;
 
-/// Integer arguments may be unsigned, but cannot be Boolean.
 template <typename T>
-concept PositionValueLike = std::integral<model_t<T>> && !std::same_as<model_t<T>, bool>;
+concept BooleanOrCharacter =
+  std::same_as<T, bool> || std::same_as<T, char> || std::same_as<T, wchar_t> ||
+  std::same_as<T, char8_t> || std::same_as<T, char16_t> || std::same_as<T, char32_t>;
+
+/// A statically typed integer value, which may be unsigned.
+/// These are the types std::in_range accepts, so the value can be checked against a position type.
+/// Convert enums, wrapper classes and dynamically typed values to an integer type first.
+template <typename T>
+concept PositionValueLike = std::integral<model_t<T>> && !BooleanOrCharacter<model_t<T>>;
+
+// A prvalue of the requested type initializes the result directly,
+// even when the type cannot be copied or moved. Keep references distinct from values.
+template <typename Result, typename Value>
+concept YieldsValue = std::same_as<std::remove_cv_t<Result>, std::remove_cv_t<Value>> ||
+  std::convertible_to<Result, Value>;
 
 /// Traversal operations that do not require iterator aliases.
 template <typename Iterator, typename Sentinel, typename Value>
 concept IteratesAs = requires(Iterator it, Sentinel end) {
-  { *it } -> std::convertible_to<Value>;
+  { *it } -> YieldsValue<Value>;
   ++it;
   { it != end } -> std::convertible_to<bool>;
 };
@@ -85,7 +99,7 @@ concept SetLike = PositionLike<detail::position_t<T>> &&
     typename detail::element_t<T>;
     { set.size() } -> std::same_as<detail::position_t<T>>;
     { set.empty() } -> std::convertible_to<bool>;
-    { set.at(pos) } -> std::convertible_to<detail::element_t<T>>;
+    { set.at(pos) } -> detail::YieldsValue<detail::element_t<T>>;
   };
 
 /// \brief A SetLike type whose const traversal visits the elements in positional order.
@@ -271,11 +285,11 @@ concept IndirectionResultFor = std::same_as<std::remove_reference_t<Result>, Ele
 
 /// Reports size, emptiness, and validity, with a default size value.
 template <typename T>
-concept SizePolicy = requires(const detail::model_t<T>& policy) {
+concept SizePolicy = requires(const detail::model_t<T>& policy, bool verbose) {
   detail::model_t<T>::DEFAULT_VALUE;
   { policy.size() } -> std::same_as<detail::policy_default_t<detail::model_t<T>>>;
   { policy.empty() } -> std::convertible_to<bool>;
-  { policy.isValid(false) } -> std::convertible_to<bool>;
+  { policy.isValid(verbose) } -> std::convertible_to<bool>;
 };
 
 /// Reports the signed stride. Maps also require shape information.
@@ -286,10 +300,10 @@ concept StridePolicy = requires(const detail::model_t<T>& policy) {
 
 /// Reports a scalar offset, its default value, and validity.
 template <typename T>
-concept OffsetPolicy = requires(const detail::model_t<T>& policy) {
+concept OffsetPolicy = requires(const detail::model_t<T>& policy, bool verbose) {
   detail::model_t<T>::DEFAULT_VALUE;
   { policy.offset() } -> std::same_as<detail::policy_default_t<detail::model_t<T>>>;
-  { policy.isValid(false) } -> std::convertible_to<bool>;
+  { policy.isValid(verbose) } -> std::convertible_to<bool>;
 };
 
 /*!
@@ -316,17 +330,20 @@ concept OrderedSetIndirectionPolicyFor = detail::InheritablePolicy<T> && Positio
     typename T::IndirectionPtrType;
     typename T::IndirectionResult;
     typename T::ConstIndirectionResult;
-  } && std::constructible_from<T, typename T::IndirectionPtrType> &&
+  } && std::constructible_from<T, typename T::IndirectionPtrType&> &&
   detail::IndirectionResultFor<typename T::IndirectionResult, Element> &&
   detail::IndirectionResultFor<typename T::ConstIndirectionResult, Element> &&
-  requires(T& policy, const T& constPolicy, Position pos) {
-    { policy.indirection(pos) } -> std::convertible_to<typename T::IndirectionResult>;
-    { constPolicy.indirection(pos) } -> std::convertible_to<typename T::ConstIndirectionResult>;
+  requires(T& policy, const T& constPolicy, Position pos, bool verbose) {
+    { policy.indirection(pos) } -> detail::YieldsValue<typename T::IndirectionResult>;
+    { constPolicy.indirection(pos) } -> detail::YieldsValue<typename T::ConstIndirectionResult>;
     requires(!std::is_reference_v<typename T::IndirectionResult> ||
              std::same_as<decltype(policy.indirection(pos)), typename T::IndirectionResult>);
     requires(!std::is_reference_v<typename T::ConstIndirectionResult> ||
              std::same_as<decltype(constPolicy.indirection(pos)), typename T::ConstIndirectionResult>);
-    { constPolicy.isValid(pos, pos, pos, false) } -> std::convertible_to<bool>;
+    // OrderedSet passes the results of size(), offset() and stride() directly.
+    {
+      constPolicy.isValid(Position {}, Position {}, Position {}, verbose)
+    } -> std::convertible_to<bool>;
   };
 
 /*!
@@ -377,7 +394,7 @@ namespace detail
 template <typename T, typename Position>
 concept PolicyDefaultedOver = InheritablePolicy<T> && PositionLike<Position> &&
   std::default_initializable<T> && std::copyable<T> && requires { T::DEFAULT_VALUE; } &&
-  std::same_as<policy_default_t<T>, Position> && std::constructible_from<T, Position>;
+  std::same_as<policy_default_t<T>, Position> && std::constructible_from<T, Position&>;
 
 template <typename T, typename Position>
 concept SetSizePolicyFor = SizePolicy<T> && PolicyDefaultedOver<T, Position>;
@@ -392,9 +409,9 @@ concept OrderedSetOffsetPolicyFor = OffsetPolicy<T> && PolicyDefaultedOver<T, Po
 
 template <typename T, typename Position>
 concept OrderedSetStridePolicyFor =
-  StridePolicy<T> && PolicyDefaultedOver<T, Position> && requires(const T& policy) {
+  StridePolicy<T> && PolicyDefaultedOver<T, Position> && requires(const T& policy, bool verbose) {
     { policy.stride() } -> std::same_as<Position>;
-    { policy.isValid(false) } -> std::convertible_to<bool>;
+    { policy.isValid(verbose) } -> std::convertible_to<bool>;
   };
 
 /// Map constructs this base from a shape. It need not be default-constructible.
@@ -420,11 +437,11 @@ concept MapStridePolicyFor = InheritablePolicy<T> && PositionLike<Position> && S
 template <typename T>
 concept OrderedSetSubsetPolicy =
   InheritablePolicy<T> && SubsetPolicy<T> && std::default_initializable<T> && std::copyable<T> &&
-  std::constructible_from<T, typename T::ParentSetType*>;
+  std::constructible_from<T, typename T::ParentSetType*&>;
 
-template <typename T, typename Iterator>
-concept ValidatesSubset = requires(const T& policy, Iterator begin, Iterator end) {
-  { policy.isValid(begin, end, false) } -> std::convertible_to<bool>;
+template <typename T, typename Set>
+concept ValidatesSubset = requires(const T& policy, const Set& set, bool verbose) {
+  { policy.isValid(set.begin(), set.end(), verbose) } -> std::convertible_to<bool>;
 };
 
 template <typename Position, typename Element, typename Size, typename Offset, typename Stride, typename Indirection, typename Subset>

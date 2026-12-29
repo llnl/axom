@@ -13,6 +13,7 @@
 #include "axom/slam/Concepts.hpp"
 
 #include "axom/config.hpp"
+#include "axom/slam/DynamicSet.hpp"
 #include "axom/slam/RangeSet.hpp"
 #include "axom/slam/policies/IndirectionPolicies.hpp"
 #include "axom/slam/policies/OffsetPolicies.hpp"
@@ -427,6 +428,12 @@ struct AbstractIndirection : ViewIndirection
 {
   virtual void bind() = 0;
 };
+
+static_assert(slam::SetLike<slam::Set<>>);
+static_assert(slam::IterableSetLike<const slam::RangeSet<>&>);
+static_assert(slam::IterableSetLike<ConcreteRange>);
+static_assert(slam::IterableSetLike<slam::PositionSet<>>);
+static_assert(slam::IterableSetLike<slam::DynamicSet<>>);
 
 // Set and map concepts ignore top-level cv/ref qualifiers and preserve element qualifiers.
 static_assert(slam::SetLike<ExternalSet>);

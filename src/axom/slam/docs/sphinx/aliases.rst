@@ -21,12 +21,12 @@ The aliases are a convenience for these common types and are preferred when appl
 Use the policies directly when needed, e.g. for compile-time strides, indirection buffers
 backed by ``std::vector`` or C-arrays, or specialized cardinalities.
 
-Where data lives: managed buffers and views
-===========================================
+Storage and lifetime
+====================
 
-The most common choice is the indirection policy, which selects the
-buffer that a set, relation or map indexes through. Slam's default is
-``policies::ArrayIndirection``, backed by an ``axom::Array``:
+The indirection policy selects how a set, relation or map accesses its data.
+For example, a default ``Map`` uses ``policies::ArrayIndirection``
+and owns the ``axom::Array`` that holds its values.
 
 .. code-block:: C++
 
@@ -35,25 +35,16 @@ buffer that a set, relation or map indexes through. Slam's default is
 
    slam::Map<double, Cells> density(&cells);   // axom::Array indirection (the default)
 
-The two most common indirection policies differ in who manages the buffer's lifetime:
+The set and static relation aliases below borrow their storage.
+Choose the binding according to what must stay alive.
 
 ``policies::ArrayIndirection`` (``axom::Array``)
-  The Slam object allocates the buffer and frees it when the object is destroyed.
-  Lifetime is tied to the Slam object.
+  The set or relation stores a pointer to the array object.
+  Keep that object alive and large enough for all indexed positions.
 
 ``policies::ArrayViewIndirection`` (``axom::ArrayView``)
-  The Slam object refers to a buffer that something else (e.g an application array,
-  a registry, another Slam object) allocated and will free.
-  That buffer must outlive the Slam object. An ``ArrayView`` is small and trivially
-  copyable, so it can be handed to a generic algorithm and can be captured in a device kernel.
-
-.. note:: "Manages the buffer" vs. "views a buffer" is a statement about
-   lifetime, not about which piece of code logically owns the data.
-   A map with an ``axom::Array`` indirection frees its buffer as part of its destruction.
-   A map with an ``axom::ArrayView`` indirection leaves that to whoever created the buffer.
-   When a Slam object merely wraps an ``axom::Array`` that lives elsewhere,
-   an ``ArrayView`` indirection is the accurate description 
-   even though the underlying ``axom::Array`` owns its memory.
+  The set, relation or map stores a copy of the view. Keep the underlying allocation valid.
+  Reallocating the original array invalidates the view.
 
 Two other indirections are supplied for interoperability and to test the interface:
 ``policies::STLVectorIndirection`` indexes an ``std::vector``, 
@@ -83,23 +74,22 @@ The same distinction applies to a set's size (``policies::CompileTimeSize`` vs. 
 The set and relation aliases
 ============================
 
-A handful of relation configurations recur across mesh code and require spelling out all
-six ``StaticRelation`` policy parameters, so a named shorthand can be helpful.
-The aliases below cover them, together with the two indirection set types.
-Each has a ``*View`` form that uses an ``axom::ArrayView`` (a buffer managed elsewhere) 
-in place of the ``axom::Array`` (a buffer the object manages).
-
-Sets:
+Set aliases use ``P`` for the position type and ``E`` for the element type.
+They are defined in ``axom/slam/RangeSet.hpp`` and ``axom/slam/IndirectionSet.hpp``.
 
 ``RangeSet<P,E>``
   A contiguous range of positions, with no separate storage. Use it for dense
   ranges of mesh entities such as cells, nodes, materials or levels.
 
-``ArraySet<P,E>`` / ``ArrayViewSet<P,E>``
-  A set whose element ids are read from an ``axom::Array`` it manages (``ArraySet``) 
-  or from an ``axom::ArrayView`` of a buffer managed elsewhere (``ArrayViewSet``).
+``ArrayIndirectionSet<P,E>``
+  Reads elements through a pointer to an ``axom::Array<E>``.
 
-Relations:
+``ArrayViewIndirectionSet<P,E>``
+  Reads elements through an ``axom::ArrayView<E>``. The ``make_indirection_set``
+  helper returns this type for both array and view arguments.
+
+Each static relation alias in ``axom/slam/Aliases.hpp`` binds array objects
+by pointer and has a corresponding ``*View`` alias that stores views by value.
 
 ``ConstantRelation<FromSet, ToSet, N>``
   A static relation with exactly ``N`` to-set entities per from-set entity,

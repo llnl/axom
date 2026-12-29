@@ -11,16 +11,14 @@
  *
  * \brief Basic API for an ordered set of entities in a simulation
  * 
- * \note We are actually storing (ordered) multisets, since elements can be
- *  repeated an arbitrary number of times (e.g. for indirection sets)
+ * \note Element values can repeat, for example in sets with indirection.
  */
 
 #include "axom/config.hpp"
-#include "axom/core/utilities/Utilities.hpp"
 #include "axom/slic.hpp"
 
+#include "axom/slam/Concepts.hpp"
 #include "axom/slam/Set.hpp"
-#include "axom/slam/Traits.hpp"
 
 #include "axom/slam/policies/SizePolicies.hpp"
 #include "axom/slam/policies/OffsetPolicies.hpp"
@@ -34,8 +32,11 @@
 
 #include <type_traits>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 #include <iterator>
+#include <memory>
+#include <utility>
 
 namespace axom::slam
 {
@@ -45,8 +46,11 @@ namespace axom::slam
  * \brief Models a set whose elements can be defined as strided offsets
  * of the position, possibly with a level of indirection.
  *
- * In an OrderedSet, the element at position pos can be defined as:
- *     static_cast<ElementType>( indirection[ pos * stride + offset ] )
+ * The element at position pos is given by `indirection(pos * stride() + offset())`.
+ * The size, offset and stride policies use the set's position type.
+ * Each resulting index and the set size must fit in PositionType.
+ * The indirection policy determines the element and its reference semantics.
+ * Referenced buffers and parent sets must remain valid while the set is in use.
  */
 template <typename PosType = slam::DefaultPositionType,
           typename ElemType = slam::DefaultElementType,
@@ -56,6 +60,7 @@ template <typename PosType = slam::DefaultPositionType,
           typename IndirectionPolicy = policies::NoIndirection<PosType, ElemType>,
           typename SubsettingPolicy = policies::NoSubset,
           typename InterfacePolicy = policies::VirtualInterface>
+  requires(detail::OrderedSetPoliciesFor<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy>)
 struct OrderedSet : public policies::SetInterface<InterfacePolicy, PosType, ElemType>,
                     SizePolicy,
                     OffsetPolicy,
@@ -112,6 +117,58 @@ public:
   { }
 
 private:
+  // Keep narrow operands from promoting back to signed int during subtraction.
+  using UnsignedIndex = std::common_type_t<unsigned int, std::make_unsigned_t<PositionType>>;
+
+  // The distance between signed endpoints can exceed the signed maximum.
+  // This also gives the magnitude of the minimum stride without negating it.
+  static constexpr UnsignedIndex indexDistance(PositionType a, PositionType b)
+  {
+    const auto ua = static_cast<UnsignedIndex>(a);
+    const auto ub = static_cast<UnsignedIndex>(b);
+    return a < b ? ub - ua : ua - ub;
+  }
+
+  PositionType positionFromIndex(PositionType index) const
+  {
+    const auto start = static_cast<UnsignedIndex>(OffsetPolicyType::offset());
+    const auto stop = static_cast<UnsignedIndex>(index);
+    const auto stride = StridePolicyType::stride();
+    if(stride == 1)
+    {
+      return static_cast<PositionType>(stop - start);
+    }
+
+    // The stride gives the direction for every index in this sequence.
+    const auto distance = stride > 0 ? stop - start : start - stop;
+    return static_cast<PositionType>(distance / indexDistance(stride, 0));
+  }
+
+  AXOM_HOST_DEVICE PositionType stridedIndex(PositionType pos) const
+  {
+#ifndef AXOM_DEVICE_CODE
+    verifyPositionImpl(pos);
+#endif
+    const auto stride = StridePolicyType::stride();
+    const auto offset = OffsetPolicyType::offset();
+#ifndef AXOM_DEVICE_CODE
+    if(stride == 1)
+    {
+      return static_cast<PositionType>(offset + pos);
+    }
+    if(stride == -1)
+    {
+      return static_cast<PositionType>(offset - pos);
+    }
+#endif
+    // Widen small positions to keep signed loop optimizations.
+    // For wider positions, unsigned arithmetic lets the product wrap before adding the offset.
+    using Intermediate =
+      std::conditional_t<(sizeof(PositionType) <= sizeof(std::int32_t)), std::int64_t, UnsignedIndex>;
+    const auto scaled_pos = static_cast<Intermediate>(pos) * static_cast<Intermediate>(stride);
+    return static_cast<PositionType>(scaled_pos + static_cast<Intermediate>(offset));
+  }
+
   template <typename OtherPosType,
             typename OtherElemType,
             typename OtherSizePolicy,
@@ -120,6 +177,13 @@ private:
             typename OtherIndirectionPolicy,
             typename OtherSubsettingPolicy,
             typename OtherInterfacePolicy>
+    requires(detail::OrderedSetPoliciesFor<OtherPosType,
+                                           OtherElemType,
+                                           OtherSizePolicy,
+                                           OtherOffsetPolicy,
+                                           OtherStridePolicy,
+                                           OtherIndirectionPolicy,
+                                           OtherSubsettingPolicy>)
   friend struct OrderedSet;
 
   /// \brief Helper tag class to call OrderedSet conversion constructor
@@ -213,7 +277,7 @@ public:
       // Need to recompute size if range() function was used
       if(m_hasRange)
       {
-        m_size = SizePolicyType(recomputeSize());
+        updateRangeSize();
       }
 
       return *this;
@@ -226,9 +290,8 @@ public:
     }
 
     AXOM_HOST_DEVICE SetBuilder& data(DataType bufPtr, PositionType bufferSize)
+      requires std::constructible_from<IndirectionPolicyType, DataType&, PositionType&>
     {
-      static_assert(std::is_constructible<IndirectionPolicyType, DataType, PositionType>::value,
-                    "This indirection policy does not support sized data binding.");
       m_data = IndirectionPolicyType(bufPtr, bufferSize);
       return *this;
     }
@@ -250,31 +313,45 @@ public:
       m_rangeUpper = upper;
 
       // set size, account for a stride that has not yet been set
-      m_size = SizePolicyType(recomputeSize());
+      updateRangeSize();
       return *this;
     }
 
   private:
+    // Pass a named position to the size policy just as size(sz) does.
+    void updateRangeSize()
+    {
+      PositionType count = recomputeSize();
+      m_size = SizePolicyType(count);
+    }
+
     /// Recomputes the size based on upper and lower range as well as stride
     PositionType recomputeSize() const
     {
-      using axom::utilities::abs;
-      using axom::utilities::ceil;
-
-      if(m_hasRange)
+      const auto stride = m_stride.stride();
+      if(stride == 0 || (stride > 0 ? m_rangeLower >= m_rangeUpper : m_rangeLower <= m_rangeUpper))
       {
-        const auto str = m_stride.stride();
-        const auto diff = (m_rangeUpper - m_rangeLower);
+        return 0;
+      }
 
-        // size is 0 if upper==lower, or stride is 0 or signs of diff and stride differ
-        return (diff == 0 || str == 0 || ((diff > 0) != (str > 0)))
-          ? 0
-          : static_cast<PositionType>(ceil(diff / static_cast<double>(str)));
-      }
-      else
+      // Round up the nonzero span without overflowing or losing integer precision.
+      const auto span = indexDistance(m_rangeLower, m_rangeUpper);
+      const auto step = indexDistance(stride, 0);
+      if constexpr(sizeof(UnsignedIndex) > sizeof(std::uint32_t))
       {
-        return m_size.size();
+        if(step == 1)
+        {
+          return static_cast<PositionType>(span);
+        }
+
+        // Avoid a wide division when both operands fit in 32 bits.
+        if(std::in_range<std::uint32_t>(span - 1) && std::in_range<std::uint32_t>(step))
+        {
+          return static_cast<PositionType>(
+            1 + static_cast<std::uint32_t>(span - 1) / static_cast<std::uint32_t>(step));
+        }
       }
+      return static_cast<PositionType>(1 + (span - 1) / step);
     }
 
   private:
@@ -291,24 +368,17 @@ public:
   };
 
   /**
-   * \class OrderedSetIterator
-   * \brief An stl-compliant random iterator type for an ordered set
+   * \brief Random-access iterator over positions in an OrderedSet.
    *
-   * Uses the set's policies for efficient iteration
-   * \tparam T The result type of the iteration
-   * \tparam Const Boolean to indicate if this is a const iterator
-   *
-   * \note Most operators are implemented via the \a IteratorBase class
-   * \note The reference type is determined based on the IndirectionPolicy
-   * and on the \a Const template parameter
-   *
-   * \note Use of a const template parameter with conditional member and pointer
-   * operations based on ideas from https://stackoverflow.com/a/49425072
+   * IteratorBase stores the logical position. Dereferencing applies the
+   * offset, stride and indirection, so distance and ordering count elements
+   * even when the stride is negative.
    */
   template <typename T, bool Const>
   class OrderedSetIterator : public IteratorBase<OrderedSetIterator<T, Const>, PositionType>
   {
   public:
+    using iterator_concept = std::random_access_iterator_tag;
     using iterator_category = std::random_access_iterator_tag;
     using value_type = T;
     using difference_type = PositionType;
@@ -318,7 +388,8 @@ public:
                          typename OrderedSet::IndirectionPolicyType::ConstIndirectionResult,
                          typename OrderedSet::IndirectionPolicyType::IndirectionResult>;
 
-    using pointer = maybe_const_t<Const, T>*;
+    using pointer =
+      std::conditional_t<std::is_lvalue_reference_v<reference>, std::add_pointer_t<reference>, void>;
 
     using IterBase = IteratorBase<OrderedSetIterator<T, Const>, PositionType>;
 
@@ -328,83 +399,78 @@ public:
 
     using IterBase::m_pos;
 
-  public:
-    /// \name Constructors, copying and assignment
-    /// \{
     OrderedSetIterator() = default;
 
-    OrderedSetIterator(PositionType pos, const OrderedSet& oSet) : IterBase(pos), m_orderedSet(oSet)
+    /// Construct from an index in the strided sequence starting at set.offset().
+    /// The index must be aligned with the set's nonzero stride.
+    OrderedSetIterator(PositionType index, const OrderedSet& set)
+      : OrderedSetIterator(set, set.positionFromIndex(index))
     { }
 
-    /// \}
+    /// Convert a mutable iterator to a const iterator at the same position.
+    template <bool OtherConst>
+      requires(Const && !OtherConst)
+    OrderedSetIterator(const OrderedSetIterator<T, OtherConst>& other)
+      : IterBase(other.m_pos)
+      , m_orderedSet(other.m_orderedSet)
+    { }
 
-    /// \name Member and pointer operators
-    /// \note A single const-qualified implementation serves both the const and non-const iterator.
-    /// Element mutability is carried by the \a reference and \a pointer types
-    /// \a m_orderedSet is \c mutable so the non-const iterator can return
-    /// a mutable reference from a const-qualified operator, and the
-    /// iterator is const-dereferenceable (as the standard iterator concepts require).
-    /// \{
+    // IteratorBase compares iterators of the same specialization.
+    template <bool OtherConst>
+      requires(Const != OtherConst)
+    AXOM_HOST_DEVICE bool operator==(const OrderedSetIterator<T, OtherConst>& other) const
+    {
+      return m_pos == other.m_pos;
+    }
 
-    /// Dereference operator
-    reference operator*() const { return m_orderedSet.IndirectionType::indirection(m_pos); }
+    reference operator*() const
+    {
+      if constexpr(Const)
+      {
+        return std::as_const(m_orderedSet)[m_pos];
+      }
+      else
+      {
+        return m_orderedSet[m_pos];
+      }
+    }
 
-    /// Structure dereference operator
-    pointer operator->() const { return &(m_orderedSet.IndirectionType::indirection(m_pos)); }
+    pointer operator->() const
+      requires std::is_lvalue_reference_v<reference>
+    {
+      return std::addressof(operator*());
+    }
 
-    /// Subscript operator
     reference operator[](PositionType n) const { return *(*this + n); }
 
-    /// \}
-
-    /// \name Conversion operators
-    /// \{
-
-    /// Convert from iterator type to const_iterator type
-    template <typename U>
-    operator OrderedSetIterator<U, true>() const
-    {
-      return OrderedSetIterator<U, true>(this->m_pos, this->m_orderedSet);
-    }
-    /// \}
-
-    PositionType index() const { return (m_pos - offset()) / stride(); }
+    PositionType index() const { return m_pos; }
 
   protected:
-    /** Implementation of advance() as required by IteratorBase */
-    AXOM_SUPPRESS_HD_WARN
-    AXOM_HOST_DEVICE void advance(PositionType n) { m_pos += n * stride(); }
+    AXOM_HOST_DEVICE void advance(PositionType n) { m_pos += n; }
 
   private:
-    AXOM_SUPPRESS_HD_WARN
-    AXOM_HOST_DEVICE inline const PositionType stride() const
-    {
-      return m_orderedSet.StrideType::stride();
-    }
+    friend struct OrderedSet;
+    template <typename, bool>
+    friend class OrderedSetIterator;
 
-    inline const PositionType offset() const { return m_orderedSet.OffsetType::offset(); }
+    // begin() and end() already know the position. Avoid computing a
+    // potentially unrepresentable strided index one past the last element.
+    OrderedSetIterator(const OrderedSet& set, PositionType pos) : IterBase(pos), m_orderedSet(set)
+    { }
 
   private:
+    // A const iterator object can still provide mutable element access.
     mutable OrderedSet::ConcreteSet m_orderedSet;
   };
 
 public:  // Functions related to iteration
-  iterator begin() { return iterator(OffsetPolicyType::offset(), *this); }
+  iterator begin() { return iterator(*this, 0); }
 
-  const_iterator begin() const { return const_iterator(OffsetPolicyType::offset(), *this); }
+  const_iterator begin() const { return const_iterator(*this, 0); }
 
-  iterator end()
-  {
-    return iterator(SizePolicyType::size() * StridePolicyType::stride() + OffsetPolicyType::offset(),
-                    *this);
-  }
+  iterator end() { return iterator(*this, SizePolicyType::size()); }
 
-  const_iterator end() const
-  {
-    return const_iterator(
-      SizePolicyType::size() * StridePolicyType::stride() + OffsetPolicyType::offset(),
-      *this);
-  }
+  const_iterator end() const { return const_iterator(*this, SizePolicyType::size()); }
 
   iterator_pair range() { return std::make_pair(begin(), end()); }
 
@@ -415,21 +481,16 @@ public:
   AXOM_HOST_DEVICE
   inline typename IndirectionPolicy::ConstIndirectionResult operator[](PositionType pos) const
   {
-#ifndef AXOM_DEVICE_CODE
-    verifyPositionImpl(pos);
-#endif
-    return IndirectionPolicy::indirection(pos * StridePolicyType::stride() +
-                                          OffsetPolicyType::offset());
+    // Pass a PositionType lvalue as required by OrderedSetIndirectionPolicyFor.
+    PositionType index = stridedIndex(pos);
+    return IndirectionPolicy::indirection(index);
   }
 
   AXOM_HOST_DEVICE
   inline typename IndirectionPolicy::IndirectionResult operator[](PositionType pos)
   {
-#ifndef AXOM_DEVICE_CODE
-    verifyPositionImpl(pos);
-#endif
-    return IndirectionPolicy::indirection(pos * StridePolicyType::stride() +
-                                          OffsetPolicyType::offset());
+    PositionType index = stridedIndex(pos);
+    return IndirectionPolicy::indirection(index);
   }
   [[nodiscard]] inline ElementType at(PositionType pos) const { return operator[](pos); }
 
@@ -481,9 +542,13 @@ template <typename PosType,
           typename IndirectionPolicy,
           typename SubsettingPolicy,
           typename InterfacePolicy>
+  requires(
+    detail::OrderedSetPoliciesFor<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy>)
 bool OrderedSet<PosType, ElemType, SizePolicy, OffsetPolicy, StridePolicy, IndirectionPolicy, SubsettingPolicy, InterfacePolicy>::
   isValid(bool verboseOutput) const
 {
+  static_assert(detail::ValidatesSubset<SubsettingPolicyType, OrderedSet>,
+                "OrderedSet subset validation must accept the set's const iterators");
   bool bValid = SizePolicyType::isValid(verboseOutput) &&
     OffsetPolicyType::isValid(verboseOutput) && StridePolicyType::isValid(verboseOutput) &&
     IndirectionPolicyType::isValid(size(),

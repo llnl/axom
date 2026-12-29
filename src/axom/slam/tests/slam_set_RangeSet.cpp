@@ -16,7 +16,10 @@
  * and the user supplies templates for strides, indirection and subsetting.
  */
 
+#include <cstdint>
 #include <iterator>
+#include <limits>
+#include <ranges>
 #include "gtest/gtest.h"
 
 #include "axom/config.hpp"
@@ -400,6 +403,91 @@ TEST(slam_generic_range_set, concrete_parent_set)
   EXPECT_EQ(childSet, nonChildSet);
 }
 
+namespace
+{
+template <typename P>
+void checkStridedIndexLimits()
+{
+  namespace policies = axom::slam::policies;
+  using Range =
+    axom::slam::GenericRangeSet<P, P, policies::RuntimeOffset<P>, policies::RuntimeStride<P>>;
+  using Builder = typename Range::SetBuilder;
+  using Iterator = typename Range::iterator;
+  constexpr P lo = std::numeric_limits<P>::lowest();
+  constexpr P hi = std::numeric_limits<P>::max();
+
+  // The endpoints fit in P, but their distance and twice the stride do not.
+  const auto check = [](P start, P stop, P step, P middle, P last) {
+    Range set(Builder().stride(step).range(start, stop));
+    ASSERT_TRUE(set.isValid());
+    ASSERT_EQ(3, set.size());
+    EXPECT_EQ(start, set[0]);
+    EXPECT_EQ(middle, set[1]);
+    EXPECT_EQ(last, set.at(2));
+    EXPECT_EQ(last, set.begin()[2]);
+
+    const Iterator it(last, set);
+    ASSERT_EQ(2, it.index());
+    EXPECT_EQ(set.begin() + 2, it);
+    EXPECT_EQ(last, *it);
+  };
+  check(lo, hi, hi, -1, hi - 1);
+  check(hi, lo, -hi, 0, -hi);
+
+  // The magnitude of the most negative stride cannot be represented by P.
+  const Range descending(Builder().range(hi, lo).stride(lo));
+  ASSERT_EQ(2, descending.size());
+  EXPECT_EQ(-1, descending[1]);
+  EXPECT_EQ(1, Iterator(-1, descending).index());
+
+  // A 64-bit count near the limit loses precision if rounded through double.
+  const Range large(Builder().range(0, hi));
+  EXPECT_EQ(hi, large.size());
+  EXPECT_EQ(hi - 1, Iterator(hi - 1, large).index());
+
+  for(P stride : {P {1}, P {-1}})
+  {
+    const P limit = stride > 0 ? hi : lo;
+    const P offset = static_cast<P>(limit - 2 * stride);
+    Range unit_stride(Builder().size(3).offset(offset).stride(stride));
+    const Range& const_set = unit_stride;
+    EXPECT_EQ(limit, unit_stride[2]);
+    EXPECT_EQ(limit, const_set[2]);
+    EXPECT_EQ(3, unit_stride.end() - unit_stride.begin());
+    EXPECT_EQ(3, const_set.end() - const_set.begin());
+    EXPECT_EQ(limit, unit_stride.end()[-1]);
+    EXPECT_EQ(limit, const_set.end()[-1]);
+  }
+}
+}  // namespace
+
+TEST(slam_generic_range_set, strided_index_limits)
+{
+  checkStridedIndexLimits<std::int16_t>();
+  checkStridedIndexLimits<std::int32_t>();
+  checkStridedIndexLimits<std::int64_t>();
+}
+
+TEST(slam_generic_range_set, range_size_division_width)
+{
+  namespace policies = axom::slam::policies;
+  using P = std::int64_t;
+  using Range =
+    axom::slam::GenericRangeSet<P, P, policies::RuntimeOffset<P>, policies::RuntimeStride<P>>;
+  using Builder = Range::SetBuilder;
+  constexpr P wide = P {1} << 32;
+
+  // The unit-stride count can exceed 32 bits even when span - 1 fits.
+  EXPECT_EQ(wide, Range(Builder().range(0, wide)).size());
+  EXPECT_EQ(wide, Range(Builder().stride(-1).range(wide, 0)).size());
+
+  // Cross the 32-bit boundary independently for the dividend and divisor.
+  EXPECT_EQ(wide / 2, Range(Builder().stride(2).range(0, wide)).size());
+  EXPECT_EQ(wide / 2 + 1, Range(Builder().stride(2).range(0, wide + 1)).size());
+  EXPECT_EQ(1, Range(Builder().stride(wide - 1).range(0, 7)).size());
+  EXPECT_EQ(1, Range(Builder().stride(wide + 1).range(0, 7)).size());
+}
+
 TEST(slam_generic_range_set, strided_range_set)
 {
   namespace policies = axom::slam::policies;
@@ -448,6 +536,27 @@ TEST(slam_generic_range_set, strided_range_set)
     }
     EXPECT_GT(stridedSet.size(), 0);
 
+    // Distance and ordering count positions, including for descending ranges.
+    const auto first = stridedSet.begin();
+    const auto last = stridedSet.end();
+    EXPECT_LT(first, last);
+    EXPECT_EQ(stridedSet.size(), last - first);
+    EXPECT_EQ(-stridedSet.size(), first - last);
+    EXPECT_EQ(std::ranges::distance(stridedSet), std::ranges::distance(first, last));
+    EXPECT_EQ(last, first + stridedSet.size());
+    EXPECT_EQ(1, (first + 1) - first);
+    EXPECT_EQ(stridedSet.size(), last.index());
+    EXPECT_EQ(stridedSet[stridedSet.size() - 1], last[-1]);
+
+    SetPosition remaining = stridedSet.size();
+    for(auto value : std::views::reverse(stridedSet))
+    {
+      ASSERT_GT(remaining, 0);
+      --remaining;
+      EXPECT_EQ(localLower + remaining * strideVal, value);
+    }
+    EXPECT_EQ(0, remaining);
+
     SetPosition idx = 0;
     for(auto it = stridedSet.begin(); it != stridedSet.end(); ++it, ++idx)
     {
@@ -458,6 +567,7 @@ TEST(slam_generic_range_set, strided_range_set)
 
       const auto expVal = localLower + idx * strideVal;
       EXPECT_EQ(expVal, *it);
+      EXPECT_EQ(GenericRangeSet::iterator(expVal, stridedSet), it);
 
       if(strideVal > 0)
       {

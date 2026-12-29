@@ -7,44 +7,15 @@
 /*!
  * \file Aliases.hpp
  *
- * \brief Convenience aliases for Slam's most common set and relation configurations.
+ * \brief Common static relation configurations over external buffers.
  *
- * Slam's sets, relations and maps are assembled from policy template parameters
- * (cardinality, stride, indirection, offset, size, subsetting, interface).
- * This lets users customize data structure to their required data model,
- * avoiding unnecessary computational and memory overhead.
- * See the Slam user guide for how to choose policies.
+ * \c VariableRelation, \c ConstantRelation and \c RuntimeConstantRelation
+ * bind \c axom::Array objects by pointer. Their View counterparts store
+ * \c axom::ArrayView values. The referenced arrays or backing allocations
+ * and the from-set and to-set must outlive the relation.
  *
- * A handful of \e relations are commonly used, warranting named shorthands.
- * The aliases in this file for the  common relation types, as well as some set types
- * use `axom::Array` for storage the object manages itself and `axom::ArrayView` for
- * storage managed elsewhere:
- *
- *   - \c RangeSet<P,E>                -- a contiguous range of positions (from RangeSet.hpp)
- *   - \c ArraySet<P,E>                -- a set indexed through an \c axom::Array it manages
- *   - \c ArrayViewSet<P,E>            -- a set indexed through an \c axom::ArrayView managed elsewhere
- *   - \c VariableRelation<F,T>        -- a static relation with variable cardinality, managing its buffers
- *   - \c VariableRelationView<F,T>    -- as above, viewing buffers managed elsewhere
- *   - \c ConstantRelation<F,T,N>      -- a static relation with compile-time cardinality N, managing its buffer
- *   - \c ConstantRelationView<F,T,N>  -- as above, viewing a buffer managed elsewhere
- *   - \c RuntimeConstantRelation<F,T> -- a static relation with runtime-constant cardinality, managing its buffer
- *   - \c RuntimeConstantRelationView<F,T> -- as above, viewing a buffer managed elsewhere
- *
- * These aliases are a convenience for the commonly used configurations.
- * Use the underlying policies directly whenever you need other configuration,
- * e.g. -- a specific stride, offset, size, subsetting or interface, a specialized cardinality such as
- * \c policies::MappedVariableCardinality, or a different buffer such as \c std::vector
- * (\c policies::STLVectorIndirection) or a raw pointer (\c policies::CArrayIndirection).
- *
- * \note This file does not currently alias map types.  A \c Map or \c BivariateMap already
- *  defaults to the common case of `axom::Array` indirection with stride one,
- *  while cases that do vary the map (a view into an externally-managed buffer,
- *  or a runtime stride) also tend to vary in ways a small fixed set of names cannot capture cleanly.
- *
- * \note "Manages its buffer" vs. "views a buffer" refers to lifetime, not to whether
- *  the data is logically owned by the object. An \c axom::Array indirection allocates
- *  and frees the buffer as part of the Slam object's lifetime, while an \c axom::ArrayView
- *  indirection refers to a buffer whose lifetime is managed elsewhere and must outlive the Slam object.
+ * For set aliases, see RangeSet.hpp and IndirectionSet.hpp.
+ * Use the policies directly for other storage or cardinality choices.
  */
 
 #pragma once
@@ -61,24 +32,6 @@
 
 namespace axom::slam
 {
-/*!
- * \brief A set whose \a ElemType elements are read from an \c axom::Array.
- *
- * The \c axom::Array is managed outside the set and must outlive it.
- * \sa ArrayViewSet for the device-capturable form
- */
-template <typename PosType = DefaultPositionType, typename ElemType = DefaultElementType>
-using ArraySet = ArrayIndirectionSet<PosType, ElemType>;
-
-/*!
- * \brief A set whose \a ElemType elements are read through an \c axom::ArrayView.
- *
- * The view is held by value and refers to a buffer managed elsewhere (which must outlive the set);
- * because \c axom::ArrayView is trivially copyable, it can be used for device capture.
- */
-template <typename PosType = DefaultPositionType, typename ElemType = DefaultElementType>
-using ArrayViewSet = ArrayViewIndirectionSet<PosType, ElemType>;
-
 /*!
  * \brief A static relation from \a FromSet to \a ToSet with per-element (variable) cardinality,
  *  reading offsets and indices from \c axom::Array buffers managed elsewhere.

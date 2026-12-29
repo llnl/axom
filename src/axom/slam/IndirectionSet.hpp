@@ -11,8 +11,9 @@
  *
  * \brief Defines alias templates for OrderedSets with indirection.
  *
- * Use \c ArrayIndirectionSet for a set indexed through an \c axom::Array it manages,
- * and \c ArrayViewIndirectionSet for a set indexed through an \c axom::ArrayView of a buffer managed elsewhere. 
+ * \c ArrayIndirectionSet stores a pointer to an external \c axom::Array.
+ * \c ArrayViewIndirectionSet stores an \c axom::ArrayView by value.
+ * Both sets borrow their elements.
  * \c CArrayIndirectionSet and \c VectorIndirectionSet index raw-pointer and \c std::vector storage,
  * for interoperation and as reference examples for custom indirection policies.
  */
@@ -81,9 +82,8 @@ using ArrayIndirectionSet = OrderedSet<PosType,
 /**
  * \brief Alias template for an OrderedSet with indirection over an axom::ArrayView.
  *
- * A set indexed through an \c axom::ArrayView of a buffer managed elsewhere.
- * The backing allocation must outlive the set. Because \c axom::ArrayView is
- * trivially copyable, it can be captured by value into device kernels.
+ * The view's backing allocation must remain valid for the lifetime of the set.
+ * Device capture requires a concrete set interface and device-accessible storage.
  *
  * \tparam PosType The position type for indexing into the set
  * \tparam ElemType The type for the set's elements

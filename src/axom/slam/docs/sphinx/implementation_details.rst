@@ -26,11 +26,11 @@ Policies include:
 * IndirectionPolicy, which chooses how set elements, relation indices and map
   values are reached through backing storage:
 
-  * ``NoIndirection`` for implicit ``element == position`` storage
-  * ``ArrayIndirection`` (the default), backed by an ``axom::Array``
-    whose lifetime the Slam object manages
-  * ``ArrayViewIndirection``, backed by an ``axom::ArrayView`` of a buffer managed elsewhere.
-    These are small and trivially copyable, so it is the form used for lightweight, device-capturable Slam objects
+  * ``NoIndirection`` computes elements from positions, offsets and strides
+  * ``ArrayIndirection`` binds an ``axom::Array`` by pointer in sets and static relations.
+    Maps with this policy own their arrays.
+  * ``ArrayViewIndirection`` stores an ``axom::ArrayView`` by value.
+    Its backing allocation must remain valid while the view is in use.
   * ``CArrayIndirection`` and ``STLVectorIndirection`` for interoperation 
     with raw-pointer and ``std::vector`` storage
   * custom policies, e.g. ``mfem::Array`` adapters
