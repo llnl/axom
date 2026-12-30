@@ -59,6 +59,7 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
 - Slam removes the duplicate set aliases introduced in v0.15.0.
   Replace `slam::ArraySet<P, E>` with `slam::ArrayIndirectionSet<P, E>`
   and `slam::ArrayViewSet<P, E>` with `slam::ArrayViewIndirectionSet<P, E>` from `axom/slam/IndirectionSet.hpp`.
+- Quest: Removes `STEPReader::getPatchIds()`. A patch's index in `getPatchArray()` now identifies its face.
 
 ### Deprecated
 
@@ -108,6 +109,8 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
   provides the effective `0` or `1` state for source-code guards; it must not be
   defined directly.
+- Quest: `STEPReader` restricts trimming curves to the parts used by their edges
+  and orders them along each wire, including for reversed faces.
 
 ## [Version 0.15.0] - Release date 2026-08-28
 
