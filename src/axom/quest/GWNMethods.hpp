@@ -854,8 +854,8 @@ public:
       //  the trimmed representation for more precise moment calculation
       for(auto& surf : m_input_patches_view)
       {
-        // A degree-zero direction contributes no area and cannot be clipped.
-        if(surf.getDegree_u() == 0 || surf.getDegree_v() == 0)
+        // Skip patches that are empty or have no area
+        if(!surf.hasPositiveDegrees())
         {
           continue;
         }

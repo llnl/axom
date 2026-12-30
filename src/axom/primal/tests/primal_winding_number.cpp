@@ -582,6 +582,30 @@ TEST(primal_winding_number, degree_zero_patches)
   }
 }
 
+TEST(primal_winding_number, empty_patch)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Cache = primal::detail::NURBSPatchGWNCache<double>;
+  const primal::Point<double, 3> query {0., 0., 1.};
+  const primal::Vector<double, 3> direction {0., 0., 1.};
+
+  // Memoized and direct evaluation must agree that an empty patch contributes nothing.
+  const Patch empty;
+  EXPECT_FALSE(empty.hasPositiveDegrees());
+  EXPECT_EQ(0., primal::detail::nurbs_winding_number(query, empty, direction));
+  EXPECT_EQ(0., primal::winding_number(query, empty));
+  for(bool compute_normal : {false, true})
+  {
+    const Cache cache(empty, compute_normal);
+    EXPECT_EQ(0., cache.getSurfaceArea());
+    EXPECT_EQ(0., primal::winding_number(query, cache));
+  }
+
+  EXPECT_FALSE(Patch(0, 1).hasPositiveDegrees());
+  EXPECT_FALSE(Patch(1, 0).hasPositiveDegrees());
+  EXPECT_TRUE(Patch(1, 1).hasPositiveDegrees());
+}
+
 TEST(primal_winding_number, nurbs_patch_gwn_cache_accessors_are_zero_copy)
 {
   using Patch = primal::NURBSPatch<double, 3>;

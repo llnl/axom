@@ -654,8 +654,8 @@ axom::Array<primal::NURBSPatch<T, 3>> subdivide_patches(
   // Then compute a bounding box of all the surfaces
   for(auto& surf : input_patches_view)
   {
-    // Skip zero-area patches before clipping can split a degree-zero span.
-    if(surf.getDegree_u() == 0 || surf.getDegree_v() == 0 || surf.getNumTrimmingCurves() == 0)
+    // Skip patches that are empty, have no area or have no visible surface
+    if(!surf.hasPositiveDegrees() || surf.getNumTrimmingCurves() == 0)
     {
       continue;
     }

@@ -220,13 +220,13 @@ TEST(quest_gwn_methods, degree_zero_patches)
     SCOPED_TRACE(direct);
     axom::quest::NURBSPatchGWNQuery<axom::SEQ_EXEC> query;
     const axom::Array<Patch> regular {square};
-    const axom::Array<Patch> mixed {segments, square};
-    const axom::Array<Patch> degenerate {segments};
+    const axom::Array<Patch> mixed {segments, square, Patch {}};
+    const axom::Array<Patch> degenerate {segments, Patch {}};
     query.preprocess(regular, direct);
     query.query(dc, axom::primal::WindingTolerances {}, 1.);
     const mfem::Vector reference(winding);
 
-    // Adding the segments must leave both direct and approximate results unchanged.
+    // Adding the segments and an empty patch must leave both direct and approximate results unchanged.
     query.preprocess(mixed, direct);
     query.query(dc, axom::primal::WindingTolerances {}, 1.);
     for(int i = 0; i < winding.Size(); ++i)

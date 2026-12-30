@@ -2651,6 +2651,24 @@ TEST(primal_nurbspatch, rescale_to_current_endpoints)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, rescale_keeps_trims_on_boundary)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+
+  // In floating point 0.1 + (0.45 - 0.1) is not 0.45, so a trim on the
+  // boundary has to be placed relative to the endpoint that it lies on.
+  constexpr double a = 0.1;
+  constexpr double b = 0.45;
+  ASSERT_NE(b, a + (b - a));
+
+  Patch patch(1, 1);
+  patch.makeTriviallyTrimmed();
+  patch.rescale_u(a, b);
+  patch.rescale_v(-b, -a);
+  EXPECT_TRUE(patch.isTriviallyTrimmed(/* tolerance */ 0.));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, trim_spans_after_knot_collisions)
 {
   using Patch = primal::NURBSPatch<double, 3>;

@@ -542,9 +542,8 @@ double nurbs_winding_number(const Point<T, 3>& query,
                             const double disk_size = 0.01,
                             const double EPS = 1e-8)
 {
-  // A degree-zero direction can have several control points, one per span.
-  // The resulting disjoint curves or points have no oriented area.
-  if(nurbs.getKnots_u().getDegree() <= 0 || nurbs.getKnots_v().getDegree() <= 0)
+  // Skip empty patches, and the disjoint curves or points of a degree-zero direction
+  if(!nurbs.hasPositiveDegrees())
   {
     return 0.0;
   }

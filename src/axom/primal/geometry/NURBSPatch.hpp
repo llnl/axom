@@ -694,6 +694,14 @@ public:
   /// \brief Returns the degree of the NURBS Patch on the second axis
   int getDegree_v() const { return m_knotvec_v.getDegree(); }
 
+  /*!
+   * \brief Check whether both degrees are positive
+   *
+   * If not, the patch is empty or consists of separate curves or points. It then has
+   * no area, and contributes nothing to surface integrals or the winding number.
+   */
+  bool hasPositiveDegrees() const { return getDegree_u() > 0 && getDegree_v() > 0; }
+
   /// \brief Returns the order (degree + 1) of the NURBS Patch on the first axis
   int getOrder_u() const { return m_knotvec_u.getDegree() + 1; }
 

@@ -154,9 +154,9 @@ public:
   /// \brief Initialize the cache with the data for a single NURBS patch
   NURBSPatchGWNCache(const NURBSPatch<T, 3>& a_patch, bool computeNormal = true)
   {
-    // A degree-zero direction gives zero area on every span. Skip clipping
-    // and subdivision even when the caller supplies the normal separately.
-    if(a_patch.getDegree_u() == 0 || a_patch.getDegree_v() == 0)
+    // Skip processing of empty patches and those with no area,
+    // even when the caller supplies the normal separately.
+    if(!a_patch.hasPositiveDegrees())
     {
       m_alteredPatch = a_patch;
       markDegenerate(0.0);
@@ -243,6 +243,7 @@ public:
   //!
   //! By limiting access to these functions, we ensure memoized information is always accurate
   decltype(auto) getControlPoints() const { return m_alteredPatch.getControlPoints(); }
+  bool hasPositiveDegrees() const { return m_alteredPatch.hasPositiveDegrees(); }
   axom::IndexType getNumControlPoints_u() const { return m_alteredPatch.getNumControlPoints_u(); }
   axom::IndexType getNumControlPoints_v() const { return m_alteredPatch.getNumControlPoints_v(); }
   decltype(auto) getWeights() const { return m_alteredPatch.getWeights(); }
