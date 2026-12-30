@@ -13,7 +13,11 @@
 
 #include "axom/slic.hpp"
 
+#include "axom/core.hpp"
 #include "axom/primal/geometry/KnotVector.hpp"
+
+#include <cmath>
+#include <limits>
 
 namespace primal = axom::primal;
 
@@ -145,6 +149,14 @@ TEST(primal_knotvector, set_degree)
   EXPECT_EQ(5, kvector.getDegree());
   EXPECT_EQ(12, kvector.getNumKnots());
 
+  // Increasing the degree resets to a single span even if fewer points are needed.
+  kvector.setDegree(2);
+  EXPECT_EQ(6, kvector.getNumControlPoints());
+  EXPECT_EQ(4, kvector.getNumKnotSpans());
+  kvector.setDegree(3);
+  EXPECT_EQ(4, kvector.getNumControlPoints());
+  EXPECT_EQ(1, kvector.getNumKnotSpans());
+
   // Reset everything
   kvector.clear();
   EXPECT_EQ(-1, kvector.getDegree());
@@ -265,6 +277,85 @@ TEST(primal_knotvector, normalize)
   {
     EXPECT_DOUBLE_EQ(kvector[i], kvector_norm[i]);
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_to_current_endpoints)
+{
+  // Mapping the interior knot through [0, 1] underflows to zero.
+  // Rescaling to the current endpoints must leave every knot unchanged.
+  const axom::Array<double> knots {0., 0., 1.e-150, 1.e200, 1.e200};
+  primal::KnotVector<double> kv(knots, 1);
+  EXPECT_FALSE(kv.rescale(0., 1.e200));
+  EXPECT_EQ(knots, kv.getArray());
+
+  // Affinely mapped knots that stay distinct are not reported as separated.
+  primal::KnotVector<double> distinct(axom::Array<double> {0., 0., 0.25, 1., 1.}, 1);
+  EXPECT_FALSE(distinct.rescale(0., 2.));
+  EXPECT_EQ((axom::Array<double> {0., 0., 0.5, 2., 2.}), distinct.getArray());
+  EXPECT_FALSE(distinct.reverse());
+  EXPECT_EQ((axom::Array<double> {0., 0., 1.5, 2., 2.}), distinct.getArray());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_colliding_knots)
+{
+  using KnotVector = primal::KnotVector<double>;
+
+  // The first two distinct interior knots round to the lower endpoint.
+  // The double knot must move as a unit.
+  const axom::Array<double> knots {0., 0., 0., 1e-18, 1e-18, 2e-18, 1., 1., 1.};
+  KnotVector kv(knots, 2);
+  EXPECT_TRUE(kv.rescale(1., 2.));
+  ASSERT_TRUE(kv.isValid());
+  const double first = std::nextafter(1., 2.);
+  EXPECT_EQ(1., kv.getMinKnot());
+  EXPECT_EQ(first, kv[3]);
+  EXPECT_EQ(first, kv[4]);
+  EXPECT_EQ(std::nextafter(first, 2.), kv[5]);
+  EXPECT_EQ(2., kv.getMaxKnot());
+  EXPECT_EQ(3, kv.getNumKnotSpans());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, normalize_colliding_knots)
+{
+  // Both interior knots round to 0.5 after shifting the domain by one.
+  const axom::Array<double> knots {-1., -1., 0., 1e-18, 1., 1.};
+  primal::KnotVector<double> kv(knots, 1);
+  kv.normalize();
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ(0.5, kv[2]);
+  EXPECT_EQ(std::nextafter(0.5, 1.), kv[3]);
+  EXPECT_EQ(3, kv.getNumKnotSpans());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, rescale_narrow_interval)
+{
+  // There are exactly two representable values between a and b.
+  // Both interior knots round onto b and must be placed from right to left.
+  const float a = 1.f;
+  const float x = std::nextafter(a, 2.f);
+  const float y = std::nextafter(x, 2.f);
+  const float b = std::nextafter(y, 2.f);
+  const axom::Array<float> knots {0.f, 0.9f, 0.95f, 1.f};
+  primal::KnotVector<float> kv(knots, 0);
+  kv.rescale(a, b);
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ((axom::Array<float> {a, x, y, b}), kv.getArray());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, normalize_large_interval)
+{
+  // The length of this interval overflows even though its endpoints are finite.
+  const double max = std::numeric_limits<double>::max();
+  const axom::Array<double> knots {-max, -max / 2, 0., max / 2, max};
+  primal::KnotVector<double> kv(knots, 0);
+  kv.normalize();
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ((axom::Array<double> {0., 0.25, 0.5, 0.75, 1.}), kv.getArray());
 }
 
 //------------------------------------------------------------------------------
@@ -440,6 +531,169 @@ TEST(primal_knotvector, split)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_knotvector, reverse)
+{
+  using KnotVector = primal::KnotVector<double>;
+  using axom::utilities::lerp;
+
+  // The endpoints need not add exactly. Include a repeated interior knot.
+  const double intervals[][2] = {{0.1, 0.7}, {-0.3, 1.7}, {-1e7, 0.1}, {123.456, 123.457}};
+  for(const auto& interval : intervals)
+  {
+    const double a = interval[0];
+    const double b = interval[1];
+    SCOPED_TRACE(::testing::Message() << "a=" << a << ", b=" << b);
+    const double x = lerp(a, b, 0.3);
+    const double y = lerp(a, b, 0.9);
+    const axom::Array<double> knots {a, a, a, x, x, y, b, b, b};
+    KnotVector kv(knots, 2);
+    kv.reverse();
+
+    ASSERT_TRUE(kv.isValid());
+    EXPECT_EQ(a, kv.getMinKnot());
+    EXPECT_EQ(b, kv.getMaxKnot());
+    EXPECT_EQ(3, kv.getNumKnotSpans());
+    const double tol = 4 * std::numeric_limits<double>::epsilon() * (std::abs(a) + std::abs(b));
+    EXPECT_NEAR(lerp(a, b, 0.1), kv[3], tol);
+    EXPECT_NEAR(lerp(a, b, 0.7), kv[4], tol);
+    EXPECT_EQ(kv[4], kv[5]);
+
+    kv.reverse();
+    ASSERT_TRUE(kv.isValid());
+    EXPECT_EQ(a, kv.getMinKnot());
+    EXPECT_EQ(b, kv.getMaxKnot());
+    EXPECT_NEAR(x, kv[3], tol);
+    EXPECT_EQ(kv[3], kv[4]);
+    EXPECT_NEAR(y, kv[5], tol);
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, reverse_large_intervals)
+{
+  using KnotVector = primal::KnotVector<double>;
+  const double h = std::numeric_limits<double>::max() / 8;
+
+  // The sum of the endpoints overflows, but the reflected knot is finite.
+  for(double sign : {-1.0, 1.0})
+  {
+    const double a = sign < 0 ? -8 * h : 4 * h;
+    const double b = sign < 0 ? -4 * h : 8 * h;
+    const axom::Array<double> knots {a, a, sign * 5 * h, b, b};
+    KnotVector kv(knots, 1);
+    kv.reverse();
+    ASSERT_TRUE(kv.isValid());
+    EXPECT_EQ(a, kv.getMinKnot());
+    EXPECT_EQ(b, kv.getMaxKnot());
+    EXPECT_DOUBLE_EQ(sign * 7 * h, kv[2]);
+  }
+
+  // Here the interval length overflows. The central knot still reflects exactly.
+  const axom::Array<double> knots {-8 * h, -1.0, 8 * h};
+  KnotVector kv(knots, 0);
+  kv.reverse();
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ(1.0, kv[1]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, reverse_colliding_knots)
+{
+  using KnotVector = primal::KnotVector<double>;
+
+  // Two distinct knots round to the same value when reflected about 0.5.
+  const double x = 0.3;
+  const double y = std::nextafter(x, 1.0);
+  const axom::Array<double> knots {0, 0, 0, x, x, y, 1, 1, 1};
+  KnotVector kv(knots, 2);
+  EXPECT_TRUE(kv.reverse());
+  ASSERT_TRUE(kv.isValid());
+  EXPECT_EQ(3, kv.getNumKnotSpans());
+  EXPECT_DOUBLE_EQ(0.7, kv[3]);
+  EXPECT_LT(kv[3], kv[4]);
+  EXPECT_EQ(kv[4], kv[5]);
+
+  // Multiple knots round onto an endpoint. Keep repeated knots together.
+  for(double sign : {-1.0, 1.0})
+  {
+    const double a = sign < 0 ? -1.0 : 0.0;
+    const double b = sign < 0 ? 0.0 : 1.0;
+    const double first = sign < 0 ? -2e-18 : 1e-18;
+    const double second = sign < 0 ? -1e-18 : 2e-18;
+    const axom::Array<double> close {a, a, a, first, first, second, b, b, b};
+    KnotVector reversed(close, 2);
+    reversed.reverse();
+    ASSERT_TRUE(reversed.isValid());
+    EXPECT_EQ(a, reversed.getMinKnot());
+    EXPECT_EQ(b, reversed.getMaxKnot());
+    EXPECT_EQ(3, reversed.getNumKnotSpans());
+    EXPECT_LT(reversed[3], reversed[4]);
+    EXPECT_EQ(reversed[4], reversed[5]);
+  }
+
+  // The last interior position is already occupied when two more knots round to 1.
+  // Move the entire double knot back to make room for them.
+  const double last = std::nextafter(1.0, 0.0);
+  const double gap = 1.0 - last;
+  const axom::Array<double> crowded {0, 0, 0, 1e-18, 2e-18, gap, gap, 1, 1, 1};
+  KnotVector packed(crowded, 2);
+  packed.reverse();
+  ASSERT_TRUE(packed.isValid());
+  EXPECT_EQ(4, packed.getNumKnotSpans());
+  EXPECT_EQ(1.0 - 3 * gap, packed[3]);
+  EXPECT_EQ(packed[3], packed[4]);
+  EXPECT_EQ(1.0 - 2 * gap, packed[5]);
+  EXPECT_EQ(last, packed[6]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, degree_zero_insertion)
+{
+  using KnotVector = primal::KnotVector<double>;
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+  KnotVector kv(knots, 0);
+
+  // Even when more copies are requested, a degree-zero knot occurs only once.
+  kv.insertKnot(0.25, 3);
+  const axom::Array<double> expected {0.0, 0.25, 0.5, 1.0};
+  EXPECT_EQ(expected, kv.getArray());
+  for(double t : expected)
+  {
+    kv.insertKnot(t, 2);
+  }
+  EXPECT_EQ(expected, kv.getArray());
+  EXPECT_TRUE(kv.isValid());
+
+  const axom::Array<double> repeated {0.0, 0.5, 0.5, 1.0};
+  EXPECT_FALSE(KnotVector(repeated, 0, KnotVector::SkipValidityChecks {}).isValid());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, degree_zero_split)
+{
+  using KnotVector = primal::KnotVector<double>;
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+  const KnotVector kv(knots, 0);
+  KnotVector left, right;
+
+  kv.split(0.25, left, right);
+  EXPECT_TRUE(left.isValid());
+  EXPECT_TRUE(right.isValid());
+  EXPECT_EQ((axom::Array<double> {0.0, 0.25}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.25, 0.5, 1.0}), right.getArray());
+
+  // An existing knot becomes an endpoint of each child, with no extra copies.
+  kv.split(0.5, left, right);
+  EXPECT_EQ((axom::Array<double> {0.0, 0.5}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.5, 1.0}), right.getArray());
+
+  left = kv;
+  left.split(0.75, left, right, true);
+  EXPECT_EQ((axom::Array<double> {0.0, 2.0 / 3.0, 1.0}), left.getArray());
+  EXPECT_EQ((axom::Array<double> {0.0, 1.0}), right.getArray());
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_knotvector, skip_validity_checks_constructors)
 {
   using SkipTag = primal::KnotVector<double>::SkipValidityChecks;
@@ -591,6 +845,50 @@ TEST(primal_knotvector, validity_checks)
     primal::KnotVector<double> kvector(knots, 11, degree, SkipTag {});
 
     EXPECT_TRUE(kvector.isValid());
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_knotvector, endpoint_multiplicity)
+{
+  using KnotVector = primal::KnotVector<double>;
+  using SkipTag = KnotVector::SkipValidityChecks;
+
+  for(int degree = 0; degree <= 3; ++degree)
+  {
+    SCOPED_TRACE(degree);
+    const int copies = degree + 1;
+
+    // A minimum-size vector has no interior knots. Its two endpoints must differ.
+    axom::Array<double> knots(2 * copies);
+    knots.fill(0.0);
+    EXPECT_FALSE(KnotVector(knots, degree, SkipTag {}).isValid());
+
+    for(int i = copies; i < 2 * copies; ++i)
+    {
+      knots[i] = 1.0;
+    }
+
+    // Check each end independently, with and without interior knots.
+    auto check_endpoints = [&](const axom::Array<double>& valid) {
+      SCOPED_TRACE(valid.size());
+      EXPECT_TRUE(KnotVector(valid, degree, SkipTag {}).isValid());
+
+      axom::Array<double> extra_start(valid);
+      extra_start.insert(0, 0.0);
+      EXPECT_FALSE(KnotVector(extra_start, degree, SkipTag {}).isValid());
+
+      axom::Array<double> extra_end(valid);
+      extra_end.push_back(1.0);
+      EXPECT_FALSE(KnotVector(extra_end, degree, SkipTag {}).isValid());
+    };
+
+    check_endpoints(knots);
+
+    // Even a very short first span has positive length.
+    knots.insert(copies, 1e-18);
+    knots.insert(copies + 1, 0.75);
+    check_endpoints(knots);
   }
 }
 

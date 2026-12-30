@@ -18,6 +18,7 @@
 #include "axom/primal/operators/squared_distance.hpp"
 
 #include <cmath>
+#include <limits>
 
 namespace primal = axom::primal;
 
@@ -438,6 +439,12 @@ TEST(primal_curvature_operator, curvature_derivative_2d)
   const VectorType D3 {0.0, 0.0};
 
   EXPECT_NEAR(primal::curvatureDerivative(D1, D2, D3), -3.0 / std::sqrt(2.0), 1e-14);
+
+  // For (t, t^3), signed curvature crosses zero with slope 6 at t = 0.
+  const VectorType tangent {1.0, 0.0};
+  const VectorType zero {0.0, 0.0};
+  const VectorType third {0.0, 6.0};
+  EXPECT_EQ(6.0, primal::curvatureDerivative(tangent, zero, third));
 }
 
 //------------------------------------------------------------------------------
@@ -450,6 +457,112 @@ TEST(primal_curvature_operator, curvature_derivative_3d)
   const VectorType D3 {0.0, 0.0, 0.0};
 
   EXPECT_NEAR(primal::curvatureDerivative(D1, D2, D3), 3.0 / std::sqrt(2.0), 1e-14);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_curvature_operator, curvature_derivative_3d_underflow)
+{
+  auto check = [](auto h) {
+    using T = decltype(h);
+    using VectorType = primal::Vector<T, 3>;
+
+    // With unit speed and perpendicular acceleration, curvature is |h|.
+    // Its derivative is the component of D3 along the acceleration.
+    const VectorType D1 {1, 0, 0};
+    const VectorType D2 {0, h, 0};
+    const VectorType D3 {0, 6, 0};
+    EXPECT_EQ(std::abs(h), primal::curvature(D1, D2));
+    EXPECT_EQ(h > 0 ? 6 : -6, primal::curvatureDerivative(D1, D2, D3));
+
+    // If D3 equals D2, the unnormalized dot product also underflows.
+    EXPECT_EQ(std::abs(h), primal::curvatureDerivative(D1, D2, D2));
+  };
+
+  // Each value is representable, but its square rounds to zero.
+  check(1e-24f);
+  check(-1e-24f);
+  check(1e-200);
+  check(-1e-200);
+
+  // A subnormal squared norm also loses precision. The acceleration direction
+  // is (0, 3/5, 4/5), so the projection of D3 onto it is 4.
+  using Vec = primal::Vector<float, 3>;
+  const Vec D1 {1, 0, 0};
+  const Vec D2 {0, 3e-22f, 4e-22f};
+  const Vec D3 {0, 0, 5};
+  EXPECT_FLOAT_EQ(5e-22f, primal::curvature(D1, D2));
+  EXPECT_FLOAT_EQ(4.f, primal::curvatureDerivative(D1, D2, D3));
+
+  // The norm of (0, -s, s) rounds to s, so dividing by it gives a
+  // direction of length sqrt(2) instead of a unit direction.
+  auto check_subnormal = [](auto s) {
+    using T = decltype(s);
+    using VectorType = primal::Vector<T, 3>;
+    const VectorType D1 {1, 0, 0};
+    const VectorType D2 {0, s, s};
+    const VectorType D3 {0, 1, 1};
+    EXPECT_NEAR(std::sqrt(T(2)),
+                primal::curvatureDerivative(D1, D2, D3),
+                4 * std::numeric_limits<T>::epsilon());
+  };
+  check_subnormal(std::numeric_limits<float>::denorm_min());
+  check_subnormal(std::numeric_limits<double>::denorm_min());
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_curvature_operator, curvature_derivative_3d_isolated_zeros)
+{
+  using VectorType = primal::Vector<double, 3>;
+
+  // For (t, t^3, 0), curvature behaves like 6 |t| near zero.
+  // Even very small nonzero curvatures must retain the two distinct slopes.
+  auto cubic = [](double t) {
+    const VectorType D1 {1.0, 3 * t * t, 0.0};
+    const VectorType D2 {0.0, 6 * t, 0.0};
+    const VectorType D3 {0.0, 6.0, 0.0};
+    return primal::curvatureDerivative(D1, D2, D3);
+  };
+  EXPECT_NEAR(-6.0, cubic(-1e-18), 1e-14);
+  EXPECT_EQ(0.0, cubic(0.0));  // By convention at the cusp.
+  EXPECT_NEAR(6.0, cubic(1e-18), 1e-14);
+
+  // For (t, t^4, 0), curvature behaves like 12 t^2 and is smooth at zero.
+  auto quartic = [](double t) {
+    const VectorType D1 {1.0, 4 * t * t * t, 0.0};
+    const VectorType D2 {0.0, 12 * t * t, 0.0};
+    const VectorType D3 {0.0, 24 * t, 0.0};
+    return primal::curvatureDerivative(D1, D2, D3);
+  };
+  EXPECT_NEAR(-24e-6, quartic(-1e-6), 1e-14);
+  EXPECT_EQ(0.0, quartic(0.0));
+  EXPECT_NEAR(24e-6, quartic(1e-6), 1e-14);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_beziercurve, curvature_derivative_3d_straight)
+{
+  using PointType = primal::Point<double, 3>;
+  using BezierCurveType = primal::BezierCurve<double, 3>;
+
+  // The curve (2t + t^2, 0, 0) has parallel, nonzero first and second derivatives.
+  const PointType data[] = {PointType {0.0, 0.0, 0.0},
+                            PointType {1.0, 0.0, 0.0},
+                            PointType {3.0, 0.0, 0.0}};
+  const BezierCurveType curve(data, 2);
+
+  // In a general direction the cross product may be nonzero due to roundoff.
+  const PointType oblique[] = {PointType {0.0, 0.0, 0.0},
+                               PointType {0.3, 0.7, -1.1},
+                               PointType {0.9, 2.1, -3.3}};
+  const BezierCurveType obliqueCurve(oblique, 2);
+
+  for(double t : {0.0, 0.3, 0.5, 1.0})
+  {
+    EXPECT_EQ(0.0, curve.curvature(t));
+    EXPECT_EQ(0.0, curve.curvatureDerivative(t));
+    EXPECT_NEAR(0.0, obliqueCurve.curvature(t), 1e-14);
+    EXPECT_NEAR(0.0, obliqueCurve.curvatureDerivative(t), 1e-13);
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -697,6 +810,49 @@ TEST(primal_beziercurve, split_quadratic)
   }
 }
 
+TEST(primal_beziercurve, split_reused_outputs)
+{
+  using Curve = primal::BezierCurve<double, 2>;
+  using PointType = Curve::PointType;
+
+  const PointType points[] = {PointType {0, 0}, PointType {1, 2}, PointType {2, 0}};
+  const double weights[] = {1, 5, 1};
+  const Curve polynomial(points, 2);
+  const Curve rational(points, weights, 2);
+
+  // Map the child's unit interval back to its interval on the parent.
+  auto check_child = [](const Curve& parent, const Curve& child, double t0, double t1) {
+    EXPECT_EQ(parent.isRational(), child.isRational());
+    for(double s : {0.0, 0.25, 0.5, 0.75, 1.0})
+    {
+      const PointType expected = parent.evaluate(t0 + s * (t1 - t0));
+      const PointType actual = child.evaluate(s);
+      for(int i = 0; i < 2; ++i)
+      {
+        EXPECT_NEAR(expected[i], actual[i], 1e-14);
+      }
+    }
+  };
+
+  constexpr double t = 0.25;
+  Curve left = rational;
+  Curve right = rational;
+  polynomial.split(t, left, right);
+  check_child(polynomial, left, 0.0, t);
+  check_child(polynomial, right, t, 1.0);
+
+  rational.split(t, left, right);
+  check_child(rational, left, 0.0, t);
+  check_child(rational, right, t, 1.0);
+
+  // The input curve can also serve as the first output.
+  left = polynomial;
+  left.split(t, left, right);
+  check_child(polynomial, left, 0.0, t);
+  check_child(polynomial, right, t, 1.0);
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_beziercurve, isLinear)
 {
   SLIC_INFO("Testing isLinear() on Bezier curves");
@@ -766,6 +922,38 @@ TEST(primal_beziercurve, isLinear)
   }
 }
 
+//------------------------------------------------------------------------------
+TEST(primal_beziercurve, isLinear_squared_tolerance_per_point)
+{
+  using PointType = primal::Point<double, 2>;
+  using BezierCurveType = primal::BezierCurve<double, 2>;
+
+  // Each interior point is exactly at the squared tolerance in both modes.
+  // Summing the squared distances would give three times the tolerance.
+  constexpr double height = 0.125;
+  constexpr double tol = height * height;
+  const PointType data[] = {PointType {0., 0.},
+                            PointType {1., height},
+                            PointType {2., height},
+                            PointType {3., height},
+                            PointType {4., 0.}};
+  BezierCurveType curve(data, 4);
+  EXPECT_TRUE(curve.isLinear(tol));
+  EXPECT_TRUE(curve.isLinear(tol, true));
+
+  const primal::Segment<double, 2> segment(data[0], data[4]);
+  for(double t : {0.1, 0.3, 0.5, 0.7, 0.9})
+  {
+    EXPECT_LE(primal::squared_distance(curve.evaluate(t), segment), tol);
+  }
+
+  // One point beyond the tolerance suffices to reject the curve.
+  curve[2][1] = 2 * height;
+  EXPECT_FALSE(curve.isLinear(tol));
+  EXPECT_FALSE(curve.isLinear(tol, true));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_beziercurve, reverseOrientation)
 {
   SLIC_INFO("Testing reverseOrientation() on Bezier curves");

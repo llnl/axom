@@ -28,9 +28,7 @@
 #include <ostream>
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -323,15 +321,16 @@ public:
   }
 
   /*!
-   * \brief Predicate to check if the Bezier curve is approximately linear
+   * \brief Check whether the control points lie near the segment joining the endpoints.
    *
-   * This function checks if the internal control points of the BezierCurve
-   * are approximately on the line defined by its two endpoints
+   * \param [in] tol Maximum squared distance for each interior control point.
+   * \param [in] useStrictLinear If true, measure the distance to the corresponding
+   *   evenly spaced point on the segment. Otherwise, use the nearest point on the segment.
    *
-   * \param [in] tol Threshold for sum of squared distances
-   * \param [in] useStrictLinear If true, checks that the control points are
-   *   evenly spaced along the line and not too far from the line
-   * \return True if curve is near-linear
+   * \return True if every interior control point satisfies the tolerance.
+   *
+   * \note Both modes ignore weights. Even with evenly spaced control points,
+   *       a rational curve can traverse the segment at varying speed.
    */
   bool isLinear(double tol = 1e-8, bool useStrictLinear = false) const
   {
@@ -413,7 +412,7 @@ public:
    *
    * \param [in] target_degree Desired polynomial order (must be nonnegative)
    *
-   * \note For BezierPatch objects, `degree` is interchangeable with `order` 
+   * \note For BezierCurve objects, `degree` is interchangeable with `order`.
    * \note This is a no-op for empty curves (order < 0) or when the curve already has
    * a degree greater than or equal to \a target_degree
    */
@@ -727,9 +726,10 @@ public:
   /*!
    * \brief Computes the 0th, 1st, and 2nd derivatives of a Bezier curve
    *
-   * \param [in] t Parameter value at which to compute tangent 
+   * \param [in] t Parameter value at which to compute derivatives
    * \param [out] eval The value of the curve at \a t
-   * \param [out] Dt The tangent vector of the curve at \a t
+   * \param [out] Dt The first derivative at \a t
+   * \param [out] DtDt The second derivative at \a t
    */
   void evaluateSecondDerivative(T t, PointType& eval, VectorType& Dt, VectorType& DtDt) const
   {
@@ -1049,7 +1049,11 @@ public:
    *
    * \param [in] t The parameter value
    *
-   * \return The first curvature derivative with respect to the curve parameter
+   * \pre The curve has nonzero speed at \a t.
+   *
+   * \return The first curvature derivative with respect to the curve parameter.
+   *         In 3D, returns zero at zero curvature, including at a cusp of
+   *         the curvature where the derivative is undefined.
    */
   double curvatureDerivative(T t) const
   {
@@ -1072,6 +1076,8 @@ public:
    * \param [out] c2 Second output Bezier curve
    *
    * \pre Parameter \a t must be between 0 and 1
+   *
+   * \note Both outputs are rational if and only if the input curve is rational.
    */
   void split(T t, BezierCurve& c1, BezierCurve& c2) const
   {
@@ -1114,8 +1120,10 @@ public:
         c1.setWeight(p, c2.getWeight(0));
       }
     }
-    else  // Code can be simpler if not rational Bezier curves
+    else
     {
+      c1.makeNonrational();  // c2 already nonrational
+
       // Run de Casteljau algorithm
       // After each iteration, save the first control point into c1
       for(int p = 1; p <= ord; ++p)
@@ -1217,8 +1225,7 @@ std::ostream& operator<<(std::ostream& os, const BezierCurve<T, NDIMS>& bCurve)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::BezierCurve using fmt
 template <typename T, int NDIMS>

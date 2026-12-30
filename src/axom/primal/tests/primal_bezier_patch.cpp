@@ -948,6 +948,133 @@ TEST(primal_bezierpatch, rational_batch_derivatives)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_bezierpatch, polynomial_mixed_derivative)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  using VectorType = Patch::VectorType;
+
+  const double params[] = {0.0, 0.3, 0.5, 0.6, 1.0};
+  for(int p = 1; p <= 3; ++p)  // tests orders 1 to 3 in p
+  {
+    for(int q = 1; q <= 3; ++q)  // ... and orders 1 to 3 in q
+    {
+      // Start with the plane S(u,v) = (u, v, 0).
+      // Each control point (i,j) contributes its coordinates times B_i^p(u) B_j^q(v).
+      // Since  sum_i B_i^p(u) = 1  and  sum_i (i/p) B_i^p(u) = u,
+      // the x coefficients i/p reproduce u after summing over both axes.
+      // Likewise, the y coefficients j/q reproduce v.
+      Patch patch(p, q);
+      for(int i = 0; i <= p; ++i)
+      {
+        for(int j = 0; j <= q; ++j)
+        {
+          patch(i, j) = PointType {double(i) / p, double(j) / q, 0.0};
+        }
+      }
+
+      // Raising only the (p,q) corner leaves a single term in the height
+      //   z(u,v) = B_p^p(u) B_q^q(v) = u^p v^q.
+      patch(p, q)[2] = 1.0;
+
+      Patch rational(patch);
+      rational.makeRational();
+
+      for(double u : params)
+      {
+        for(double v : params)
+        {
+          SCOPED_TRACE(::testing::Message()
+                       << "p=" << p << ", q=" << q << ", u=" << u << ", v=" << v);
+          // S_uv = (0, 0, (d/du u^p) (d/dv v^q)).
+          const double du[] = {0.0, 1.0, 2 * u, 3 * u * u};
+          const double dv[] = {0.0, 1.0, 2 * v, 3 * v * v};
+          const VectorType mixed = patch.dudv(u, v);
+          EXPECT_NEAR(0.0, mixed[0], 1e-14);
+          EXPECT_NEAR(0.0, mixed[1], 1e-14);
+          EXPECT_NEAR(du[p] * dv[q], mixed[2], 1e-14);
+          EXPECT_EQ(mixed, patch.dvdu(u, v));
+
+          PointType eval;
+          VectorType Du, Dv, DuDu, DvDv, linear_uv, second_uv;
+          patch.evaluateLinearDerivatives(u, v, eval, Du, Dv, linear_uv);
+          patch.evaluateSecondDerivatives(u, v, eval, Du, Dv, DuDu, DvDv, second_uv);
+          const VectorType rational_uv = rational.dudv(u, v);
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(mixed[i], linear_uv[i], 1e-13);
+            EXPECT_NEAR(mixed[i], second_uv[i], 1e-13);
+            EXPECT_NEAR(mixed[i], rational_uv[i], 1e-13);
+          }
+        }
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_bezierpatch, mixed_derivative_separable_coordinates)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  using VectorType = Patch::VectorType;
+
+  // The x coordinate depends only on v and the y coordinate only on u.
+  const PointType points[] = {{1.0, 0.0, 0.0}, {1.e16, 0.0, 0.0}, {1.0, 1.0, 0.0}, {1.e16, 1.0, 0.0}};
+  const Patch patch(points, 1, 1);
+  constexpr double u = 0.25;
+  constexpr double v = 0.75;
+  const VectorType zero {};
+
+  EXPECT_EQ(zero, patch.dudv(u, v));
+  EXPECT_EQ(zero, patch.dvdu(u, v));
+
+  PointType eval;
+  VectorType du, dv, dudu, dvdv, mixed;
+  patch.evaluateLinearDerivatives(u, v, eval, du, dv, mixed);
+  EXPECT_EQ(zero, mixed);
+  patch.evaluateSecondDerivatives(u, v, eval, du, dv, dudu, dvdv, mixed);
+  EXPECT_EQ(zero, mixed);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_bezierpatch, mixed_derivative_zero_order)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+  const PointType points[] = {PointType {0, 0, 0}, PointType {1, 2, 0}, PointType {2, 0, 3}};
+
+  auto check_zero = [](const Patch& patch) {
+    const Patch::VectorType zero {};
+    for(double t : {0.0, 0.3, 1.0})
+    {
+      SCOPED_TRACE(t);
+      EXPECT_EQ(zero, patch.dudv(t, t));
+      EXPECT_EQ(zero, patch.dvdu(t, t));
+    }
+  };
+
+  for(Patch patch : {Patch(points, 0, 2), Patch(points, 2, 0), Patch(points, 0, 0)})
+  {
+    SCOPED_TRACE(::testing::Message()
+                 << "orders " << patch.getOrder_u() << ", " << patch.getOrder_v());
+    check_zero(patch);
+
+    patch.makeRational();
+    double weight = 1.0;
+    for(double& w : patch.getWeights())
+    {
+      w = weight++;
+    }
+    check_zero(patch);
+
+    // The cubed weight underflows in the rational quotient formula.
+    patch.getWeights().fill(1.e-120);
+    check_zero(patch);
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_bezierpatch, split_degenerate)
 {
   SLIC_INFO("Testing bezier Patch splitting for order 0 surface");
@@ -1093,6 +1220,68 @@ TEST(primal_bezierpatch, split_patch)
 
       EXPECT_NEAR(p1.evaluate(t, 1)[i], p3.evaluate(t, 0)[i], 1e-10);
       EXPECT_NEAR(p2.evaluate(t, 1)[i], p4.evaluate(t, 0)[i], 1e-10);
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_bezierpatch, split_reused_outputs)
+{
+  using Patch = primal::BezierPatch<double, 3>;
+  using PointType = Patch::PointType;
+
+  PointType points[] = {PointType {0, 0, 0},
+                        PointType {0, 1, 0},
+                        PointType {1, 0, 0},
+                        PointType {1, 1, 1}};
+  double weights[] = {1, 5, 2, 7};
+  const Patch polynomial(points, 1, 1);
+  const Patch rational(points, weights, 1, 1);
+
+  constexpr double u = 0.5;
+  constexpr double v = 0.25;
+  for(bool is_rational : {false, true})
+  {
+    SCOPED_TRACE(is_rational);
+    const Patch& parent = is_rational ? rational : polynomial;
+    const Patch& previous = is_rational ? polynomial : rational;
+
+    // Map the child's unit square back to its rectangle on the parent.
+    auto check_child = [&](const Patch& child, double u0, double u1, double v0, double v1) {
+      EXPECT_EQ(parent.isRational(), child.isRational());
+      for(double s : {0.0, 0.25, 0.5, 1.0})
+      {
+        for(double t : {0.0, 0.25, 0.5, 1.0})
+        {
+          const PointType expected = parent.evaluate(u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+          const PointType actual = child.evaluate(s, t);
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(expected[i], actual[i], 1e-14);
+          }
+        }
+      }
+    };
+
+    {
+      Patch p1 = previous, p2 = previous;
+      parent.split_u(u, p1, p2);
+      check_child(p1, 0.0, u, 0.0, 1.0);
+      check_child(p2, u, 1.0, 0.0, 1.0);
+    }
+    {
+      Patch p1 = previous, p2 = previous;
+      parent.split_v(v, p1, p2);
+      check_child(p1, 0.0, 1.0, 0.0, v);
+      check_child(p2, 0.0, 1.0, v, 1.0);
+    }
+    {
+      Patch p1 = previous, p2 = previous, p3 = previous, p4 = previous;
+      parent.split(u, v, p1, p2, p3, p4);
+      check_child(p1, 0.0, u, 0.0, v);
+      check_child(p2, u, 1.0, 0.0, v);
+      check_child(p3, 0.0, u, v, 1.0);
+      check_child(p4, u, 1.0, v, 1.0);
     }
   }
 }

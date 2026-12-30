@@ -40,9 +40,7 @@
 // C++ includes
 #include <cmath>
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 
 /// Struct containing tolerances shared across GWN values with sensible defaults
@@ -199,7 +197,9 @@ int winding_number(const Point<T, 2>& R,
  * \param [in] n The NURBS curve object 
  * \param [in] edge_tol The physical distance level at which objects are considered indistinguishable
  * \param [in] EPS Miscellaneous numerical tolerance level for nonphysical distances
- * 
+ *
+ * \note Degree-zero curves consist of isolated points and contribute zero winding.
+ *
  * \return The GWN.
  */
 template <typename T>
@@ -330,7 +330,7 @@ double winding_number(const Point<T, 2>& q,
  *
  * \param [in] query The query point to test
  * \param [in] nurbs_cache The NURBS curve cache data object containing memoized values
- * \param [out] isOnCurve Set to true is the query point is on the curve
+ * \param [out] isOnCurve True if the query lies on a curve of positive degree.
  * \param [in] edge_tol The physical distance level at which objects are considered indistinguishable
  * \param [in] EPS Miscellaneous numerical tolerance level for nonphysical distances
  * 
@@ -343,6 +343,13 @@ double winding_number(const Point<T, 2>& query,
                       double edge_tol = 1e-8,
                       double EPS = 1e-8)
 {
+  // Degree-zero spans are points and do not contribute to the winding number
+  if(nurbs_cache.getDegree() <= 0)
+  {
+    isOnCurve = false;
+    return 0.0;
+  }
+
   // Early return is possible for most points + curves
   if(!nurbs_cache.boundingBox().contains(query))
   {
@@ -961,6 +968,8 @@ double winding_number(const Point<T, 3>& query,
  * \param [in] disk_size The size of extracted disks as a percent of parameter bbox diagonal
  * \param [in] EPS Miscellaneous numerical tolerance level for nonphysical distances
  *
+ * \note A patch of degree zero in either direction contributes zero winding.
+ *
  * \warning Because the constructed cache object is discarded after gwn evaluation,
  *  this method is not accelerated via memoization
  * 
@@ -1088,5 +1097,4 @@ axom::Array<double> winding_number(const axom::Array<Point<T, 3>>& query_arr,
 }
 ///@}
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal

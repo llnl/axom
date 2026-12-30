@@ -15,7 +15,7 @@
 
 #include "axom/primal/geometry/NURBSCurve.hpp"
 #include "axom/primal/operators/intersect.hpp"
-#include <math.h>
+#include <cmath>
 
 namespace primal = axom::primal;
 
@@ -66,6 +66,7 @@ TEST(primal_nurbscurve, is_linear_predicate)
     c.setWeight(1, 2.0);
     c.setWeight(2, 0.5);
     EXPECT_TRUE(c.isLinear(tol));
+    EXPECT_TRUE(c.isLinear(tol, true));
   }
 
   // Strict mode requires a uniform control-point distribution along the endpoint segment
@@ -94,6 +95,33 @@ TEST(primal_nurbscurve, is_linear_predicate)
     c[2] = PointType {1.0, 0.0};
     EXPECT_TRUE(c.isLinear(tol, /*useStrictLinear=*/false));
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, is_linear_strict_checks_control_point_spacing)
+{
+  using PointType = primal::Point<double, 2>;
+  const PointType data[] = {PointType {0., 0.}, PointType {0.5, 0.}, PointType {1., 0.}};
+  primal::NURBSCurve<double, 2> curve(data, 3, 2);
+
+  // Inserting a knot preserves C(t) = (t, 0) but changes the control point spacing.
+  curve.insertKnot(0.5);
+  ASSERT_EQ(4, curve.getNumControlPoints());
+  EXPECT_EQ(0.25, curve[1][0]);
+  EXPECT_EQ(0.75, curve[2][0]);
+  EXPECT_TRUE(curve.isLinear());
+  EXPECT_FALSE(curve.isLinear(1e-8, true));
+  for(double t : {0.0, 0.125, 0.25, 0.5, 0.875, 1.0})
+  {
+    EXPECT_NEAR(t, curve.evaluate(t)[0], 1e-15);
+  }
+
+  // Conversely, evenly spaced control points can give a nonuniform speed.
+  curve[1][0] = 1. / 3.;
+  curve[2][0] = 2. / 3.;
+  EXPECT_TRUE(curve.isLinear());
+  EXPECT_TRUE(curve.isLinear(1e-8, true));
+  EXPECT_GT(curve.evaluate(0.25)[0], 0.25);
 }
 
 //------------------------------------------------------------------------------
@@ -599,6 +627,58 @@ TEST(primal_nurbscurve, first_derivatives)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, evaluate_derivatives_for_each_count)
+{
+  using Curve = primal::NURBSCurve<double, 3>;
+  using PointType = Curve::PointType;
+  using VectorType = Curve::VectorType;
+
+  constexpr int npts = 4;
+  const PointType data[npts] = {PointType {0.6, 1.2, 1.0},
+                                PointType {1.3, 1.6, 1.8},
+                                PointType {2.9, 2.4, 2.3},
+                                PointType {3.2, 3.5, 3.0}};
+  const double weights[npts] = {1.0, 2.0, 3.0, 4.0};
+
+  for(int degree = 0; degree < npts; ++degree)
+  {
+    for(bool rational : {false, true})
+    {
+      const Curve curve = rational ? Curve(data, weights, npts, degree) : Curve(data, npts, degree);
+
+      for(double t : {0.0, 0.3, 0.5, 1.0})
+      {
+        SCOPED_TRACE(::testing::Message()
+                     << "degree=" << degree << ", rational=" << rational << ", t=" << t);
+        const PointType expected = curve.evaluate(t);
+        PointType point;
+        axom::Array<VectorType> reference;
+        curve.evaluateDerivatives(t, 4, point, reference);
+        ASSERT_EQ(4, reference.size());
+
+        // Request the point alone with both an empty and a previously populated array.
+        axom::Array<VectorType> ders;
+        for(int d : {0, 1, 2, 3, 0})
+        {
+          SCOPED_TRACE(d);
+          PointType eval;
+          curve.evaluateDerivatives(t, d, eval, ders);
+          ASSERT_EQ(d, ders.size());
+          for(int i = 0; i < 3; ++i)
+          {
+            EXPECT_NEAR(expected[i], eval[i], 1e-13);
+            for(int k = 0; k < d; ++k)
+            {
+              EXPECT_NEAR(reference[k][i], ders[k][i], 1e-11);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, second_derivatives)
 {
   SLIC_INFO("Testing NURBS second derivative calculation");
@@ -750,6 +830,38 @@ TEST(primal_nurbscurve, knot_insertion)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbscurve, insert_knot_return_value)
+{
+  using PointType = primal::Point<double, 2>;
+  const PointType data[] = {PointType {0., 0.},
+                            PointType {1., 1.},
+                            PointType {2., 0.},
+                            PointType {3., 1.}};
+  // The initial knots are {0, 0, 0, 0.5, 1, 1, 1}.
+  primal::NURBSCurve<double, 2> curve(data, 4, 2);
+
+  EXPECT_EQ(3, curve.insertKnot(0.25));
+  EXPECT_EQ(0.25, curve.getKnot(3));
+
+  // The span starts at the last copy of 0.5, even when insertion is a no-op.
+  EXPECT_EQ(4, curve.insertKnot(0.5));
+  EXPECT_EQ(8, curve.getNumKnots());
+  EXPECT_EQ(5, curve.insertKnot(0.5, 2));
+  EXPECT_EQ(0.5, curve.getKnot(4));
+  EXPECT_EQ(0.5, curve.getKnot(5));
+  EXPECT_EQ(5, curve.insertKnot(0.5));
+  EXPECT_EQ(9, curve.getNumKnots());
+
+  // The endpoints select the first and last nonempty spans.
+  EXPECT_EQ(2, curve.insertKnot(0.0));
+  EXPECT_EQ(0.0, curve.getKnot(2));
+  const auto last = curve.getNumControlPoints() - 1;
+  EXPECT_EQ(last, curve.insertKnot(1.0));
+  EXPECT_EQ(0.5, curve.getKnot(last));
+  EXPECT_EQ(9, curve.getNumKnots());
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbscurve, curve_splitting)
 {
   SLIC_INFO("Testing NURBS curve splitting");
@@ -813,6 +925,155 @@ TEST(primal_nurbscurve, curve_splitting)
   }
 
   return;
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, degree_zero_insertion)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using PointType = Curve::PointType;
+  const axom::Array<PointType> points {PointType {1, 2}, PointType {3, 4}, PointType {5, 6}};
+  const axom::Array<double> weights {2, 3, 4};
+  const axom::Array<double> knots {0.0, 0.25, 0.75, 1.0};
+
+  for(bool rational : {false, true})
+  {
+    SCOPED_TRACE(rational);
+    const Curve original = rational ? Curve(points, weights, knots) : Curve(points, knots);
+    Curve curve(original);
+    ASSERT_EQ(0, curve.getDegree());
+
+    // Subdividing the middle span duplicates only its point and weight.
+    EXPECT_EQ(2, curve.insertKnot(0.5, 3));
+    ASSERT_TRUE(curve.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.25, 0.5, 0.75, 1.0}), curve.getKnots().getArray());
+    EXPECT_EQ((axom::Array<PointType> {points[0], points[1], points[1], points[2]}),
+              curve.getControlPoints());
+    EXPECT_EQ(rational, curve.isRational());
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2, 3, 3, 4}), curve.getWeights());
+    }
+    for(double t : {0.0, 0.25, 0.375, 0.5, 0.625, 0.75, 1.0})
+    {
+      EXPECT_EQ(original.evaluate(t), curve.evaluate(t));
+    }
+
+    const Curve inserted(curve);
+    EXPECT_EQ(2, curve.insertKnot(0.5));
+    curve.insertKnot(0.25, 2);
+    curve.insertKnot(0.0);
+    curve.insertKnot(1.0);
+    EXPECT_EQ(inserted, curve);
+  }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, normalized_split_preserves_short_span)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {1, -1}, Point {1, 0}, Point {1, 1}};
+  const axom::Array<double> knots {-1., -1e-18, 0., 1.};
+  const Curve curve(points, knots);
+
+  // On the left child, 1 - 1e-18 rounds to 1. Keep the last span distinct
+  // so each point still has its own span and its own Bezier piece.
+  Curve left, right;
+  ASSERT_TRUE(curve.split(0., left, right, true));
+  ASSERT_TRUE(left.isValidNURBS());
+  ASSERT_TRUE(right.isValidNURBS());
+  ASSERT_EQ(2, left.getNumKnotSpans());
+  ASSERT_EQ(1, right.getNumKnotSpans());
+  EXPECT_EQ(0., left.getMinKnot());
+  EXPECT_EQ(std::nextafter(1., 0.), left.getKnot(1));
+  EXPECT_EQ(1., left.getMaxKnot());
+  EXPECT_EQ(points[1], left.evaluate(1.));
+  EXPECT_EQ(points[2], right.evaluate(0.));
+
+  const auto leftPieces = left.extractBezier();
+  const auto rightPieces = right.extractBezier();
+  ASSERT_EQ(2, leftPieces.size());
+  ASSERT_EQ(1, rightPieces.size());
+  EXPECT_EQ(points[0], leftPieces[0][0]);
+  EXPECT_EQ(points[1], leftPieces[1][0]);
+  EXPECT_EQ(points[2], rightPieces[0][0]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, degree_zero_split)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using PointType = Curve::PointType;
+  const axom::Array<PointType> points {PointType {1, 2}, PointType {3, 4}};
+  const axom::Array<double> weights {2, 3};
+  const axom::Array<double> knots {0.0, 0.5, 1.0};
+
+  for(bool rational : {false, true})
+  {
+    SCOPED_TRACE(rational);
+    const Curve curve = rational ? Curve(points, weights, knots) : Curve(points, knots);
+    Curve left, right;
+
+    // Inside a constant span both children take the same value at the split.
+    ASSERT_TRUE(curve.split(0.25, left, right));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ(rational, left.isRational());
+    EXPECT_EQ(rational, right.isRational());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.25}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.25, 0.5, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points[0], left.evaluate(0.25));
+    EXPECT_EQ(points[0], right.evaluate(0.25));
+    EXPECT_EQ(points[1], right.evaluate(0.5));
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2.0}), left.getWeights());
+      EXPECT_EQ(weights, right.getWeights());
+    }
+
+    // At the jump, the first child ends at the left limit. The second
+    // starts with the original curve's value at the knot.
+    curve.bisect(left, right);
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ(0.5, left.getMaxKnot());
+    EXPECT_EQ(0.5, right.getMinKnot());
+    EXPECT_EQ(points[0], left.evaluate(0.5));
+    EXPECT_EQ(points[1], curve.evaluate(0.5));
+    EXPECT_EQ(curve.evaluate(0.5), right.evaluate(0.5));
+    if(rational)
+    {
+      EXPECT_EQ((axom::Array<double> {2.0}), left.getWeights());
+      EXPECT_EQ((axom::Array<double> {3.0}), right.getWeights());
+    }
+
+    // Normalize an in-place split inside the last span.
+    left = curve;
+    ASSERT_TRUE(left.split(0.75, left, right, true));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 2.0 / 3.0, 1.0}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.0, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points, left.getControlPoints());
+    EXPECT_EQ(points[1], right.evaluate(0.0));
+    if(rational)
+    {
+      EXPECT_EQ(weights, left.getWeights());
+      EXPECT_EQ((axom::Array<double> {3.0}), right.getWeights());
+    }
+
+    // Split the remaining single span, reusing the input as the right child.
+    ASSERT_TRUE(right.split(0.5, left, right));
+    ASSERT_TRUE(left.isValidNURBS());
+    ASSERT_TRUE(right.isValidNURBS());
+    EXPECT_EQ((axom::Array<double> {0.0, 0.5}), left.getKnots().getArray());
+    EXPECT_EQ((axom::Array<double> {0.5, 1.0}), right.getKnots().getArray());
+    EXPECT_EQ(points[1], left.evaluate(0.5));
+    EXPECT_EQ(points[1], right.evaluate(0.5));
+    EXPECT_EQ(left.getWeights(), right.getWeights());
+    EXPECT_EQ(rational, right.isRational());
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -1025,6 +1286,77 @@ TEST(primal_nurbscurve, nurbs_reverse_orientation)
       EXPECT_NEAR(p[i], p_reversed[i], 1e-13);
     }
   }
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_nonuniform_interval)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {0, 0}, Point {1, 1}, Point {2, 0}, Point {3, 1}};
+  const axom::Array<double> weights {1, 2, 3, 4};
+  const axom::Array<double> knots {0.1, 0.1, 0.1, 0.3, 0.7, 0.7, 0.7};
+  const Curve curve(points, weights, knots);
+  Curve reversed(curve);
+  reversed.reverseOrientation();
+
+  ASSERT_TRUE(reversed.isValidNURBS());
+  EXPECT_EQ(0.1, reversed.getMinKnot());
+  EXPECT_EQ(0.7, reversed.getMaxKnot());
+  EXPECT_EQ(points[3], reversed.evaluate(0.1));
+  EXPECT_EQ(points[0], reversed.evaluate(0.7));
+  for(double t : {0.15, 0.3, 0.4, 0.55, 0.65})
+  {
+    const Point expected = curve.evaluate(t);
+    const Point actual = reversed.evaluate(0.8 - t);
+    EXPECT_NEAR(expected[0], actual[0], 1e-13);
+    EXPECT_NEAR(expected[1], actual[1], 1e-13);
+  }
+
+  reversed.reverseOrientation();
+  EXPECT_EQ(points, reversed.getControlPoints());
+  EXPECT_EQ(weights, reversed.getWeights());
+  EXPECT_DOUBLE_EQ(0.3, reversed.getKnot(3));
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_short_span)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {0, 0}, Point {1, 1}, Point {2, 0}};
+  const axom::Array<double> knots {0, 0, 1e-18, 1, 1};
+  Curve curve(points, knots);
+  curve.reverseOrientation();
+
+  ASSERT_TRUE(curve.isValidNURBS());
+  ASSERT_EQ(2, curve.getNumKnotSpans());
+  EXPECT_EQ(1.0, curve.getMaxKnot());
+  EXPECT_EQ(points[1], curve.evaluate(curve.getKnot(2)));
+  EXPECT_EQ(points[0], curve.evaluate(1.0));
+  const auto pieces = curve.extractBezier();
+  ASSERT_EQ(2, pieces.size());
+  EXPECT_EQ(points[2], pieces[0][0]);
+  EXPECT_EQ(points[1], pieces[0][1]);
+  EXPECT_EQ(points[1], pieces[1][0]);
+  EXPECT_EQ(points[0], pieces[1][1]);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, reverse_degree_zero_jump)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  const axom::Array<Point> points {Point {1, 2}, Point {3, 4}};
+  const axom::Array<double> knots {0.0, 0.25, 1.0};
+  Curve curve(points, knots);
+  curve.reverseOrientation();
+  ASSERT_TRUE(curve.isValidNURBS());
+  EXPECT_EQ(0.75, curve.getKnot(1));
+  EXPECT_EQ(points[1], curve.evaluate(0.5));
+  // The reversed curve is right-continuous, so the jump takes the original left limit.
+  EXPECT_EQ(points[0], curve.evaluate(0.75));
+  EXPECT_EQ(points[0], curve.evaluate(1.0));
 }
 
 //------------------------------------------------------------------------------
@@ -1336,6 +1668,25 @@ TEST(primal_nurbscurve, curvature_derivative3d)
 {
   checkCircularArcCurvatureDerivative3D<float>(1.e-5F);
   checkCircularArcCurvatureDerivative3D<double>(1.e-10);
+}
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbscurve, curvature_derivative3d_straight)
+{
+  using PointType = primal::Point<double, 3>;
+  using NURBSCurveType = primal::NURBSCurve<double, 3>;
+
+  // A straight curve with nonconstant speed.
+  const PointType data[] = {PointType {0.0, 0.0, 0.0},
+                            PointType {1.0, 0.0, 0.0},
+                            PointType {3.0, 0.0, 0.0}};
+  const NURBSCurveType curve(data, 3, 2);
+
+  for(double t : {0.0, 0.3, 0.5, 1.0})
+  {
+    EXPECT_EQ(0.0, curve.curvature(t));
+    EXPECT_EQ(0.0, curve.curvatureDerivative(t));
+  }
 }
 
 //------------------------------------------------------------------------------

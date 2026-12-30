@@ -26,9 +26,7 @@
 
 #include <ostream>
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -1133,86 +1131,19 @@ public:
                                 Vector<T, NDIMS>& Du,
                                 Vector<T, NDIMS>& Dv) const
   {
-    using axom::utilities::lerp;
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
-    axom::Array<T, 2> dCmat(ord_u + 1, ord_v + 1);
+    axom::Array<T, 2> dCmat(axom::StackArray<axom::IndexType, 2> {{ord_u + 1, ord_v + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
 
     if(!isRational())
     {
       // Do de Casteljau until we get a 2x2
       for(int i = 0; i < NDIMS; ++i)
       {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          for(int q = 0; q <= ord_v; ++q)
-          {
-            dCmat(p, q) = m_controlPoints(p, q)[i];
-          }
-        }
-
-        // Store the size after each de Casteljau reduction is made
-        int end_u = ord_u;
-        int end_v = ord_v;
-
-        // Do de Casteljau over the longer direction first
-        if(ord_u >= ord_v)
-        {
-          // Stop 1 steps early in u
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= end_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-
-          // Stop 1 steps early in v
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-        }
-        else
-        {
-          // Stop 1 steps early in v
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-
-          // Stop 2 steps early in v over the three columns
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= end_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-        }
+        int end_u, end_v;
+        reduceToBilinear(u, v, i, dCmat, end_u, end_v);
 
         // By now, the first 2x2 submatrix of dCmat should have
         //  all the intermediate values needed
@@ -1293,89 +1224,21 @@ public:
                                  Vector<T, NDIMS>& Dv,
                                  Vector<T, NDIMS>& DuDv) const
   {
-    using axom::utilities::lerp;
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
-    axom::Array<T, 2> dCmat(ord_u + 1, ord_v + 1);
+    axom::Array<T, 2> dCmat(axom::StackArray<axom::IndexType, 2> {{ord_u + 1, ord_v + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
 
     if(!isRational())
     {
       // Do de Casteljau until we get a 2x2
       for(int i = 0; i < NDIMS; ++i)
       {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          for(int q = 0; q <= ord_v; ++q)
-          {
-            dCmat(p, q) = m_controlPoints(p, q)[i];
-          }
-        }
+        int end_u, end_v;
+        reduceToBilinear(u, v, i, dCmat, end_u, end_v);
 
-        // Store the size after each de Casteljau reduction is made
-        int end_u = ord_u;
-        int end_v = ord_v;
-
-        // Do de Casteljau over the longer direction first
-        if(ord_u >= ord_v)
-        {
-          // Stop 1 steps early in u
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= end_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-
-          // Stop 1 steps early in v
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-        }
-        else
-        {
-          // Stop 1 steps early in v
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-
-          // Stop 2 steps early in v over the three columns
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= end_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-        }
-
-        // By now, the first 2x2 submatrix of dCmat should have
-        //  all the intermediate values needed
+        // By now, the first 2x2 submatrix of dCmat should have all the intermediate values needed
 
         // Compute first order derivatives
         // clang-format off
@@ -1385,7 +1248,7 @@ public:
                                   v * (dCmat(1, 1) - dCmat(0, 1)) );
           Dv[i] = ord_v * ( (1 - u) * (dCmat(0, 1) - dCmat(0, 0)) + 
                                   u * (dCmat(1, 1) - dCmat(1, 0)) );
-          DuDv[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
+          DuDv[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
           eval[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) + (1 - u) * v * dCmat(0, 1) + u * v * dCmat(1, 1);
         }
         else if (end_u == 1 && end_v == 0)
@@ -1634,7 +1497,7 @@ public:
                                   v * (dCmat(1, 1) - dCmat(0, 1)) );
           Dv[i] = ord_v * ( (1 - u) * (dCmat(0, 1) - dCmat(0, 0)) + 
                                   u * (dCmat(1, 1) - dCmat(1, 0)) );
-          DuDv[i] = ord_u * ord_v * (dCmat(1, 1) - dCmat(1, 0) - dCmat(0, 1) + dCmat(0, 0));
+          DuDv[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
           eval[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) + (1 - u) * v * dCmat(0, 1) + u * v * dCmat(1, 1);
         }
         else if (end_u == 1 && end_v == 0)
@@ -1741,110 +1604,30 @@ public:
    * \param [in] v Parameter value at which to evaluate on the second axis
    * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
    *
-   * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   * \note The mixed derivative is zero if either patch order is zero.
    */
   VectorType dudv(T u, T v) const
   {
-    using axom::utilities::lerp;
-
     const int ord_u = getOrder_u();
     const int ord_v = getOrder_v();
 
-    // If the curve is nonrational, we can use standard de Casteljau
+    if(ord_u == 0 || ord_v == 0)
+    {
+      return VectorType {};
+    }
+
     if(!isRational())
     {
-      Vector<T, NDIMS> val;
-
-      axom::Array<T, 2> dCmat(ord_u + 1, ord_v + 1);
-      axom::Array<T, 2> dWmat(ord_u + 1, ord_v + 1);
-
-      // Do de Casteljau until we get a 2x2
+      VectorType val;
+      axom::Array<T, 2> dCmat(axom::StackArray<axom::IndexType, 2> {{ord_u + 1, ord_v + 1}},
+                              axom::MALLOC_ALLOCATOR_ID);
       for(int i = 0; i < NDIMS; ++i)
       {
-        for(int p = 0; p <= ord_u; ++p)
-        {
-          for(int q = 0; q <= ord_v; ++q)
-          {
-            dCmat(p, q) = m_controlPoints(p, q)[i];
-          }
-        }
-
-        // Store the size after each de Casteljau reduction is made
-        int end_u = ord_u;
-        int end_v = ord_v;
-
-        // Do de Casteljau over the longer direction first
-        if(ord_u >= ord_v)
-        {
-          // Stop 1 steps early in u
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= ord_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-
-          // Stop 1 steps early in u
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-        }
-        else
-        {
-          // Stop 1 step early in v
-          while(end_v > 1)
-          {
-            end_v -= 1;
-            for(int k = 0; k <= end_v; ++k)
-            {
-              for(int p = 0; p <= end_u; ++p)
-              {
-                dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
-              }
-            }
-          }
-
-          // Stop 1 step early in v over the two columns
-          while(end_u > 1)
-          {
-            end_u -= 1;
-            for(int k = 0; k <= end_u; ++k)
-            {
-              for(int q = 0; q <= ord_v; ++q)
-              {
-                dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
-              }
-            }
-          }
-        }
-
-        // Do the evaluation, accounting for insufficient control points
-        if(end_u == 0 || end_v == 0)
-        {
-          val[i] = 0.0;
-        }
-        else
-        {
-          // clang-format off
-        val[i] = (1 - u) * (1 - v) * dCmat(0, 0) + u * (1 - v) * dCmat(1, 0) +
-                       (1 - u) * v * dCmat(0, 1) +       u * v * dCmat(1, 1);
-          // clang-format on
-        }
+        int end_u, end_v;
+        reduceToBilinear(u, v, i, dCmat, end_u, end_v);
+        // Each differentiation contributes its order and one forward difference.
+        val[i] = ord_u * ord_v * ((dCmat(1, 1) - dCmat(0, 1)) - (dCmat(1, 0) - dCmat(0, 0)));
       }
-
       return val;
     }
     // If rational, construct the 4D homogeneous surface,
@@ -1889,7 +1672,7 @@ public:
    * \param [in] v Parameter value at which to evaluate on the second axis
    * \return vec The vector value of S_uv(u, v) == S_vu(u, v)
    *
-   * \note We typically find the tangent of the patch at \a u and \a v between 0 and 1
+   * \note Equivalent to calling dudv(\a u, \a v).
    */
   VectorType dvdu(T u, T v) const { return dudv(u, v); }
 
@@ -1914,6 +1697,8 @@ public:
 
   ///@{
   /// \name Functions dealing with patch subdivision
+  ///
+  /// All outputs are rational if and only if the input patch is rational.
 
   /*!
    * \brief Splits a Bezier patch into two Bezier patches
@@ -1988,6 +1773,8 @@ public:
     }
     else
     {
+      p1.makeNonrational();  // p2 already nonrational
+
       for(int q = 0; q <= ord_v; ++q)
       {
         p1(0, q) = m_controlPoints(0, q);
@@ -2009,6 +1796,7 @@ public:
     }
   }
 
+  /// Split the patch along a fixed value of v
   void split_v(T v, BezierPatch& p1, BezierPatch& p2) const
   {
     using axom::utilities::lerp;
@@ -2057,6 +1845,8 @@ public:
     }
     else
     {
+      p1.makeNonrational();  // p2 already nonrational
+
       for(int p = 0; p <= ord_u; ++p)
       {
         p1(p, 0) = m_controlPoints(p, 0);
@@ -2165,6 +1955,62 @@ public:
   }
 
 private:
+  // Copy coordinate i of the control net into dCmat and reduce it with de Casteljau steps,
+  // the longer direction first, until at most two points remain on each axis.
+  // On return, end_u and end_v are the last indices of the remaining net (0 or 1).
+  void reduceToBilinear(T u, T v, int i, axom::Array<T, 2>& dCmat, int& end_u, int& end_v) const
+  {
+    using axom::utilities::lerp;
+    const int ord_u = getOrder_u();
+    const int ord_v = getOrder_v();
+    for(int p = 0; p <= ord_u; ++p)
+    {
+      for(int q = 0; q <= ord_v; ++q)
+      {
+        dCmat(p, q) = m_controlPoints(p, q)[i];
+      }
+    }
+
+    end_u = ord_u;
+    end_v = ord_v;
+    auto reduce_u = [&]() {
+      while(end_u > 1)
+      {
+        --end_u;
+        for(int k = 0; k <= end_u; ++k)
+        {
+          for(int q = 0; q <= end_v; ++q)
+          {
+            dCmat(k, q) = lerp(dCmat(k, q), dCmat(k + 1, q), u);
+          }
+        }
+      }
+    };
+    auto reduce_v = [&]() {
+      while(end_v > 1)
+      {
+        --end_v;
+        for(int k = 0; k <= end_v; ++k)
+        {
+          for(int p = 0; p <= end_u; ++p)
+          {
+            dCmat(p, k) = lerp(dCmat(p, k), dCmat(p, k + 1), v);
+          }
+        }
+      }
+    };
+    if(ord_u >= ord_v)
+    {
+      reduce_u();
+      reduce_v();
+    }
+    else
+    {
+      reduce_v();
+      reduce_u();
+    }
+  }
+
   /// Check that the weights used are positive, and
   ///  that there is one for each control node
   bool isValidRational() const
@@ -2233,5 +2079,4 @@ std::ostream& operator<<(std::ostream& os, const BezierPatch<T, NDIMS>& bPatch)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal

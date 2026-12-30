@@ -108,6 +108,23 @@ The Axom project release numbers follow [Semantic Versioning](http://semver.org/
   otherwise. The read-only `AXOM_SLIC_DEBUG_MACROS_ENABLED` preprocessor macro
   provides the effective `0` or `1` state for source-code guards; it must not be
   defined directly.
+- Primal: Fixed an out-of-bounds access in `NURBSCurve::evaluateDerivatives()` when requesting zero derivatives.
+- Primal: Degree-zero NURBS curves and patches now support knot insertion and splitting.
+  At a jump, the left child ends at the left limit and the right child starts at the right-hand value.
+- Primal: Splitting an untrimmed NURBS patch into an existing patch clears that patch's old trimming curves.
+- Primal: Splitting a NURBS patch where a trimming curve has a knot no longer adds a trimming curve of near-zero length.
+- Primal: `BezierPatch::dudv()` and `dvdu()` now return the mixed second derivative for polynomial patches,
+  and zero for patches of order zero in either direction, including rational patches.
+- Primal: `KnotVector::isValid()` rejects zero-length domains and excess endpoint multiplicity.
+- Primal: `KnotVector` and NURBS reversal preserves both endpoints exactly.  Reversal, normalization and rescaling
+  preserve distinct knots when representable and keep trim control points on their knot line or within their knot span.
+  Rescaling to the current endpoints leaves the patch unchanged. It also reduces rounding errors for trims between knots on narrow intervals far from zero.
+- Primal: NURBS patch expansion and scaling now extend each axis by the correct amount and preserve endpoint multiplicities.
+  Scaling by one leaves the geometry unchanged. Removing trims makes the entire patch visible.
+- Primal: Fixed underflow in 3D curvature and its derivative for small nonzero cross products.
+  On regular 3D curves, `curvatureDerivative()` returns zero at zero curvature. This includes cusps
+  of unsigned curvature, where the derivative is undefined (we use zero by convention).
+- Primal and Quest: Degree-zero NURBS curves and patches, and empty patches, contribute zero winding.
 
 ## [Version 0.15.0] - Release date 2026-08-28
 

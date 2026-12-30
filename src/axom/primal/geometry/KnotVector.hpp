@@ -15,13 +15,54 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <ostream>
 #include "axom/fmt.hpp"
 
-namespace axom
+namespace axom::primal
 {
-namespace primal
+namespace detail
 {
+// Reflect a knot or trimming coordinate about the midpoint of [a, b].
+// Exchange endpoints exactly, even when a + b rounds or overflows.
+template <typename T>
+T reflectParameter(T t, T a, T b)
+{
+  if(t == a)
+  {
+    return b;
+  }
+  if(t == b)
+  {
+    return a;
+  }
+
+  // For like-signed endpoints, subtract first to avoid overflowing a + b.
+  // For opposite signs, add first to avoid overflowing a difference.
+  if(a >= 0)
+  {
+    return a + (b - t);
+  }
+  return b <= 0 ? b - (t - a) : (a + b) - t;
+}
+
+// Map a knot or trimming coordinate from [lo, hi] to [a, b].
+template <typename T>
+T rescaleParameter(T u, T lo, T hi, T a, T b)
+{
+  // Halve the coordinates if the length of the original interval overflows.
+  const T span = hi - lo;
+  const T t = std::isfinite(span) ? (u - lo) / span : (u / 2 - lo / 2) / (hi / 2 - lo / 2);
+
+  // Interpolate offsets from the nearer endpoint to preserve small distances
+  // on intervals far from zero. Across zero, use the endpoints directly
+  // since their difference can overflow.
+  const T origin = (a > 0 || b < 0) ? (t < 0.5 ? a : b) : T {0};
+  return origin + axom::utilities::lerp(a - origin, b - origin, t);
+}
+}  // namespace detail
+
 // Forward declare the templated classes and operator functions
 template <typename T>
 class KnotVector;
@@ -40,7 +81,7 @@ std::ostream& operator<<(std::ostream& os, const KnotVector<T>& kVec);
  * This class maintains the degree and requirements on a knot vector, namely
  *  > Monotonicity (u_i <= u_i+1)
  *  > Open/Clamped-ness (degree + 1 knots at beginning and end)
- *  > Continuity (maximum internal knot multiplicity = degree)
+ *  > Internal knot multiplicity at most max(degree, 1)
  */
 template <typename T>
 class KnotVector
@@ -63,15 +104,9 @@ public:
   /**
    * \name Constructors for KnotVector
    *  
-   * The KnotVector class provides constructors that allow initialization from a user-supplied array of knots
-   * and a specified degree and enforces several conditions to ensure validity: 
-   * - the degree must be at least -1
-   * - the knot array must contain at least \a (degree + 1) elements, 
-   * - if the knot array is not empty, its data pointer must not be nullptr.
-   * 
-   * These checks guarantee that the constructed KnotVector adheres to the requirements for B-Spline/NURBS curves,
-   * such as monotonicity, clamped ends, and appropriate internal knot multiplicity. The isValid() method is used
-   * to verify that the resulting instance meets all necessary criteria for a valid knot span.
+   * Constructors that take a knot array assert isValid() by default.
+   * To validate potentially invalid input yourself, pass SkipValidityChecks
+   * and call isValid() on the resulting knot vector.
    */
 
   /*!
@@ -79,9 +114,8 @@ public:
    *
    * \param [in] knots the knot vector
    * \param [in] degree the degree of the curve
-   * \pre \a degree >= 1. When degree is less than 0, the KnotVector is invalid
-   * \pre The \a knots can be empty when the degree is -1, otherwise knots.data() is not \a nullptr
-   * \sa isValid() tests conditions for a valid knot span instance
+   * \pre \a degree >= 0. At degree zero, each knot occurs exactly once.
+   * \pre The supplied knots and degree must satisfy isValid().
    */
   KnotVector(axom::ArrayView<const T> knots, int degree)
     : KnotVector(knots, degree, SkipValidityChecks {})
@@ -228,15 +262,17 @@ public:
   /// \brief Return the degree of the knot vector
   int getDegree() const { return m_deg; }
 
+  /// \brief Internal knots may occur up to degree times, or once for degree zero.
+  int getMaxInternalMultiplicity() const { return axom::utilities::max(m_deg, 1); }
+
   /*!
    * \brief Reset the knot vector for the given degree
    *
-   * \param [in] degree The target degree
-   * 
-   * If the target degree is greater than the current degree, the knot vector
-   *  must be expanded to remain valid (clamped)
-   * 
-   * \warning This method will always replace existing knot values
+   * \param [in] degree The nonnegative target degree
+   *
+   * \warning This replaces all knots with a uniform knot vector on [0, 1].
+   *          Increasing the degree creates a single span requiring \a degree + 1 control points.
+   *          Otherwise the implied control point count stays the same.
    */
   void setDegree(int degree)
   {
@@ -274,11 +310,12 @@ public:
    *  \brief Return if the knot vector is valid
    * 
    *  Checks that the knot vector satisfies all requirements for a valid B-spline/NURBS knot vector:
-   *  degree >= 0, sufficient knots, monotonic sequence, clamped ends, and valid internal multiplicities.
+   *  nonnegative degree, sufficient knots, nondecreasing order, a positive-length domain,
+   *  exactly degree + 1 copies of each endpoint, and valid internal multiplicities.
    * 
    *  \param [in] verbose When true, emits a warning message describing the first failing check.
    * 
-   *  \note Only the *first* validation error is reported when \a verbose is true.
+   *  \note Only the first validation error is reported when \a verbose is true.
    *        Fix that error and call \a isValid(true) again to discover subsequent errors.
    * 
    *  \return true if the knot vector satisfies all validity conditions, false otherwise
@@ -304,7 +341,7 @@ public:
       return false;
     }
 
-    // For clamped knot vectors, we require at least (p+1) repeated knots at each end
+    // A clamped vector needs room for degree + 1 copies of each endpoint.
     const axom::IndexType min_num_knots = static_cast<axom::IndexType>(2 * (m_deg + 1));
     if(m_knots.size() < min_num_knots)
     {
@@ -334,7 +371,7 @@ public:
       }
     }
 
-    // Check for clamped-ness
+    // Check that both ends are clamped.
     const auto nkts = m_knots.size();
     const auto minKnot = getMinKnot();
     const auto maxKnot = getMaxKnot();
@@ -364,6 +401,32 @@ public:
       }
     }
 
+    // The domain must have positive length
+    if(!(minKnot < maxKnot))
+    {
+      SLIC_WARNING_ROOT_IF(
+        verbose,
+        axom::fmt::format("Invalid KnotVector: domain has zero length (min knot = max knot = {})",
+                          minKnot));
+      return false;
+    }
+
+    // Extra copies of an end knot leave the first or last span with zero length
+    const bool extra_first = !(minKnot < m_knots[m_deg + 1]);
+    if(extra_first || !(m_knots[nkts - m_deg - 2] < maxKnot))
+    {
+      const T knot = extra_first ? minKnot : maxKnot;
+      SLIC_WARNING_ROOT_IF(
+        verbose,
+        axom::fmt::format("Invalid KnotVector: more than degree + 1 copies of the {} knot "
+                          "(knot={}, copies={}, degree={})",
+                          extra_first ? "first" : "last",
+                          knot,
+                          std::count(m_knots.begin(), m_knots.end(), knot),
+                          m_deg));
+      return false;
+    }
+
     // Check for continuity
     T this_knot = m_knots[m_deg];
     int this_multiplicity = 1;
@@ -377,11 +440,11 @@ public:
       else
       {
         this_multiplicity++;
-        if(this_multiplicity > m_deg)
+        if(this_multiplicity > getMaxInternalMultiplicity())
         {
           SLIC_WARNING_ROOT_IF(
             verbose,
-            axom::fmt::format("Invalid KnotVector: internal knot multiplicity exceeds degree "
+            axom::fmt::format("Invalid KnotVector: internal knot multiplicity exceeds its limit "
                               "(knot={}, multiplicity={}, degree={})",
                               this_knot,
                               this_multiplicity,
@@ -445,11 +508,12 @@ public:
   const T& operator[](axom::IndexType i) const { return m_knots[i]; }
 
   /*!
-   * \brief Setter for the knot vector
+   * \brief Access a knot by mutable reference
    *
    * \param [in] i The vector index
    * 
-   * \pre Assumes that the knot vector will remain valid after the change
+   * \pre The knot vector must be valid when this accessor is called.
+   * \note The caller must preserve validity. Writes through the returned reference are unchecked.
    * 
    * \return A reference to the knot value at index i
    */
@@ -494,73 +558,77 @@ public:
   ///@{
   /// \name Query/modify KnotVector parametrization
 
-  /// \brief Normalize the knot vector to the span of [0, 1]
-  void normalize()
-  {
-    const T min_knot = getMinKnot();
-    if(const T span = getMaxKnot() - min_knot; span > 0)
-    {
-      for(T& knot : m_knots)
-      {
-        knot = (knot - min_knot) / span;
-      }
-    }
-    else
-    {
-      for(T& knot : m_knots)
-      {
-        knot = T {};
-      }
-    }
-  }
+  /// \brief Rescale the knot vector to [0, 1], preserving distinct spans.
+  void normalize() { rescale(T {0}, T {1}); }
 
   /*!
-   * \brief Rescale the knot vector to the span of [a, b]
-   * 
+   * \brief Rescale the knot vector to [a, b]
+   *
    * \param [in] a The lower bound of the new knot vector
    * \param [in] b The upper bound of the new knot vector
-   * 
-   * \pre Requires a < b
+   *
+   * \pre The interval [a, b] must have a < b and enough representable values for all distinct knots.
+   * \note Knots that round to the same value are separated using adjacent representable values,
+   *       preserving span counts and multiplicities.
+   *       Rescaling to the current endpoints leaves the knots unchanged.
+   *
+   * \return True if any knot was moved from its affinely mapped value to keep the spans distinct
    */
-  void rescale(T a, T b)
+  bool rescale(T a, T b)
   {
     SLIC_ASSERT(a < b);
 
-    const T min_knot = getMinKnot();
-    if(const T span = getMaxKnot() - min_knot; span > 0)
+    // Empty or undersized vectors have no pair of clamped endpoints.
+    if(m_deg < 0 || m_knots.size() / 2 <= m_deg)
     {
-      for(T& knot : m_knots)
-      {
-        knot = axom::utilities::lerp(a, b, (knot - min_knot) / span);
-      }
+      return false;
     }
-    else
+
+    const T lo = getMinKnot();
+    const T hi = getMaxKnot();
+    if(lo == a && hi == b)
     {
-      for(T& knot : m_knots)
-      {
-        knot = a;
-      }
+      return false;
     }
+    if(!(lo < hi))
+    {
+      m_knots.fill(a);
+      return false;
+    }
+
+    // Set the clamped endpoints exactly, independent of interpolation roundoff.
+    for(int i = 0; i <= m_deg; ++i)
+    {
+      m_knots[i] = a;
+      m_knots[m_knots.size() - 1 - i] = b;
+    }
+
+    return mapInteriorKnots([=](T u) { return detail::rescaleParameter(u, lo, hi, a, b); });
   }
 
-  /// \brief Reverse the knot vector
-  void reverse()
+  /*!
+   * \brief Reflect the interior knots while preserving the clamped endpoints exactly.
+   *
+   * Distinct knots that round to the same value are separated using adjacent representable values.
+   * This preserves span counts and knot multiplicities,
+   * but reversing twice may not recover the original interior knots exactly.
+   *
+   * \return True if any knot was moved from its reflected value to keep the spans distinct
+   */
+  bool reverse()
   {
-    const axom::IndexType nkts = m_knots.size();
-    const axom::IndexType knot_mid = (nkts + 1) / 2;
-
-    // Flip the vector
-    for(int i = 0; i < knot_mid; ++i)
+    const axom::IndexType first = m_deg + 1;
+    const auto last = m_knots.size() - first;
+    if(first >= last)
     {
-      axom::utilities::swap(m_knots[i], m_knots[nkts - 1 - i]);
+      return false;
     }
 
-    // Replace each knot with sum - knot_value
-    const T the_sum = getMinKnot() + getMaxKnot();
-    for(int i = 0; i < nkts; ++i)
-    {
-      m_knots[i] = the_sum - m_knots[i];
-    }
+    const T a = getMinKnot();
+    const T b = getMaxKnot();
+    std::reverse(m_knots.data() + first, m_knots.data() + last);
+
+    return mapInteriorKnots([a, b](T u) { return detail::reflectParameter(u, a, b); });
   }
 
   /*!
@@ -570,8 +638,8 @@ public:
    * \param [in] t The value of the knot to insert
    * \param [in] r The number of times to insert the knot
    *  
-   * \pre Assumes that the input span is correct for input t, and that
-   *  the knot is not present enough times to exceed the degree 
+   * \pre The span contains \a t and the resulting internal multiplicity
+   *      does not exceed getMaxInternalMultiplicity().
    */
   void insertKnotBySpan(axom::IndexType span, T t, int r)
   {
@@ -589,12 +657,11 @@ public:
    * \brief Insert a knot into the vector to have the given multiplicity
    * 
    * \param [in] t The value of the knot to insert
-   * \param [in] target_mutliplicity The number of times the knot will be present
+   * \param [in] target_multiplicity The requested multiplicity of the knot
    *
    * \pre Assumes that the input t is within the knot vector (up to some tolerance)
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Insertion stops at getMaxInternalMultiplicity(). Endpoints are unchanged.
    */
   void insertKnot(T t, int target_multiplicity)
   {
@@ -603,11 +670,11 @@ public:
     int multiplicity;
     const auto span = findSpan(t, multiplicity);
 
-    // Compute how many knots should be inserted
-    const int r =
-      axom::utilities::clampVal(target_multiplicity - multiplicity, 0, m_deg - multiplicity);
-
-    insertKnotBySpan(span, t, r);
+    const int target = axom::utilities::min(target_multiplicity, getMaxInternalMultiplicity());
+    if(target > multiplicity)
+    {
+      insertKnotBySpan(span, t, target - multiplicity);
+    }
   }
 
   /// \brief Checks if given parameter is in knot span (to a tolerance)
@@ -616,7 +683,7 @@ public:
     return (t >= getMinKnot() - EPS) && (t <= getMaxKnot() + EPS);
   }
 
-  /// \brief Checks if given parameter is *interior* to knot span (to a tolerance)
+  /// \brief Check whether t lies strictly between the endpoints, with no tolerance.
   bool isValidInteriorParameter(T t) const { return (t > getMinKnot()) && (t < getMaxKnot()); }
 
   ///@}
@@ -761,8 +828,8 @@ public:
    * 
    * \param [in] t The parameter value
    * 
-   * \pre Assumes that the input t is within the knot vector (up to a tolerance)
-   * 
+   * \pre \a t lies in the closed knot domain.
+   *
    * \return An array of the `m_deg + 1` non-zero basis functions evaluated at t
    */
   axom::Array<T> calculateBasisFunctions(T t) const
@@ -778,11 +845,12 @@ public:
    * \param [in] t The parameter value
    * \param [in] n The number of derivatives to compute
    * 
-   * Implementation adapted from Algorithm A2.2 on page 70 of "The NURBS Book".
+   * Implementation adapted from Algorithm A2.3 of "The NURBS Book" (2nd edition).
    *
    * \pre Assumes that the input t is within the provided knot span
    * 
-   * \return An array of the `n + 1` derivatives evaluated at t
+   * \return Basis function values in row zero and derivatives of orders 1 through \a n
+   *         in the corresponding rows.
    */
   axom::Array<axom::Array<T>> derivativeBasisFunctionsBySpan(axom::IndexType span, T t, int n) const
   {
@@ -960,6 +1028,7 @@ public:
   /*!
    * \brief Evaluates the NURBS basis functions and derivatives using a caller-supplied workspace
    *
+   * \pre The span contains \a t and \a n is between zero and the degree, inclusive.
    * \note This overload avoids per-call dynamic allocations by reusing memory in \a workspace.
    * \warning The returned views are only valid until \a workspace is reused.
    */
@@ -1162,9 +1231,9 @@ public:
    * \param [in] t The parameter value
    * \param [in] n The number of derivatives to compute
    * 
-   * \pre Assumes that the input t is within the knot vector (up to a tolerance)
-   * 
-   * \return An array of the `n + 1` derivatives evaluated at t
+   * \pre \a t lies in the closed knot domain.
+   *
+   * \return Basis function values in row zero and derivatives of orders 1 through \a n in the corresponding rows.
    */
   axom::Array<axom::Array<T>> derivativeBasisFunctions(T t, int n) const
   {
@@ -1185,9 +1254,7 @@ public:
    * \param [out] k2 The second knot vector
    * \param [in] normalize Whether to normalize the output knot vectors
    * 
-   * \warning Assumes that the multiplicity of the knot at which 
-   *  the vector will be split is equal to the degree, or the
-   *  returned knot vectors will be invalid
+   * \pre The split knot is interior and has multiplicity getMaxInternalMultiplicity().
    */
   void splitBySpan(axom::IndexType span, KnotVector& k1, KnotVector& k2, bool normalize = false) const
   {
@@ -1196,24 +1263,26 @@ public:
     const auto nkts = getNumKnots();
 
     // Create a copy of the vector in case k1 or k2 is the same as *this
-    KnotVector<T> data(*this);
+    const KnotVector<T> data(*this);
 
     // Copy the degree
     k1.m_deg = m_deg;
     k2.m_deg = m_deg;
 
-    // Copy the knots
-    k1.m_knots.resize(span + 2);
+    // Clamp both children at the split knot. At degree zero the single
+    // existing copy already clamps the end of the first child.
+    const auto left_size = span + (m_deg == 0 ? 1 : 2);
+    k1.m_knots.resize(left_size);
     k2.m_knots.resize(nkts - span + m_deg);
 
-    k1.m_knots[span + 1] = data[span];
-    for(int i = 0; i < span + 1; ++i)
+    for(axom::IndexType i = 0; i < left_size - 1; ++i)
     {
       k1.m_knots[i] = data[i];
     }
+    k1.m_knots[left_size - 1] = data[span];
 
     k2.m_knots[0] = data[span];
-    for(int i = 0; i < nkts - span + m_deg - 1; ++i)
+    for(axom::IndexType i = 0; i < nkts - span + m_deg - 1; ++i)
     {
       k2.m_knots[i + 1] = data[span + i - m_deg + 1];
     }
@@ -1245,10 +1314,10 @@ public:
     int multiplicity;
     axom::IndexType span = findSpan(t, multiplicity);
 
+    const int r = getMaxInternalMultiplicity() - multiplicity;
     k1 = *this;
-    k1.insertKnotBySpan(span, t, m_deg - multiplicity);
-
-    k1.splitBySpan(span + m_deg - multiplicity, k1, k2, normalize);
+    k1.insertKnotBySpan(span, t, r);
+    k1.splitBySpan(span + r, k1, k2, normalize);
   }
 
   ///@}
@@ -1300,6 +1369,68 @@ public:
   }
 
 private:
+  // Map each distinct interior knot once, preserving its multiplicity.
+  // The caller sets the endpoints and orders the knots so their mapped
+  // values increase before rounding.
+  // Returns true if any knot was moved from its mapped value to keep the spans distinct.
+  template <typename Transform>
+  bool mapInteriorKnots(Transform transform)
+  {
+    const axom::IndexType first = m_deg + 1;
+    const auto last = m_knots.size() - first;
+    const T a = getMinKnot();
+    const T b = getMaxKnot();
+
+    // If a knot rounds onto b, work backward from b,
+    // placing each distinct knot just below its successor.
+    auto pack_knots_below_max = [&](axom::IndexType first_unmapped) {
+      for(auto end = last; end > first;)
+      {
+        const T knot = m_knots[end - 1];
+        const T upper = m_knots[end];
+        const bool already_mapped = end <= first_unmapped;
+        if(already_mapped && knot < upper)
+        {
+          break;  // The remaining mapped knots already fit.
+        }
+
+        // Never group an original knot with an already mapped one.
+        const auto begin = already_mapped ? first : first_unmapped;
+        const T value = std::nextafter(upper, a);
+        SLIC_ERROR_IF(value <= a, "Too few representable values for the distinct knots");
+        do
+        {
+          m_knots[--end] = value;
+        } while(end > begin && m_knots[end - 1] == knot);
+      }
+    };
+
+    // Move a colliding knot just past its predecessor if there is room.
+    bool separated = false;
+    for(auto i = first; i < last;)
+    {
+      const T knot = m_knots[i];
+      const T previous = m_knots[i - 1];
+      T value = transform(knot);
+      if(value <= previous)
+      {
+        value = std::nextafter(previous, b);
+        separated = true;
+      }
+      if(value >= b)
+      {
+        pack_knots_below_max(i);
+        return true;
+      }
+
+      do
+      {
+        m_knots[i++] = value;
+      } while(i < last && m_knots[i] == knot);
+    }
+    return separated;
+  }
+
   int m_deg;
   axom::Array<T> m_knots;
 };
@@ -1313,8 +1444,7 @@ std::ostream& operator<<(std::ostream& os, const KnotVector<T>& kvector)
   kvector.print(os);
   return os;
 }
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::KnotVector using fmt
 template <typename T>

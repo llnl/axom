@@ -29,14 +29,15 @@
 #include "axom/primal/operators/detail/winding_number_2d_impl.hpp"
 #include "axom/primal/operators/detail/intersect_bezier_impl.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <ostream>
 #include <math.h>
 
 #include "axom/fmt.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 // Forward declare the templated classes and operator functions
 template <typename T, int NDIMS>
@@ -693,6 +694,14 @@ public:
   /// \brief Returns the degree of the NURBS Patch on the second axis
   int getDegree_v() const { return m_knotvec_v.getDegree(); }
 
+  /*!
+   * \brief Check whether both degrees are positive
+   *
+   * If not, the patch is empty or consists of separate curves or points. It then has
+   * no area, and contributes nothing to surface integrals or the winding number.
+   */
+  bool hasPositiveDegrees() const { return getDegree_u() > 0 && getDegree_v() > 0; }
+
   /// \brief Returns the order (degree + 1) of the NURBS Patch on the first axis
   int getOrder_u() const { return m_knotvec_u.getDegree() + 1; }
 
@@ -1016,19 +1025,19 @@ public:
    * \brief Insert a knot to the u knot vector to have the given multiplicity
    *
    * \param [in] u The parameter value of the knot to insert
-   * \param [in] target_multiplicity The multiplicity of the knot to insert
-   * \return The index of the new knot
+   * \param [in] target_multiplicity Requested total multiplicity of the knot (must be positive)
    * 
    * Algorithm A5.3 on p. 155 of "The NURBS Book"
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Internal knot multiplicity is limited to the degree, or one for degree zero.
+   *       Inserting a new knot at degree zero duplicates the span's points and weights.
    * 
    * \pre Requires \a u in the span of the knots (up to a small tolerance)
    * 
    * \note If u is outside the knot span up this tolerance, it is clamped to the span
    * 
-   * \return The (maximum) index of the new knot
+   * \return The span index after clamping and insertion, even if no knot was added.
+   * \sa NURBSCurve::insertKnot()
    */
   axom::IndexType insertKnot_u(T u, int target_multiplicity = 1)
   {
@@ -1056,7 +1065,8 @@ public:
     const int k = static_cast<int>(m_knotvec_u.findSpan(u, s));
 
     // Find how many knots we need to insert
-    int r = axom::utilities::min(target_multiplicity - s, p - s);
+    const int r =
+      axom::utilities::min(target_multiplicity, m_knotvec_u.getMaxInternalMultiplicity()) - s;
     if(r <= 0)
     {
       return k;
@@ -1065,8 +1075,9 @@ public:
     // Temporary span index stays `int` since the surrounding algorithm is degree/span based.
     int L;
 
-    // Compute the alphas, which depend only on the knot vector
-    axom::Array<T, 2> alpha(p - s, r + 1);
+    // Compute the alphas, which depend only on the knot vector.
+    axom::Array<T, 2> alpha(axom::StackArray<axom::IndexType, 2> {{p - s, r + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
     for(int j = 1; j <= r; ++j)
     {
       L = k - p + j;
@@ -1085,8 +1096,8 @@ public:
     }
 
     // Store a temporary array of points and weights
-    CoordsVec tempControlPoints(p + 1);
-    WeightsVec tempWeights(isRationalPatch ? p + 1 : 0);
+    CoordsVec tempControlPoints(p + 1, p + 1, axom::MALLOC_ALLOCATOR_ID);
+    WeightsVec tempWeights(isRationalPatch ? p + 1 : 0, 0, axom::MALLOC_ALLOCATOR_ID);
 
     // Insert the knot for each row
     for(int row = 0; row <= nq; ++row)
@@ -1108,6 +1119,12 @@ public:
         {
           newWeights(i + r, row) = m_weights(i, row);
         }
+      }
+
+      // At degree zero the copies above already repeat the point of the span being cut
+      if(p == 0)
+      {
+        continue;
       }
 
       // Load auxiliary control points
@@ -1183,19 +1200,19 @@ public:
    * \brief Insert a knot to the v knot vector to have the given multiplicity
    *
    * \param [in] v The parameter value of the knot to insert
-   * \param [in] target_multiplicity The multiplicity of the knot to insert
-   * \return The index of the new knot
+   * \param [in] target_multiplicity Requested total multiplicity of the knot (must be positive)
    * 
    * Algorithm A5.3 on p. 155 of "The NURBS Book"
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Internal knot multiplicity is limited to the degree, or one for degree zero.
+   *       Inserting a new knot at degree zero duplicates the span's points and weights.
    * 
    * \pre Requires \a v in the span of the knots (up to a small tolerance)
    * 
    * \note If v is outside the knot span up this tolerance, it is clamped to the span
    * 
-   * \return The (maximum) index of the new knot
+   * \return The span index after clamping and insertion, even if no knot was added.
+   * \sa NURBSCurve::insertKnot()
    */
   axom::IndexType insertKnot_v(T v, int target_multiplicity = 1)
   {
@@ -1223,7 +1240,8 @@ public:
     const int k = static_cast<int>(m_knotvec_v.findSpan(v, s));
 
     // Find how many knots we need to insert
-    int r = axom::utilities::min(target_multiplicity - s, q - s);
+    const int r =
+      axom::utilities::min(target_multiplicity, m_knotvec_v.getMaxInternalMultiplicity()) - s;
     if(r <= 0)
     {
       return k;
@@ -1232,8 +1250,9 @@ public:
     // Temporary span index stays `int` since the surrounding algorithm is degree/span based.
     int L;
 
-    // Compute the alphas, which depend only on the knot vector
-    axom::Array<T, 2> alpha(q - s, r + 1);
+    // Compute the alphas, which depend only on the knot vector.
+    axom::Array<T, 2> alpha(axom::StackArray<axom::IndexType, 2> {{q - s, r + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
     for(int j = 1; j <= r; ++j)
     {
       L = k - q + j;
@@ -1252,8 +1271,8 @@ public:
     }
 
     // Store a temporary array of points and weights
-    CoordsVec tempControlPoints(q + 1);
-    WeightsVec tempWeights(isRationalPatch ? q + 1 : 0);
+    CoordsVec tempControlPoints(q + 1, q + 1, axom::MALLOC_ALLOCATOR_ID);
+    WeightsVec tempWeights(isRationalPatch ? q + 1 : 0, 0, axom::MALLOC_ALLOCATOR_ID);
 
     // Insert the knot for each row
     for(int col = 0; col <= np; ++col)
@@ -1275,6 +1294,12 @@ public:
         {
           newWeights(col, i + r) = m_weights(col, i);
         }
+      }
+
+      // At degree zero the copies above already repeat the point of the span being cut
+      if(q == 0)
+      {
+        continue;
       }
 
       // Load auxiliary control points
@@ -1360,10 +1385,15 @@ public:
   /*!
    * \brief Reverses the order of one direction of the NURBS patch's control points and weights
    *
-   * This method does not affect the position of the patch in space, or its 
-   *  trimming curves, but it does reverse the patch's normal vectors. 
+   * Reflects the trimming curves in parameter space to preserve the visible
+   * surface in physical space and reverses the patch's normal vectors.
    * 
    * \param [in] axis orientation of patch. 0 to reverse in u, 1 for reverse in v
+   *
+   * \note If rounding forces distinct knots apart, trimming curve control points are
+   *       mapped through the resulting piecewise linear knot map. Each coordinate stays
+   *       within its original knot span, but a span narrowed to a few representable
+   *       values cannot preserve coordinates inside it.
    */
   void reverseOrientation(int axis)
   {
@@ -1399,21 +1429,7 @@ public:
       }
     }
 
-    m_knotvec_u.reverse();
-
-    // Mirror the trimming curves on the u-axis
-    auto min_u = m_knotvec_u[0];
-    auto max_u = m_knotvec_u[m_knotvec_u.getNumKnots() - 1];
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][0] = min_u + max_u - curve[i][0];
-      }
-
-      curve.reverseOrientation();
-    }
+    transformKnotsAndTrims(0, KnotTransform::Reverse);
   }
 
   /// \brief Reverses the order of the control points, weights, and knots on the second axis
@@ -1438,28 +1454,15 @@ public:
       }
     }
 
-    m_knotvec_v.reverse();
-
-    // Mirror the trimming curves on the v-axis
-    auto min_v = m_knotvec_v[0];
-    auto max_v = m_knotvec_v[m_knotvec_v.getNumKnots() - 1];
-
-    for(auto& curve : m_trimmingCurves)
-    {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][1] = min_v + max_v - curve[i][1];
-      }
-
-      curve.reverseOrientation();
-    }
+    transformKnotsAndTrims(1, KnotTransform::Reverse);
   }
 
   /*!
    * \brief Swap the axes such that s(u, v) becomes s(v, u)
    *
-   * This method does not affect the position of the patch in space,
-   *  or its trimming curves.
+   * This method does not affect the position of the patch in space.
+   * It swaps the coordinates of the trimming curves to preserve the visible surface,
+   * and reverses their orientation to match.
    */
   void swapAxes()
   {
@@ -1506,42 +1509,19 @@ public:
   }
 
   /// \brief Normalize the knot vectors to the span [0, 1]
-  void normalize()
-  {
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), 0.0, 1.0);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), 0.0, 1.0);
-
-    m_knotvec_u.normalize();
-    m_knotvec_v.normalize();
-  }
+  void normalize() { rescale(T {0}, T {1}); }
 
   /// \brief Normalize the knot vector in u to the span [0, 1]
-  void normalize_u()
-  {
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), 0.0, 1.0);
-
-    m_knotvec_u.normalize();
-  }
+  void normalize_u() { rescale_u(T {0}, T {1}); }
 
   /// \brief Normalize the knot vector in v to the span [0, 1]
-  void normalize_v()
-  {
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), 0.0, 1.0);
-
-    m_knotvec_v.normalize();
-  }
+  void normalize_v() { rescale_v(T {0}, T {1}); }
 
   /// \brief Normalize to the span [0, N] x [0, M] where N and M are the number of spans in u and v
   void normalizeBySpan()
   {
-    const T n = static_cast<T>(m_knotvec_u.getNumKnotSpans());
-    const T m = static_cast<T>(m_knotvec_v.getNumKnotSpans());
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), T {0}, n);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), T {0}, m);
-
-    m_knotvec_u.rescale(T {0}, n);
-    m_knotvec_v.rescale(T {0}, m);
+    rescale_u(T {0}, static_cast<T>(m_knotvec_u.getNumKnotSpans()));
+    rescale_v(T {0}, static_cast<T>(m_knotvec_v.getNumKnotSpans()));
   }
 
   /*!
@@ -1551,16 +1531,16 @@ public:
    * \param [in] b The upper bound of the new knot vector
    * 
    * \pre Requires a < b
+   * \note Rescaling to the current endpoints leaves the patch unchanged.
+   * \note If rounding forces distinct knots apart, trimming curve control points are
+   *       mapped through the resulting piecewise linear knot map. Each coordinate stays
+   *       within its original knot span, but a span narrowed to a few representable
+   *       values cannot preserve coordinates inside it.
    */
   void rescale(T a, T b)
   {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), a, b);
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), a, b);
-
-    m_knotvec_u.rescale(a, b);
-    m_knotvec_v.rescale(a, b);
+    rescale_u(a, b);
+    rescale_v(a, b);
   }
 
   /*!
@@ -1571,14 +1551,7 @@ public:
    * 
    * \pre Requires a < b
    */
-  void rescale_u(T a, T b)
-  {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_u(getMinKnot_u(), getMaxKnot_u(), a, b);
-
-    m_knotvec_u.rescale(a, b);
-  }
+  void rescale_u(T a, T b) { transformKnotsAndTrims(0, KnotTransform::Rescale, a, b); }
 
   /*!
    * \brief Rescale the knot vector in v to the span of [a, b]
@@ -1588,14 +1561,7 @@ public:
    * 
    * \pre Requires a < b
    */
-  void rescale_v(T a, T b)
-  {
-    SLIC_ASSERT(a < b);
-
-    rescaleTrimmingCurves_v(getMinKnot_v(), getMaxKnot_v(), a, b);
-
-    m_knotvec_v.rescale(a, b);
-  }
+  void rescale_v(T a, T b) { transformKnotsAndTrims(1, KnotTransform::Rescale, a, b); }
 
   /// \brief Function to check if the u parameter is within the knot span
   bool isValidParameter_u(T u, T EPS = 1e-8) const
@@ -1619,15 +1585,16 @@ public:
    * \brief Scale the parameter space of the NURBS patch geometry 
    *         linearly (by tangents) in all directions
    *
-   * \param [in] scaleFactor The multiplicative factor to expand each knot vector by
-   * \param [in] removeTrimmingCurves If true, the resulting patch has no trimming curves
+   * \param [in] scaleFactor Each end of each parameter interval is extended by
+   *             (scaleFactor - 1) times the original interval length.
+   *             A factor of one only removes trimming curves if requested.
+   * \param [in] removeTrimmingCurves If true, remove all trimming curves
+   *             and make the entire expanded patch visible.
    *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
-   * \note This function only affects the geometry of the untrimmed NURBS patch, 
-   *       and does not affect any existing trimming curves (unless explicitly removed)
-   * 
-   * \post If removeTrimmingCurves is false, the resulting patch will be trimmed.
+   * \note For factors greater than one, see expandParameterSpace() for
+   *       endpoint rounding and trimming behavior.
    * 
    * \warning Method becomes numerically unstable for large values of scaleFactor,
    *           or for rational patches with a large range of weights.
@@ -1635,30 +1602,48 @@ public:
   void scaleParameterSpace(double scaleFactor, bool removeTrimmingCurves = false)
   {
     SLIC_ASSERT(scaleFactor >= 1.0);
+    if(scaleFactor == 1.0)
+    {
+      if(removeTrimmingCurves)
+      {
+        makeUntrimmed();
+      }
+      return;
+    }
+
     SLIC_WARNING_IF(scaleFactor > 1.15,
                     "Expanding patch parameter space is numerically unstable "
                     "for large values of scaleFactor.");
 
-    double expansionAmount_u = (getMaxKnot_u() - getMinKnot_u()) * (scaleFactor - 1.0);
-    double expansionAmount_v = (getMaxKnot_v() - getMinKnot_v()) * (scaleFactor - 1.0);
-
-    expandParameterSpace(expansionAmount_u, expansionAmount_v, removeTrimmingCurves);
+    // Keep a positive extension even if the product underflows to zero.
+    auto extension = [scaleFactor](double length) {
+      return axom::utilities::max(length * (scaleFactor - 1.0),
+                                  std::numeric_limits<double>::denorm_min());
+    };
+    expandParameterSpace(extension(getMaxKnot_u() - getMinKnot_u()),
+                         extension(getMaxKnot_v() - getMinKnot_v()),
+                         removeTrimmingCurves);
   }
 
   /*!
    * \brief Expand the parameter space of the NURBS patch geometry 
    *         linearly (by tangents) in all directions by a fixed amount
    *
-   * \param [in] expansionAmount_u The absolute additive amount by which the u is expanded
-   * \param [in] expansionAmount_v The absolute additive amount by which the v is expanded
-   * \param [in] removeTrimmingCurves If true, the resulting patch has no trimming curves
+   * \param [in] expansionAmount_u Amount to add at each end of the u interval
+   * \param [in] expansionAmount_v Amount to add at each end of the v interval
+   * \param [in] removeTrimmingCurves If true, remove all trimming curves
+   *             and make the entire expanded patch visible.
+   *
+   * \pre Both expansion amounts must be positive.
    *
    * Algorithm from Wolters, Hans J., "Extensions: Extrapolation Methods for CAD", 1999
    * 
-   * \note This function only affects the geometry of the untrimmed NURBS patch, 
-   *       and does not affect any existing trimming curves (unless explicitly removed)
-   * 
-   * \post If removeTrimmingCurves is false, the resulting patch will be trimmed.
+   * \note By default, existing trimming curves are preserved.
+   *       An untrimmed patch is trimmed to its original parameter domain.
+   *
+   * \note If a positive extension rounds away, the endpoint moves to the
+   *       next representable knot in that direction. If any new endpoint
+   *       would be nonfinite, the patch is left unchanged.
    * 
    * \warning Method becomes numerically unstable for values of expansionAmount that are
    *           a large fraction of the existing parameter size, or for rational patches 
@@ -1675,9 +1660,32 @@ public:
                     "for values of expansionAmount that are a large fraction of "
                     "the patch's length in parameter space.");
 
+    // The old endpoints become interior knots. Each new endpoint must be
+    // distinct from its neighbor to preserve the clamped multiplicity.
+    auto extend = [](T endpoint, double delta) {
+      const T value = static_cast<T>(endpoint + delta);
+      if(value != endpoint)
+      {
+        return value;
+      }
+      constexpr T inf = std::numeric_limits<T>::infinity();
+      return std::nextafter(endpoint, delta < 0 ? -inf : inf);
+    };
+
+    const T new_min_u = extend(getMinKnot_u(), -expansionAmount_u);
+    const T new_max_u = extend(getMaxKnot_u(), expansionAmount_u);
+    const T new_min_v = extend(getMinKnot_v(), -expansionAmount_v);
+    const T new_max_v = extend(getMaxKnot_v(), expansionAmount_v);
+    if(!std::isfinite(new_min_u) || !std::isfinite(new_max_u) || !std::isfinite(new_min_v) ||
+       !std::isfinite(new_max_v))
+    {
+      SLIC_WARNING("Cannot expand the patch beyond the finite knot range.");
+      return;
+    }
+
     if(removeTrimmingCurves)
     {
-      m_trimmingCurves.clear();
+      makeUntrimmed();
     }
     else if(!isTrimmed())
     {
@@ -1694,8 +1702,7 @@ public:
       return;
     }
 
-    // When the patch is expanded in homogeneous space,
-    //  weights may become negative.
+    // When the patch is expanded in homogeneous space, weights may become negative.
     // We gurantee no negative weights by restricting this expansion
     //  to w > min_weight in homogeous space
     double min_weight = 0.0;
@@ -1740,8 +1747,15 @@ public:
       }
     }
 
-    int nkts_v = static_cast<int>(m_knotvec_v.getNumKnots());
-    int nkts_u = static_cast<int>(m_knotvec_u.getNumKnots());
+    const auto numKnots_u = m_knotvec_u.getNumKnots();
+    const auto numKnots_v = m_knotvec_v.getNumKnots();
+
+    // Use the actual signed extension at each end since rounding can differ.
+    // Rational weights may limit each step.
+    const double alpha_min_v =
+      (new_min_v - getMinKnot_v()) / (m_knotvec_v[deg_v + 1] - getMinKnot_v()) * deg_v;
+    const double alpha_max_v =
+      (new_max_v - getMaxKnot_v()) / (getMaxKnot_v() - m_knotvec_v[numKnots_v - deg_v - 2]) * deg_v;
 
     // Add the control points on the v direction
     for(int i = 0; i < n; ++i)
@@ -1749,22 +1763,17 @@ public:
       if(!isRational())
       {
         Vector<T, 3> v(m_controlPoints(i, 1), m_controlPoints(i, 0));
-        double alpha = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
-
         for(int j = 0; j < deg_v; ++j)
         {
-          newControlPoints(i + deg_u, j).array() =
-            m_controlPoints(i, 0).array() + static_cast<T>(j - deg_v) / (deg_v)*alpha * v.array();
+          newControlPoints(i + deg_u, j).array() = m_controlPoints(i, 0).array() +
+            static_cast<T>(j - deg_v) / deg_v * alpha_min_v * v.array();
         }
 
         v = Vector<T, 3>(m_controlPoints(i, m - 2), m_controlPoints(i, m - 1));
-        alpha =
-          deg_v * expansionAmount_v / (m_knotvec_v[nkts_v - 1] - m_knotvec_v[nkts_v - deg_v - 2]);
-
         for(int j = 0; j < deg_v; ++j)
         {
-          newControlPoints(i + deg_u, m + deg_v + j).array() =
-            m_controlPoints(i, m - 1).array() + static_cast<T>(j + 1) / (deg_v)*alpha * v.array();
+          newControlPoints(i + deg_u, m + deg_v + j).array() = m_controlPoints(i, m - 1).array() +
+            static_cast<T>(j + 1) / deg_v * alpha_max_v * v.array();
         }
       }
       else
@@ -1772,7 +1781,7 @@ public:
         Vector<T, 3> v(Point<T, 3>(m_controlPoints(i, 1).array() * m_weights(i, 1)),
                        Point<T, 3>(m_controlPoints(i, 0).array() * m_weights(i, 0)));
         double d_weight = m_weights(i, 0) - m_weights(i, 1);
-        double alpha = deg_v * expansionAmount_v / (m_knotvec_v[0] - m_knotvec_v[deg_v + 1]);
+        double alpha = alpha_min_v;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (m_weights(i, 0) - alpha * d_weight < min_weight))
@@ -1794,8 +1803,7 @@ public:
         v = Vector<T, 3>(Point<T, 3>(m_controlPoints(i, m - 2).array() * m_weights(i, m - 2)),
                          Point<T, 3>(m_controlPoints(i, m - 1).array() * m_weights(i, m - 1)));
         d_weight = m_weights(i, m - 1) - m_weights(i, m - 2);
-        alpha =
-          deg_v * expansionAmount_v / (m_knotvec_v[nkts_v - 1] - m_knotvec_v[nkts_v - deg_v - 2]);
+        alpha = alpha_max_v;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (m_weights(i, m - 1) + alpha * d_weight < min_weight))
@@ -1816,6 +1824,11 @@ public:
       }
     }
 
+    const double alpha_min_u =
+      (new_min_u - getMinKnot_u()) / (m_knotvec_u[deg_u + 1] - getMinKnot_u()) * deg_u;
+    const double alpha_max_u =
+      (new_max_u - getMaxKnot_u()) / (getMaxKnot_u() - m_knotvec_u[numKnots_u - deg_u - 2]) * deg_u;
+
     // Add the control points on the u direction
     //  Note that this method uses values added in the v direction,
     //  making it slightly anisotropic at the corners
@@ -1824,20 +1837,17 @@ public:
       if(!isRational())
       {
         Vector<T, 3> v(newControlPoints(deg_u + 1, j), newControlPoints(deg_u, j));
-        double alpha = deg_u * expansionAmount_v / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
         for(int i = 0; i < deg_u; ++i)
         {
           newControlPoints(i, j).array() = newControlPoints(deg_u, j).array() +
-            static_cast<T>(i - deg_u) / (deg_u)*alpha * v.array();
+            static_cast<T>(i - deg_u) / deg_u * alpha_min_u * v.array();
         }
 
         v = Vector<T, 3>(newControlPoints(n - 2 + deg_u, j), newControlPoints(n + deg_u - 1, j));
-        alpha =
-          deg_u * expansionAmount_v / (m_knotvec_u[nkts_u - 1] - m_knotvec_u[nkts_u - deg_u - 2]);
         for(int i = 0; i < deg_u; ++i)
         {
           newControlPoints(n + deg_u + i, j).array() = newControlPoints(n + deg_u - 1, j).array() +
-            static_cast<T>(i + 1) / (deg_u)*alpha * v.array();
+            static_cast<T>(i + 1) / deg_u * alpha_max_u * v.array();
         }
       }
       else
@@ -1845,7 +1855,7 @@ public:
         Vector<T, 3> v(Point<T, 3>(newControlPoints(deg_u + 1, j).array() * newWeights(deg_u + 1, j)),
                        Point<T, 3>(newControlPoints(deg_u, j).array() * newWeights(deg_u, j)));
         double d_weight = newWeights(deg_u, j) - newWeights(deg_u + 1, j);
-        double alpha = deg_u * expansionAmount_v / (m_knotvec_u[0] - m_knotvec_u[deg_u + 1]);
+        double alpha = alpha_min_u;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (newWeights(deg_u, j) - alpha * d_weight < min_weight))
@@ -1868,8 +1878,7 @@ public:
           Point<T, 3>(newControlPoints(n - 2 + deg_u, j).array() * newWeights(n - 2 + deg_u, j)),
           Point<T, 3>(newControlPoints(n + deg_u - 1, j).array() * newWeights(n + deg_u - 1, j)));
         d_weight = newWeights(n + deg_u - 1, j) - newWeights(n - 2 + deg_u, j);
-        alpha =
-          deg_u * expansionAmount_v / (m_knotvec_u[nkts_u - 1] - m_knotvec_u[nkts_u - deg_u - 2]);
+        alpha = alpha_max_u;
 
         // New weights can't be less than min_weight
         if(d_weight != 0 && (newWeights(n + deg_u - 1, j) + alpha * d_weight < min_weight))
@@ -1891,13 +1900,10 @@ public:
     }
 
     // Fix the u knot vector
-    const axom::IndexType numKnots_u = m_knotvec_u.getNumKnots();
-    const axom::IndexType numKnots_v = m_knotvec_v.getNumKnots();
-
     newKnotVec_u.resize(numKnots_u + 2 * m_knotvec_u.getDegree());
     for(int i = 0; i <= deg_u; ++i)
     {
-      newKnotVec_u[i] = m_knotvec_u[0] - expansionAmount_u;
+      newKnotVec_u[i] = new_min_u;
     }
     for(axom::IndexType i = 0; i < numKnots_u - 2; ++i)
     {
@@ -1905,14 +1911,14 @@ public:
     }
     for(int i = 0; i <= deg_u; ++i)
     {
-      newKnotVec_u[i + deg_u + numKnots_u - 1] = m_knotvec_u[numKnots_u - 1] + expansionAmount_u;
+      newKnotVec_u[i + deg_u + numKnots_u - 1] = new_max_u;
     }
 
     // Fix the v knot vector
     newKnotVec_v.resize(numKnots_v + 2 * m_knotvec_v.getDegree());
     for(int i = 0; i <= deg_v; ++i)
     {
-      newKnotVec_v[i] = m_knotvec_v[0] - expansionAmount_v;
+      newKnotVec_v[i] = new_min_v;
     }
     for(axom::IndexType i = 0; i < numKnots_v - 2; ++i)
     {
@@ -1920,7 +1926,7 @@ public:
     }
     for(int i = 0; i <= deg_v; ++i)
     {
-      newKnotVec_v[i + deg_v + numKnots_v - 1] = m_knotvec_v[numKnots_v - 1] + expansionAmount_v;
+      newKnotVec_v[i + deg_v + numKnots_v - 1] = new_max_v;
     }
 
     m_controlPoints = newControlPoints;
@@ -2247,7 +2253,8 @@ public:
 
     // Matrix for derivatives of homogeneous surface
     //  Store w_{ui, uj} in Awders[i][j][NDIMS]
-    axom::Array<Point<T, NDIMS + 1>, 2> Awders(d + 1, d + 1);
+    axom::Array<Point<T, NDIMS + 1>, 2> Awders(axom::StackArray<axom::IndexType, 2> {{d + 1, d + 1}},
+                                               axom::MALLOC_ALLOCATOR_ID);
     Awders.fill(Point<T, NDIMS + 1>::zero());
 
     const bool isCurveRational = isRational();
@@ -2261,10 +2268,9 @@ public:
     const auto N_evals_v =
       m_knotvec_v.derivativeBasisFunctionsBySpan(span_v, v, dv, basis_workspace_v);
 
+    axom::Array<Point<T, NDIMS + 1>> temp(deg_v + 1, deg_v + 1, axom::MALLOC_ALLOCATOR_ID);
     for(int k = 0; k <= du; ++k)
     {
-      axom::Array<Point<T, NDIMS + 1>> temp(deg_v + 1);
-
       for(int s = 0; s <= deg_v; ++s)
       {
         temp[s] = Point<T, NDIMS + 1>::zero();
@@ -2491,7 +2497,8 @@ public:
                                  VectorType& Dv,
                                  VectorType& DuDv) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     evaluateDerivatives(u, v, 1, ders);
 
     eval = PointType(ders[0][0].array());
@@ -2525,7 +2532,8 @@ public:
                                  VectorType& DvDv,
                                  VectorType& DuDv) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][2], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2549,7 +2557,8 @@ public:
    */
   VectorType du(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1]
     evaluateDerivatives(u, v, 1, ders, evalByTotalOrder);
 
@@ -2568,7 +2577,8 @@ public:
    */
   VectorType dv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1]
     evaluateDerivatives(u, v, 1, ders, evalByTotalOrder);
 
@@ -2587,7 +2597,8 @@ public:
    */
   VectorType dudu(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2606,7 +2617,8 @@ public:
    */
   VectorType dvdv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2625,7 +2637,8 @@ public:
    */
   VectorType dudv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     evaluateDerivatives(u, v, 1, ders);
 
     return ders[1][1];
@@ -3238,7 +3251,8 @@ public:
       }
     }
 
-    axom::Array<T> alphas(axom::utilities::max(0, axom::utilities::max(p - 1, q - 1)));
+    const int num_alphas = axom::utilities::max(0, axom::utilities::max(p - 1, q - 1));
+    axom::Array<T> alphas(num_alphas, num_alphas, axom::MALLOC_ALLOCATOR_ID);
 
     // Do Bezier extraction on the u-axis, which returns a collection of Bezier strips
     if(p == 0)
@@ -3834,6 +3848,9 @@ public:
   /*!
    * \brief Split the NURBS surface in two along the u direction
    *
+   * \note If the patch has degree zero in u and jumps at the split, \a p1 ends at the left limit
+   *       and \a p2 starts at the right-hand value. See NURBSCurve::split().
+   *
    * \note If u is not strictly interior to the knot span, will return an invalid NURBS
    *  for the invalid portion and the original surface for the rest
    * 
@@ -3882,6 +3899,11 @@ public:
       constexpr bool splitInU = true;
       splitTrimmingCurves(u, splitInU, p1.getTrimmingCurves(), p2.getTrimmingCurves());
     }
+    else
+    {
+      // p1 is a copy of this patch, but p2 may hold curves from an earlier use
+      p2.makeUntrimmed();
+    }
 
     if(normalizeParameters)
     {
@@ -3894,6 +3916,9 @@ public:
 
   /*!
    * \brief Split the NURBS surface in two along the v direction
+   *
+   * \note If the patch has degree zero in v and jumps at the split, \a p1 ends at the left limit
+   *       and \a p2 starts at the right-hand value. See NURBSCurve::split().
    *
    * \note If v is not strictly interior to the knot span, will return an invalid NURBS
    *  for the invalid portion and the original surface for the rest
@@ -3942,6 +3967,11 @@ public:
     {
       constexpr bool splitInU = false;
       splitTrimmingCurves(v, splitInU, p1.getTrimmingCurves(), p2.getTrimmingCurves());
+    }
+    else
+    {
+      // p1 is a copy of this patch, but p2 may hold curves from an earlier use
+      p2.makeUntrimmed();
     }
 
     if(normalizeParameters)
@@ -4117,7 +4147,8 @@ public:
           for(axom::IndexType j = 0; j < temp_curve_p.size(); ++j)
           {
             circle_params.push_back(temp_circle_p[j]);
-            curve_params.push_back(knot_vals[i] + temp_curve_p[j] * (knot_vals[i + 1] - knot_vals[i]));
+            curve_params.push_back(
+              axom::utilities::lerp(knot_vals[i], knot_vals[i + 1], temp_curve_p[j]));
           }
         }
       }
@@ -4320,34 +4351,64 @@ public:
   }
 
 private:
-  /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in x
-  /// \warning Does not check that the resulting curves are valid
-  void rescaleTrimmingCurves_u(T a, T b, T c, T d)
+  enum class KnotTransform
   {
-    SLIC_ASSERT(a < b);
-    SLIC_ASSERT(c < d);
+    Reverse,
+    Rescale
+  };
 
-    for(auto& curve : m_trimmingCurves)
+  // Reverse the current domain or rescale it to [a, b] along one axis.
+  void transformKnotsAndTrims(int axis, KnotTransform op, T a = 0, T b = 1)
+  {
+    SLIC_ASSERT_MSG(axis == 0 || axis == 1, "Axis must be 0 (u) or 1 (v)");
+    auto& knots = axis == 0 ? m_knotvec_u : m_knotvec_v;
+    const T lo = knots.getMinKnot();
+    const T hi = knots.getMaxKnot();
+    const bool reverse = op == KnotTransform::Reverse;
+    if(!reverse && lo == a && hi == b)
     {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
-      {
-        curve[i][0] = c + (d - c) * (curve[i][0] - a) / (b - a);
-      }
+      return;
     }
-  }
 
-  /// \brief Private function to rescale trimming curves from (a, b) to (c, d) in y
-  /// \warning Does not check that the resulting curves are valid
-  void rescaleTrimmingCurves_v(T a, T b, T c, T d)
-  {
-    SLIC_ASSERT(a < b);
-    SLIC_ASSERT(c < d);
+    // Only trimmed patches with interior knots can need the original knots.
+    // Copying them into a host array avoids the overhead of the default allocator.
+    axom::Array<T> original(0, 0, axom::MALLOC_ALLOCATOR_ID);
+    if(!m_trimmingCurves.empty() && knots.getNumKnots() > 2 * (knots.getDegree() + 1))
+    {
+      original.resize(knots.getNumKnots());
+      std::copy(knots.getArray().begin(), knots.getArray().end(), original.begin());
+    }
+    const bool separated = reverse ? knots.reverse() : knots.rescale(a, b);
+    const KnotVectorType& final_knots = knots;
+    const axom::IndexType last = final_knots.getNumKnots() - 1;
+
+    auto map_coordinate = [&](T t) {
+      // If rounding forced knots apart, the knot map is no longer affine.
+      // Map each interior coordinate from its original span onto the final span,
+      // so trims stay aligned with the knots that bound them.
+      if(separated && lo < t && t < hi)
+      {
+        // Find the span i with original[i] <= t < original[i + 1].
+        const axom::IndexType i =
+          std::upper_bound(original.begin(), original.end(), t) - original.begin() - 1;
+        const T start = final_knots[reverse ? last - i : i];
+        const T end = final_knots[reverse ? last - i - 1 : i + 1];
+        return detail::rescaleParameter(t, original[i], original[i + 1], start, end);
+      }
+      return reverse ? detail::reflectParameter(t, lo, hi)
+                     : detail::rescaleParameter(t, lo, hi, a, b);
+    };
 
     for(auto& curve : m_trimmingCurves)
     {
-      for(axom::IndexType i = 0; i < curve.getNumControlPoints(); ++i)
+      for(auto& pt : curve.getControlPoints())
       {
-        curve[i][1] = c + (d - c) * (curve[i][1] - a) / (b - a);
+        pt[axis] = map_coordinate(pt[axis]);
+      }
+      if(reverse)
+      {
+        // Preserve the orientation of the trimming loop in parameter space.
+        curve.reverseOrientation();
       }
     }
   }
@@ -4382,15 +4443,13 @@ private:
 
     const bool isRationalPatch = isRational();
 
-    const int p = getDegree_u();
     const axom::IndexType nq = getNumControlPoints_v() - 1;
 
     p1 = *this;
     p2.m_isTrimmed = m_isTrimmed;
 
-    // Will make the multiplicity of the knot at u equal to p
-    const auto k = p1.insertKnot_u(u, p);
-    auto nkts1 = p1.getNumKnots_u();
+    // Refine the split knot to its maximum internal multiplicity
+    const auto k = p1.insertKnot_u(u, m_knotvec_u.getMaxInternalMultiplicity());
     auto npts1 = p1.getNumControlPoints_u();
 
     // Split the knot vector, add to the returned curves
@@ -4403,11 +4462,15 @@ private:
     p2.m_knotvec_u = k2;
     p2.m_knotvec_v = m_knotvec_v;
 
+    // The children share a row of control points only for positive degrees
+    const auto npts_left = k1.getNumControlPoints();
+    const auto npts_right = k2.getNumControlPoints();
+
     // Copy the control points
-    p2.m_controlPoints.resize(nkts1 - k - 1, nq + 1);
+    p2.m_controlPoints.resize(npts_right, nq + 1);
     if(isRationalPatch)
     {
-      p2.m_weights.resize(nkts1 - k - 1, nq + 1);
+      p2.m_weights.resize(npts_right, nq + 1);
     }
     else
     {
@@ -4418,19 +4481,19 @@ private:
     {
       for(int j = 0; j < p2.m_controlPoints.shape()[1]; ++j)
       {
-        p2.m_controlPoints(nkts1 - k - 2 - i, j) = p1(npts1 - 1 - i, j);
+        p2.m_controlPoints(npts_right - 1 - i, j) = p1(npts1 - 1 - i, j);
         if(isRationalPatch)
         {
-          p2.m_weights(nkts1 - k - 2 - i, j) = p1.getWeight(npts1 - 1 - i, j);
+          p2.m_weights(npts_right - 1 - i, j) = p1.getWeight(npts1 - 1 - i, j);
         }
       }
     }
 
     // Assumes that the resizing is done on the *flattened* array
-    p1.m_controlPoints.resize(k - p + 1, nq + 1);
+    p1.m_controlPoints.resize(npts_left, nq + 1);
     if(isRationalPatch)
     {
-      p1.m_weights.resize(k - p + 1, nq + 1);
+      p1.m_weights.resize(npts_left, nq + 1);
     }
     else
     {
@@ -4454,14 +4517,12 @@ private:
     const bool isRationalPatch = isRational();
 
     const axom::IndexType np = getNumControlPoints_u() - 1;
-    const int q = getDegree_v();
 
     p1 = *this;
     p2.m_isTrimmed = m_isTrimmed;
 
-    // Will make the multiplicity of the knot at v equal to q
-    const auto k = p1.insertKnot_v(v, q);
-    auto nkts1 = p1.getNumKnots_v();
+    // Refine the split knot to its maximum internal multiplicity
+    const auto k = p1.insertKnot_v(v, m_knotvec_v.getMaxInternalMultiplicity());
     auto npts1 = p1.getNumControlPoints_v();
 
     // Split the knot vector, add to the returned curves
@@ -4474,11 +4535,15 @@ private:
     p2.m_knotvec_u = m_knotvec_u;
     p2.m_knotvec_v = k2;
 
+    // The children share a column of control points only for positive degrees
+    const auto npts_left = k1.getNumControlPoints();
+    const auto npts_right = k2.getNumControlPoints();
+
     // Copy the control points
-    p2.m_controlPoints.resize(np + 1, nkts1 - k - 1);
+    p2.m_controlPoints.resize(np + 1, npts_right);
     if(isRationalPatch)
     {
-      p2.m_weights.resize(np + 1, nkts1 - k - 1);
+      p2.m_weights.resize(np + 1, npts_right);
     }
     else
     {
@@ -4489,10 +4554,10 @@ private:
     {
       for(int j = 0; j < p2.m_controlPoints.shape()[1]; ++j)
       {
-        p2.m_controlPoints(i, nkts1 - k - 2 - j) = p1(i, npts1 - 1 - j);
+        p2.m_controlPoints(i, npts_right - 1 - j) = p1(i, npts1 - 1 - j);
         if(isRationalPatch)
         {
-          p2.m_weights(i, nkts1 - k - 2 - j) = p1.getWeight(i, npts1 - 1 - j);
+          p2.m_weights(i, npts_right - 1 - j) = p1.getWeight(i, npts1 - 1 - j);
         }
       }
     }
@@ -4501,21 +4566,21 @@ private:
     //  so that the `resize` method takes the correct submatrix
     for(int i = 0; i < np + 1; ++i)
     {
-      for(int j = 0; j < k - q + 1; ++j)
+      for(int j = 0; j < npts_left; ++j)
       {
-        p1.m_controlPoints.flatIndex(j + i * (k - q + 1)) = p1.m_controlPoints(i, j);
+        p1.m_controlPoints.flatIndex(j + i * npts_left) = p1.m_controlPoints(i, j);
         if(isRationalPatch)
         {
-          p1.m_weights.flatIndex(j + i * (k - q + 1)) = p1.m_weights(i, j);
+          p1.m_weights.flatIndex(j + i * npts_left) = p1.m_weights(i, j);
         }
       }
     }
 
     // Resize the 2D arrays
-    p1.m_controlPoints.resize(np + 1, k - q + 1);
+    p1.m_controlPoints.resize(np + 1, npts_left);
     if(isRationalPatch)
     {
-      p1.m_weights.resize(np + 1, k - q + 1);
+      p1.m_weights.resize(np + 1, npts_left);
     }
     else
     {
@@ -4580,7 +4645,8 @@ private:
           for(axom::IndexType j = 0; j < temp_curve_p.size(); ++j)
           {
             ray_params.push_back(temp_ray_p[j]);
-            curve_params.push_back(knot_vals[i] + temp_curve_p[j] * (knot_vals[i + 1] - knot_vals[i]));
+            curve_params.push_back(
+              axom::utilities::lerp(knot_vals[i], knot_vals[i + 1], temp_curve_p[j]));
           }
         }
       }
@@ -4723,8 +4789,7 @@ std::ostream& operator<<(std::ostream& os, const NURBSPatch<T, NDIMS>& nPatch)
   return os;
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
 
 /// Overload to format a primal::NURBSPatch using fmt
 template <typename T, int NDIMS>

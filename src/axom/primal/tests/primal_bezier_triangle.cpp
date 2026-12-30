@@ -215,6 +215,20 @@ TEST(primal_beziertriangle, set_order)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_beziertriangle, order_zero)
+{
+  using Triangle = primal::BezierTriangle<double, 3>;
+  const Triangle::PointType point {1., 2., 3.};
+  const double weight = 2.;
+  for(bool rational : {false, true})
+  {
+    const Triangle triangle(&point, rational ? &weight : nullptr, 0);
+    EXPECT_EQ(point, triangle.evaluate(0.25, 0.5));
+    EXPECT_EQ(Triangle::VectorType {}, triangle.normal(0.25, 0.5));
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_beziertriangle, evaluate_linear)
 {
   using CoordType = double;

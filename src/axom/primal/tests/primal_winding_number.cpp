@@ -18,6 +18,7 @@
 #include <iostream>
 #include <fstream>
 #include <type_traits>
+#include <utility>
 
 namespace primal = axom::primal;
 
@@ -480,6 +481,129 @@ TEST(primal_winding_number, nurbs_winding_numbers)
       }
     }
   }
+}
+
+TEST(primal_winding_number, degree_zero_nurbs)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  using Cache = primal::detail::NURBSCurveGWNCache<double>;
+
+  // From the origin the segment joining these points subtends a quarter turn.
+  const Point points[] = {Point {1, -1}, Point {1, 1}};
+  const Point origin {0, 0};
+  const Curve segment(points, 2, /* degree */ 1);
+  EXPECT_NEAR(0.25, winding_number(origin, Cache(segment)), 1e-14);
+
+  // A degree-zero curve jumps between the points without traversing that segment.
+  const Curve curve(points, 2, /* degree */ 0);
+  const Cache cache(curve);
+  for(const Point& query : {origin, Point {1, 0}, points[0], Point {1 + 1e-10, 0}})
+  {
+    SCOPED_TRACE(query);
+    bool on_curve = true;
+    EXPECT_EQ(0.0, primal::detail::nurbs_winding_number(query, curve, on_curve));
+    EXPECT_FALSE(on_curve);
+
+    on_curve = true;
+    EXPECT_EQ(0.0, winding_number(query, cache, on_curve));
+    EXPECT_FALSE(on_curve);
+  }
+
+  // Splitting at the jump must preserve the total winding contribution.
+  Curve left, right;
+  curve.bisect(left, right);
+  EXPECT_EQ(winding_number(origin, curve),
+            winding_number(origin, left) + winding_number(origin, right));
+  EXPECT_EQ(winding_number(origin, cache),
+            winding_number(origin, Cache(left)) + winding_number(origin, Cache(right)));
+}
+
+TEST(primal_winding_number, degree_zero_nurbs_containment)
+{
+  using Curve = primal::NURBSCurve<double, 2>;
+  using Point = Curve::PointType;
+  using Cache = primal::detail::NURBSCurveGWNCache<double>;
+
+  // Matching endpoints do not connect the four corners into a square for degree zero splines.
+  const Point corners[] = {Point {1, -1}, Point {1, 1}, Point {-1, 1}, Point {-1, -1}, Point {1, -1}};
+  primal::CurvedPolygon<Curve> polygon;
+  for(int i = 0; i < 4; ++i)
+  {
+    polygon.addEdge(Curve(corners + i, 2, /* degree */ 0));
+  }
+
+  const primal::CurvedPolygon<Cache> cached(polygon);
+  const Point origin {0, 0};
+  EXPECT_FALSE(primal::in_curved_polygon(origin, polygon));
+  EXPECT_FALSE(primal::in_curved_polygon(origin, cached));
+}
+
+TEST(primal_winding_number, degree_zero_patches)
+{
+  using Point = primal::Point<double, 3>;
+  using Vector = primal::Vector<double, 3>;
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Cache = primal::detail::NURBSPatchGWNCache<double>;
+  const Point query {2., 3., 1.};
+  const Vector direction {0., 0., 1.};
+  const Point points[] = {Point {0., 0., 0.},
+                          Point {0., 1., 0.},
+                          Point {1., 0., 0.},
+                          Point {1., 1., 0.}};
+
+  // Seen from the center of a unit cube, its bottom face subtends 1/6 of the sphere.
+  // This patch's normal points into the cube.
+  const Point center {0.5, 0.5, 0.5};
+  const Patch square(points, 2, 2, 1, 1);
+  EXPECT_NEAR(-1. / 6., primal::winding_number(center, square), 1e-8);
+
+  for(auto [p, q] : {std::pair {0, 1}, std::pair {1, 0}, std::pair {0, 0}})
+  {
+    SCOPED_TRACE(axom::fmt::format("degrees ({}, {})", p, q));
+    const primal::BezierPatch<double, 3> bezier(points, p, q);
+    EXPECT_EQ(0., primal::winding_number(query, bezier));
+
+    // With two spans in a degree-zero direction, the unit square's control net
+    // represents two separate segments or four isolated points.
+    Patch patch(points, 2, 2, p, q);
+    patch.makeTriviallyTrimmed();
+    EXPECT_EQ(0., primal::detail::nurbs_winding_number(query, patch, direction));
+    const Cache deferred(patch, /* computeNormal */ false);
+    EXPECT_EQ(0., primal::winding_number(query, deferred));
+
+    // An interior trim would trigger clipping in both directions.
+    patch.setTrimmingCurves(
+      {Patch::TrimmingCurveType::make_circular_arc_nurbs(0., 2. * M_PI, 0.5, 0.5, 0.25)});
+    const Cache cache(patch);
+    EXPECT_EQ(0., cache.getSurfaceArea());
+    EXPECT_EQ(0., primal::winding_number(query, cache));
+    EXPECT_EQ(0., primal::winding_number(query, patch));
+  }
+}
+
+TEST(primal_winding_number, empty_patch)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Cache = primal::detail::NURBSPatchGWNCache<double>;
+  const primal::Point<double, 3> query {0., 0., 1.};
+  const primal::Vector<double, 3> direction {0., 0., 1.};
+
+  // Memoized and direct evaluation must agree that an empty patch contributes nothing.
+  const Patch empty;
+  EXPECT_FALSE(empty.hasPositiveDegrees());
+  EXPECT_EQ(0., primal::detail::nurbs_winding_number(query, empty, direction));
+  EXPECT_EQ(0., primal::winding_number(query, empty));
+  for(bool compute_normal : {false, true})
+  {
+    const Cache cache(empty, compute_normal);
+    EXPECT_EQ(0., cache.getSurfaceArea());
+    EXPECT_EQ(0., primal::winding_number(query, cache));
+  }
+
+  EXPECT_FALSE(Patch(0, 1).hasPositiveDegrees());
+  EXPECT_FALSE(Patch(1, 0).hasPositiveDegrees());
+  EXPECT_TRUE(Patch(1, 1).hasPositiveDegrees());
 }
 
 TEST(primal_winding_number, nurbs_patch_gwn_cache_accessors_are_zero_copy)
