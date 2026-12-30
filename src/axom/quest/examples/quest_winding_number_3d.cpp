@@ -29,6 +29,7 @@
 
 #include "mfem.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace primal = axom::primal;
@@ -70,6 +71,7 @@ public:
   bool deflection_is_relative {false};
   int approximation_order {2};
 
+  bool run_query {false};
   std::vector<double> boxMins;
   std::vector<double> boxMaxs;
   std::vector<int> boxResolution;
@@ -242,6 +244,7 @@ public:
     app.parse(argc, argv);
 
     triangulate = app.got_subcommand("triangulate_step");
+    run_query = app.got_subcommand("query_mesh");
   }
 };
 
@@ -378,19 +381,10 @@ int main(int argc, char** argv)
 
     shape_bbox = step_reader.getBRepBoundingBox();
 
-    int num_trimming_curves = 0;
-    for(const auto& patch : step_reader.getPatchArray())
-    {
-      num_trimming_curves += patch.getNumTrimmingCurves();
-    }
-
     SLIC_INFO(step_reader.getBRepStats());
     SLIC_INFO(axom::fmt::format("STEP file units: {}", step_reader.getFileUnits()));
-    SLIC_INFO(axom::fmt::format(axom::utilities::locale(),
-                                "Loaded {} trimmed NURBS patches (with {} trimming curves)",
-                                step_reader.numPatches(),
-                                num_trimming_curves));
 
+    // Extract the triangles or patches from STEP reader.
     if(input.triangulate)
     {
       AXOM_ANNOTATE_SCOPE("triangulation");
@@ -413,9 +407,31 @@ int main(int argc, char** argv)
                           input.angular_deflection,
                           tri_mesh.getNumberOfCells()));
     }
-    else
+    else if(input.run_query)  // Note: we only need the patches if we will run the query.
     {
-      patches = step_reader.getPatchArray();
+      const auto nonempty = step_reader.getNonemptyPatchIndices();
+      if(nonempty.empty())
+      {
+        SLIC_WARNING("No STEP patches are available for winding number queries.");
+        return 1;
+      }
+      if(nonempty.size() == step_reader.numPatches())
+      {
+        patches = std::move(step_reader.getPatchArray());
+      }
+      else
+      {
+        SLIC_WARNING(
+          axom::fmt::format("Computing winding numbers from {} of {} STEP faces. "
+                            "The remaining surface may be open.",
+                            nonempty.size(),
+                            step_reader.numPatches()));
+        patches.reserve(nonempty.size());
+        for(const int index : nonempty)
+        {
+          patches.push_back(step_reader.getPatchArray()[index]);
+        }
+      }
     }
   }
   else
@@ -423,17 +439,22 @@ int main(int argc, char** argv)
     SLIC_WARNING(axom::fmt::format("Unsupported file type for input {}", input.inputFile));
   }
 
-  // Early return if user didn't set up a query mesh
-  if(input.boxResolution.empty())
+  if(!input.run_query)
   {
     return 0;
+  }
+
+  if(input.triangulate && tri_mesh.getNumberOfCells() == 0)
+  {
+    SLIC_WARNING("No triangles are available for winding number queries.");
+    return 1;
   }
 
   // Query grid setup; has some dimension-specific types;
   // if user did not provide a bounding box, user input bounding box scaled by 10%
   mfem::DataCollection dc("winding_query");
   {
-    // Create the desired winding number query instance
+    // STEP queries use NURBS patches by default or triangles with triangulate_step.
     auto wn_query = make_gwn_query(input.policy, input.triangulate, input.approximation_order);
 
     // Generate the query grid and fields

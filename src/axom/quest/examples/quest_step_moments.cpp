@@ -41,6 +41,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1283,18 +1284,31 @@ int main(int argc, char** argv)
     }
   }
 
-  const PatchArray& patches = reader.getPatchArray();
-  if(patches.empty())
+  SLIC_INFO_IF(verbose, axom::fmt::format("STEP file units: '{}'", reader.getFileUnits()));
+  SLIC_INFO_IF(verbose, reader.getBRepStats());
+
+  const auto nonempty = reader.getNonemptyPatchIndices();
+  if(nonempty.empty())
   {
-    SLIC_ERROR("STEP file did not contain any patches.");
+    SLIC_WARNING("No STEP patches are available for integration.");
     return 1;
   }
 
-  if(verbose)
+  // The integration routines take a contiguous array. Reuse it for complete models.
+  PatchArray filtered;
+  if(nonempty.size() < reader.numPatches())
   {
-    SLIC_INFO(axom::fmt::format("STEP file units: '{}'", reader.getFileUnits()));
-    SLIC_INFO(reader.getBRepStats());
+    SLIC_WARNING(
+      axom::fmt::format("Computing moments from the {} nonempty STEP faces (of {} in the file).",
+                        nonempty.size(),
+                        reader.numPatches()));
+    filtered.reserve(nonempty.size());
+    for(const int index : nonempty)
+    {
+      filtered.push_back(reader.getPatchArray()[index]);
+    }
   }
+  const auto& patches = filtered.empty() ? reader.getPatchArray() : filtered;
 
   MomentSet surface_moments;
   MomentSet volume_moments;

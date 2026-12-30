@@ -154,19 +154,11 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
   stepReader.setFileName(fileName);
 
   constexpr bool validate = false;
-  const int ret = stepReader.read(validate);
-  if(ret != 0)
-  {
-    SLIC_ERROR(axom::fmt::format("Failed to read STEP file '{}'", fileName));
-  }
+  ASSERT_EQ(stepReader.read(validate), 0) << fileName;
+  ASSERT_GT(stepReader.numPatches(), 0) << fileName;
+  ASSERT_EQ(stepReader.getNonemptyPatchIndices().size(), stepReader.numPatches()) << fileName;
 
   const auto& patches = stepReader.getPatchArray();
-  EXPECT_GT(patches.size(), 0) << "No NURBS patches were extracted from '" << fileName << "'";
-  if(patches.empty())
-  {
-    return;
-  }
-
   const auto shapeBbox = stepReader.getBRepBoundingBox().scale(1.1);
   const auto bboxDiag = shapeBbox.range();
 
@@ -229,6 +221,180 @@ void runStepFileTest(const std::string& stepFile, double deflection = 0.1)
     testSinglePatchOrientation(patches[i], i);
   }
 #endif
+}
+
+//------------------------------------------------------------------------------
+namespace
+{
+void expectEmptyReader(quest::STEPReader& reader)
+{
+  EXPECT_TRUE(reader.getPatchArray().empty());
+  EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
+  EXPECT_TRUE(reader.getPatchIds().empty());
+  EXPECT_TRUE(reader.getTrimmingCurveWireIds(0).empty());
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(0));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(0));
+  EXPECT_TRUE(reader.getFileUnits().empty());
+  EXPECT_TRUE(reader.getBRepStats().empty());
+  EXPECT_FALSE(reader.getBRepBoundingBox().isValid());
+  mint::UnstructuredMesh<mint::SINGLE_SHAPE> mesh(3, mint::TRIANGLE);
+  EXPECT_NE(reader.getTriangleMesh(&mesh), 0);
+  EXPECT_EQ(mesh.getNumberOfCells(), 0);
+}
+}  // namespace
+
+TEST(quest_step_reader, read_failure)
+{
+  fs::TempFile empty_file("axom_step_empty_", "step");
+  const axom::Array<std::string> paths {empty_file.getPath(), empty_file.getPath() + ".missing"};
+  for(const auto& path : paths)
+  {
+    SCOPED_TRACE(path);
+    for(bool validate : {false, true})
+    {
+      SCOPED_TRACE(validate);
+      quest::STEPReader reader;
+      expectEmptyReader(reader);
+      reader.setFileName(path);
+      EXPECT_NE(reader.read(validate), 0);
+      expectEmptyReader(reader);
+    }
+  }
+}
+
+TEST(quest_step_reader, repeated_reads)
+{
+  struct TestCase
+  {
+    const char* filename;
+    int patches;
+    int trimming_curves;
+    axom::Array<int> periodic_u_faces;
+    axom::Array<int> periodic_v_faces;
+    axom::Array<int> multi_wire_faces;
+  };
+  const axom::Array<TestCase> test_cases = {
+    {"bobbin.step", 18, 76, {}, {13, 14, 15, 16}, {4, 5, 8, 17}},
+    {"bearings.step", 66, 248, {26, 27, 53, 54}, {}, {22, 23, 40, 43, 44, 45, 46, 59, 64, 65}},
+    {"nut.step", 15, 66, {}, {}, {7, 8}},
+    {"tet.step", 4, 12, {}, {}, {}}};
+  fs::TempFile empty_file("axom_step_reuse_empty_", "step");
+  quest::STEPReader reader;
+  for(bool validate : {false, true})
+  {
+    SCOPED_TRACE(validate);
+    // Reuse the reader across changes in patch count, trims, and periodicity,
+    // then check that a failed read clears the model and allows another read.
+    for(const auto& test_case : test_cases)
+    {
+      SCOPED_TRACE(test_case.filename);
+      reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", test_case.filename));
+      ASSERT_EQ(reader.read(validate), 0);
+      ASSERT_EQ(reader.numPatches(), test_case.patches);
+      ASSERT_EQ(reader.getPatchIds().size(), test_case.patches);
+      EXPECT_FALSE(reader.getFileUnits().empty());
+      const auto stats = reader.getBRepStats();
+      const auto totals =
+        axom::fmt::format("Mesh has {} patches with a total of {} trimming curves",
+                          test_case.patches,
+                          test_case.trimming_curves);
+      EXPECT_NE(stats.find(totals), std::string::npos) << stats;
+      EXPECT_EQ(stats.find("originally periodic in u") != std::string::npos,
+                !test_case.periodic_u_faces.empty())
+        << stats;
+      EXPECT_EQ(stats.find("originally periodic in v") != std::string::npos,
+                !test_case.periodic_v_faces.empty())
+        << stats;
+      EXPECT_TRUE(reader.getBRepBoundingBox().isValid());
+
+      axom::Array<int> periodic_u_faces;
+      axom::Array<int> periodic_v_faces;
+      axom::Array<int> multi_wire_faces;
+      const auto nonempty = reader.getNonemptyPatchIndices();
+      ASSERT_EQ(nonempty.size(), reader.numPatches());
+      for(int i = 0; i < nonempty.size(); ++i)
+      {
+        EXPECT_EQ(nonempty[i], i);
+        SCOPED_TRACE(i);
+        EXPECT_EQ(reader.getPatchIds()[i], i);
+        if(reader.patchWasOriginallyPeriodic_u(i))
+        {
+          periodic_u_faces.push_back(i);
+        }
+        if(reader.patchWasOriginallyPeriodic_v(i))
+        {
+          periodic_v_faces.push_back(i);
+        }
+
+        const auto& patch = reader.getPatchArray()[i];
+        EXPECT_TRUE(patch.isValidNURBS());
+        const auto wire_ids = reader.getTrimmingCurveWireIds(i);
+        ASSERT_EQ(wire_ids.size(), patch.getNumTrimmingCurves());
+        ASSERT_FALSE(wire_ids.empty());
+        EXPECT_EQ(wire_ids[0], 0);
+        if(wire_ids[wire_ids.size() - 1] > 0)
+        {
+          multi_wire_faces.push_back(i);
+        }
+      }
+      EXPECT_EQ(periodic_u_faces, test_case.periodic_u_faces);
+      EXPECT_EQ(periodic_v_faces, test_case.periodic_v_faces);
+      EXPECT_EQ(multi_wire_faces, test_case.multi_wire_faces);
+      EXPECT_TRUE(reader.getTrimmingCurveWireIds(reader.numPatches()).empty());
+    }
+    reader.setFileName(empty_file.getPath());
+    EXPECT_NE(reader.read(validate), 0);
+    expectEmptyReader(reader);
+  }
+}
+
+TEST(quest_step_reader, exported_patch_statistics)
+{
+  quest::STEPReader reader;
+  reader.setFileName(pjoin(AXOM_DATA_DIR, "quest", "step", "tet.step"));
+  ASSERT_EQ(reader.read(false), 0);
+  ASSERT_EQ(reader.numPatches(), 4);
+  EXPECT_EQ(reader.getNonemptyPatchIndices().size(), 4);
+  EXPECT_FALSE(reader.hasPatchGeometry(-1));
+  EXPECT_FALSE(reader.hasPatchGeometry(reader.numPatches()));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(-1));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(-1));
+
+  // Empty one patch from the file and append a patch the reader has no record of.
+  auto& patches = reader.getPatchArray();
+  ASSERT_EQ(patches[0].getNumTrimmingCurves(), 3);
+  auto extra = patches[0];
+  extra.addTrimmingCurve(patches[0].getTrimmingCurves()[0]);
+  patches[1] = quest::STEPReader::NURBSPatch {};
+  patches.push_back(extra);
+  EXPECT_EQ(reader.numPatches(), 5);
+  EXPECT_EQ(reader.getPatchIds().size(), 4);
+  EXPECT_FALSE(reader.hasPatchGeometry(1));
+  EXPECT_TRUE(reader.hasPatchGeometry(4));
+  EXPECT_TRUE(reader.getTrimmingCurveWireIds(4).empty());
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_u(4));
+  EXPECT_FALSE(reader.patchWasOriginallyPeriodic_v(4));
+  EXPECT_EQ(reader.getNonemptyPatchIndices(), (quest::STEPReader::IndexArray {0, 2, 3, 4}));
+
+  const auto stats = reader.getBRepStats();
+  EXPECT_NE(stats.find("Mesh has 4 patches with a total of 13 trimming curves"), std::string::npos)
+    << stats;
+  EXPECT_NE(stats.find("Faces without a patch: 1"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Degree (u=1, v=1): 4 patches"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("trimming curves per patch:  min: 3, max: 4"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Degree 1: 13 curves"), std::string::npos) << stats;
+  EXPECT_NE(stats.find("Average trimming curve degree: 1.00"), std::string::npos) << stats;
+
+  for(auto& patch : patches)
+  {
+    patch = quest::STEPReader::NURBSPatch {};
+  }
+  EXPECT_TRUE(reader.getNonemptyPatchIndices().empty());
+  const auto empty = reader.getBRepStats();
+  EXPECT_NE(empty.find("Mesh has 0 patches with a total of 0 trimming curves"), std::string::npos)
+    << empty;
+  EXPECT_NE(empty.find("Faces without a patch: 5"), std::string::npos) << empty;
+  EXPECT_NE(empty.find("physical space: unavailable"), std::string::npos) << empty;
 }
 
 //------------------------------------------------------------------------------
