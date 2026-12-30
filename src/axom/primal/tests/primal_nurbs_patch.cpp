@@ -1076,6 +1076,52 @@ TEST(primal_nurbspatch, patch_split)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, split_reused_trimmed_outputs)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  Patch untrimmed(1, 1);
+  Patch trimmed(1, 1);
+  trimmed.addTrimmingCurve(
+    Patch::TrimmingCurveType::make_circular_arc_nurbs(0., 2. * M_PI, 0.5, 0.5, 0.25));
+
+  // Each output must match a split into fresh patches, whatever it held before.
+  for(const Patch& parent : {untrimmed, trimmed})
+  {
+    SCOPED_TRACE(parent.isTrimmed());
+    const Patch& previous = parent.isTrimmed() ? untrimmed : trimmed;
+
+    for(int axis : {0, 1})
+    {
+      SCOPED_TRACE(axis);
+      Patch fresh[2];
+      Patch reused[2] = {previous, previous};
+      axis == 0 ? parent.split_u(0.5, fresh[0], fresh[1]) : parent.split_v(0.5, fresh[0], fresh[1]);
+      axis == 0 ? parent.split_u(0.5, reused[0], reused[1])
+                : parent.split_v(0.5, reused[0], reused[1]);
+      EXPECT_EQ(fresh[0], reused[0]);
+      EXPECT_EQ(fresh[1], reused[1]);
+      EXPECT_EQ(parent.isTrimmed(), reused[1].getNumTrimmingCurves() > 0);
+    }
+
+    Patch fresh[4];
+    Patch reused[4] = {previous, previous, previous, previous};
+    parent.split(0.5, 0.5, fresh[0], fresh[1], fresh[2], fresh[3]);
+    parent.split(0.5, 0.5, reused[0], reused[1], reused[2], reused[3]);
+    for(int i = 0; i < 4; ++i)
+    {
+      EXPECT_EQ(fresh[i], reused[i]) << "child " << i;
+    }
+  }
+
+  // A leftover curve would flip the visibility of the points it encloses.
+  Patch left, right(trimmed);
+  untrimmed.split_u(0.4, left, right);
+  right.makeTriviallyTrimmed();
+  EXPECT_EQ(4, right.getNumTrimmingCurves());
+  EXPECT_TRUE(right.isVisible(0.5, 0.5));
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, patch_clip)
 {
   SLIC_INFO("Testing NURBS Patch clipping");

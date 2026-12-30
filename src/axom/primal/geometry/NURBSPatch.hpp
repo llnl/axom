@@ -3890,6 +3890,11 @@ public:
       constexpr bool splitInU = true;
       splitTrimmingCurves(u, splitInU, p1.getTrimmingCurves(), p2.getTrimmingCurves());
     }
+    else
+    {
+      // p1 is a copy of this patch, but p2 may hold curves from an earlier use
+      p2.makeUntrimmed();
+    }
 
     if(normalizeParameters)
     {
@@ -3953,6 +3958,11 @@ public:
     {
       constexpr bool splitInU = false;
       splitTrimmingCurves(v, splitInU, p1.getTrimmingCurves(), p2.getTrimmingCurves());
+    }
+    else
+    {
+      // p1 is a copy of this patch, but p2 may hold curves from an earlier use
+      p2.makeUntrimmed();
     }
 
     if(normalizeParameters)
