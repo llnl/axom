@@ -191,7 +191,9 @@ TEST(bump_clipfield_seq, blend_group_builder)
                                   0.5,
                                   0.5}};
   axom::Array<KeyType> blendUniqueNames {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}};
-  axom::Array<KeyType> blendUniqueIndices {{1, 2, 9, 3, 4, 11, 0, 5, 6, 7}};
+  axom::Array<IndexType> blendUniqueIndices {{1, 2, 9, 3, 4, 11, 0, 5, 6, 7}};
+  // The index in blendUniqueNames of each blend group's name.
+  axom::Array<IndexType> uniqueIndexOfGroup {{6, 0, 1, 3, 4, 7, 8, 9, 1, 2, 4, 5, 9}};
 
   using NamingPolicyView = typename axom::bump::HashNaming<axom::IndexType>::View;
 
@@ -225,6 +227,21 @@ TEST(bump_clipfield_seq, blend_group_builder)
     EXPECT_EQ(z1.ids().size(), blendGroupSizes[index]);
     z1++;
   }
+
+  // The first blend group is named 6, which is at index 6 in the unique names.
+  builder.setUniqueNames(blendUniqueNames.view(),
+                         blendUniqueIndices.view(),
+                         uniqueIndexOfGroup.view());
+  EXPECT_EQ(builder.blendGroupsForZone(0).uniqueBlendGroupIndex(), 6);
+
+  // Filtering removes the single node blend groups, which leaves unique names {6, 7, 8, 9}.
+  // The first blend group is now at index 0 in the unique names, not at its old index.
+  axom::Array<KeyType> filteredNames;
+  axom::Array<IndexType> filteredIndices;
+  builder.filterUnique(filteredNames, filteredIndices);
+  ASSERT_EQ(filteredNames.size(), 4);
+  EXPECT_EQ(filteredNames[0], 6);
+  EXPECT_EQ(builder.blendGroupsForZone(0).uniqueBlendGroupIndex(), 0);
 }
 TEST(bump_clipfield_seq, sort_values)
 {
@@ -263,6 +280,42 @@ TEST(bump_clipfield_seq, make_name)
   }
 }
 TEST(bump_clipfield_seq, unique_seq) { test_unique<seq_exec>::test(); }
+TEST(bump_clipfield_seq, unique_index_of_key_seq)
+{
+  axom::Array<int> keys {{7, 3, 7, 1, 3, 9, 1, 7}};
+  axom::Array<int> uniqueKeys;
+  axom::Array<axom::IndexType> uniqueIndices, uniqueIndexOfKey;
+  axom::bump::Unique<seq_exec, int>::execute(keys.view(),
+                                             uniqueKeys,
+                                             uniqueIndices,
+                                             &uniqueIndexOfKey,
+                                             axom::execution_space<seq_exec>::allocatorID());
+
+  // The unique keys are sorted, and each one records where it first appears in keys.
+  const std::vector<int> expectedKeys {1, 3, 7, 9};
+  const std::vector<axom::IndexType> expectedIndices {3, 1, 0, 5};
+  ASSERT_EQ(uniqueKeys.size(), 4);
+  ASSERT_EQ(uniqueIndices.size(), 4);
+  for(axom::IndexType i = 0; i < uniqueKeys.size(); i++)
+  {
+    EXPECT_EQ(uniqueKeys[i], expectedKeys[i]);
+    EXPECT_EQ(uniqueIndices[i], expectedIndices[i]);
+  }
+
+  // Each key maps to its position in the unique keys.
+  ASSERT_EQ(uniqueIndexOfKey.size(), keys.size());
+  for(axom::IndexType i = 0; i < keys.size(); i++)
+  {
+    EXPECT_EQ(uniqueKeys[uniqueIndexOfKey[i]], keys[i]);
+  }
+
+  // Omitting the inverse map must preserve the same first occurrences.
+  axom::Array<int> keysOnly;
+  axom::Array<axom::IndexType> firstIndices;
+  axom::bump::Unique<seq_exec, int>::execute(keys.view(), keysOnly, firstIndices);
+  EXPECT_EQ(keysOnly, uniqueKeys);
+  EXPECT_EQ(firstIndices, uniqueIndices);
+}
 TEST(bump_clipfield_seq, onetet_seq)
 {
   conduit::Node hostMesh;
@@ -434,6 +487,10 @@ TEST(bump_clipfield_seq, hex_seq)
 }
 TEST(bump_clipfield_seq, mixed_seq) { braid3d_mixed_clip_test<seq_exec>("mixed"); }
 TEST(bump_clipfield_seq, pointmerging_seq) { point_merge_test<seq_exec>::test(); }
+TEST(bump_clipfield_seq, one_sided_through_nodes_seq)
+{
+  test_one_sided_clip_through_nodes<seq_exec>::test();
+}
 TEST(bump_clipfield_seq, selectedzones_seq) { test_selectedzones<seq_exec>::test(); }
 
 int main(int argc, char* argv[])

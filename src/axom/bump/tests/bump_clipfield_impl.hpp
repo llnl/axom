@@ -609,6 +609,119 @@ struct point_merge_test
 };
 
 //------------------------------------------------------------------------------
+/*!
+ * \brief Clip a mesh so one side is kept and the clip value passes through mesh nodes.
+ *
+ * Each edge that crosses the clip value is reduced to its endpoint on the clip boundary.
+ * No selected fragment uses that endpoint as a corner, so the output must still keep it.
+ */
+template <typename ExecSpace>
+struct test_one_sided_clip_through_nodes
+{
+  /*!
+   * \brief Make 2 quads whose "clip" field is -1 at x=0, \a boundaryValue at x=1 and 1 at x=2.
+   *
+   *   3---4---5
+   *   |   |   |
+   *   0---1---2
+   */
+  static void create(conduit::Node& hostMesh, float boundaryValue)
+  {
+    hostMesh["coordsets/coords/type"] = "explicit";
+    hostMesh["coordsets/coords/values/x"].set(std::vector<float> {{0., 1., 2., 0., 1., 2.}});
+    hostMesh["coordsets/coords/values/y"].set(std::vector<float> {{0., 0., 0., 1., 1., 1.}});
+    hostMesh["topologies/mesh/type"] = "unstructured";
+    hostMesh["topologies/mesh/coordset"] = "coords";
+    hostMesh["topologies/mesh/elements/shape"] = "quad";
+    hostMesh["topologies/mesh/elements/connectivity"].set(std::vector<int> {{0, 1, 4, 3, 1, 2, 5, 4}});
+    hostMesh["topologies/mesh/elements/sizes"].set(std::vector<int> {{4, 4}});
+    hostMesh["topologies/mesh/elements/offsets"].set(std::vector<int> {{0, 4}});
+    hostMesh["fields/clip/topology"] = "mesh";
+    hostMesh["fields/clip/association"] = "vertex";
+    hostMesh["fields/clip/values"].set(
+      std::vector<float> {{-1., boundaryValue, 1., -1., boundaryValue, 1.}});
+  }
+
+  /*!
+   * \brief Clip the mesh and check that the result is the unit quad from \a xmin to \a xmax.
+   *
+   * \param boundaryValue The clip field value at the x=1 nodes.
+   * \param keepInside Whether to keep the inside or the outside of the clip.
+   * \param xmin The expected minimum x coordinate of the output.
+   * \param xmax The expected maximum x coordinate of the output.
+   */
+  static void test(float boundaryValue, bool keepInside, double xmin, double xmax)
+  {
+    SCOPED_TRACE(axom::fmt::format("boundaryValue={}, keepInside={}", boundaryValue, keepInside));
+
+    conduit::Node hostMesh;
+    create(hostMesh, boundaryValue);
+
+    // host->device
+    conduit::Node deviceMesh;
+    utils::copy<ExecSpace>(deviceMesh, hostMesh);
+
+    using CoordsetView = axom::bump::views::ExplicitCoordsetView<float, 2>;
+    CoordsetView coordsetView(
+      utils::make_array_view<float>(deviceMesh.fetch_existing("coordsets/coords/values/x")),
+      utils::make_array_view<float>(deviceMesh.fetch_existing("coordsets/coords/values/y")));
+
+    using TopologyView =
+      axom::bump::views::UnstructuredTopologySingleShapeView<axom::bump::views::QuadShape<int>>;
+    TopologyView topologyView(utils::make_array_view<int>(
+      deviceMesh.fetch_existing("topologies/mesh/elements/connectivity")));
+
+    conduit::Node options, deviceClipMesh;
+    options["field"] = "clip";
+    options["value"] = 0.;
+    options["inside"] = keepInside ? 1 : 0;
+    options["outside"] = keepInside ? 0 : 1;
+    using Clip = axom::bump::extraction::ClipField<ExecSpace, TopologyView, CoordsetView>;
+    Clip clip(topologyView, coordsetView);
+    clip.execute(deviceMesh, options, deviceClipMesh);
+
+    // device->host
+    conduit::Node hostClipMesh;
+    utils::copy<axom::SEQ_EXEC>(hostClipMesh, deviceClipMesh);
+
+    // The output keeps the 2 nodes on the clip boundary and the 2 nodes beyond it.
+    const auto x = hostClipMesh["coordsets/coords/values/x"].as_double_accessor();
+    const auto y = hostClipMesh["coordsets/coords/values/y"].as_double_accessor();
+    const conduit::index_t nnodes = x.number_of_elements();
+    ASSERT_EQ(nnodes, 4);
+
+    const conduit::Node& n_elements = hostClipMesh["topologies/mesh/elements"];
+    EXPECT_EQ(n_elements["shape"].as_string(), "quad");
+    const auto sizes = n_elements["sizes"].as_int_accessor();
+    const auto offsets = n_elements["offsets"].as_int_accessor();
+    const auto conn = n_elements["connectivity"].as_int_accessor();
+    ASSERT_EQ(sizes.number_of_elements(), 1);
+    ASSERT_EQ(sizes[0], 4);
+
+    // Check the node ids, then compare the zone's extents and area with the expected quad.
+    double area = 0.;
+    for(int i = 0; i < 4; i++)
+    {
+      const auto id = conn[offsets[0] + i];
+      const auto nextId = conn[offsets[0] + (i + 1) % 4];
+      ASSERT_GE(id, 0);
+      ASSERT_LT(id, nnodes);
+      EXPECT_TRUE(x[id] == xmin || x[id] == xmax);
+      area += (x[id] * y[nextId] - x[nextId] * y[id]) / 2.;
+    }
+    EXPECT_DOUBLE_EQ(area, 1.);
+  }
+
+  static void test()
+  {
+    // The x=1 nodes are on the clip boundary and classified with the inside.
+    test(0.f, false, 1., 2.);
+    // The x=1 nodes are barely outside, closer than the edge conversion tolerance.
+    test(1.e-6f, true, 0., 1.);
+  }
+};
+
+//------------------------------------------------------------------------------
 
 template <typename ExecSpace>
 struct test_selectedzones

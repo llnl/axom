@@ -7,12 +7,14 @@
 #pragma once
 
 #include "axom/core.hpp"
+#include "axom/bump/views/NodeArrayView.hpp"
+#include "axom/bump/views/view_utilities.hpp"
 
 #include <conduit/conduit.hpp>
 
-namespace axom
-{
-namespace bump
+#include <cstdint>
+
+namespace axom::bump
 {
 
 /*!
@@ -86,8 +88,8 @@ protected:
   /*!
    * \brief The options may contain a "selectedZones" (or other provided name) member
    *        that is a list of zones on which to operate. If such an array is present,
-   *        copy and sort it. If the zone list is not present, make an array that
-   *        selects every zone.
+   *        copy it and, if necessary, sort. If the zone list is not present,
+   *        make an array that selects every zone.
    *
    * \param nzones The total number of zones that are possible.
    * \param n_options A Conduit node that contains the selection.
@@ -101,18 +103,12 @@ protected:
     if(n_options.has_path(m_selectionKey))
     {
       // Store the zone list in m_selectedZones.
-      int bad_value_count = 0;
       views::indexNodeToArrayView(n_options[m_selectionKey], [&](auto zones_view) {
         // It probably does not make sense to request more zones than we have in the mesh.
         SLIC_ASSERT(zones_view.size() <= nzones);
 
-        bad_value_count = buildSelectedZones(zones_view, nzones);
+        buildSelectedZones(zones_view, nzones);
       });
-
-      if(bad_value_count > 0)
-      {
-        SLIC_ERROR(axom::fmt::format("Out of range {} values.", m_selectionKey));
-      }
     }
     else
     {
@@ -126,41 +122,60 @@ protected:
   }
 
   /*!
-   * \brief Help build the selected zones, converting them to axom::IndexType and sorting them.
+   * \brief Copy the selected zones to axom::IndexType storage, checking bounds and order.
    *
    * \param zones_view The view that contains the source zone ids.
    * \param nzones The number of zones in the mesh.
    *
-   * \return The number of invalid zone ids.
-   *
    * \note This method was broken out into a template member method since nvcc
-   *       would not instantiate the lambda for axom::for_all() from an anonymous
-   *       lambda.
+   *       would not instantiate the lambda for axom::for_all() from an anonymous lambda.
    */
   template <typename ZonesViewType>
-  int buildSelectedZones(ZonesViewType zones_view, axom::IndexType nzones)
+  void buildSelectedZones(ZonesViewType zones_view, axom::IndexType nzones)
   {
-    m_selectedZones =
-      axom::Array<axom::IndexType>(zones_view.size(), zones_view.size(), m_allocator_id);
-    auto sz_view = m_selectedZonesView = m_selectedZones.view();
-    axom::for_all<ExecSpace>(sz_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-      sz_view[index] = zones_view[index];
-    });
-
-    // Check that the selected zone values are in range.
-    axom::ReduceSum<ExecSpace, int> err_reduce(0);
-    axom::for_all<ExecSpace>(sz_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
-      const int err = (sz_view[index] < 0 || sz_view[index] >= nzones) ? 1 : 0;
-      err_reduce += err;
-    });
-
-    if(m_sorted)
+    if(!views::hasCompatibleMemory<ExecSpace>(zones_view))
     {
-      // Make sure the selectedZones are sorted.
-      axom::sort<ExecSpace>(sz_view);
+      SLIC_ERROR("Input '" << m_selectionKey << "' is not compatible with the execution space.");
+      return;
     }
 
-    return err_reduce.get();
+    m_selectedZones = axom::Array<axom::IndexType>(axom::ArrayOptions::Uninitialized(),
+                                                   zones_view.size(),
+                                                   zones_view.size(),
+                                                   m_allocator_id);
+    auto sz_view = m_selectedZonesView = m_selectedZones.view();
+
+    // A single reduction checks both conditions. Invalid ids take precedence over sorting.
+    enum
+    {
+      InOrder,
+      NeedsSort,
+      OutOfRange
+    };
+    axom::ReduceMax<ExecSpace, int> status(InOrder);
+    axom::for_all<ExecSpace>(sz_view.size(), [=] AXOM_HOST_DEVICE(axom::IndexType index) {
+      const auto zone = zones_view[index];
+      // Check before narrowing. Negative ids also exceed the bound as unsigned values.
+      if(static_cast<std::uint64_t>(zone) >= static_cast<std::uint64_t>(nzones))
+      {
+        status.max(OutOfRange);
+      }
+      else if(index > 0 && zone < zones_view[index - 1])
+      {
+        status.max(NeedsSort);
+      }
+      sz_view[index] = static_cast<axom::IndexType>(zone);
+    });
+
+    const int result = status.get();
+    if(result == OutOfRange)
+    {
+      SLIC_ERROR(axom::fmt::format("Out of range {} values.", m_selectionKey));
+    }
+    else if(m_sorted && result == NeedsSort)
+    {
+      axom::sort<ExecSpace>(sz_view);
+    }
   }
 
 // The following members are protected (unless using CUDA)
@@ -175,5 +190,4 @@ protected:
   int m_allocator_id;
 };
 
-}  // end namespace bump
-}  // end namespace axom
+}  // end namespace axom::bump
