@@ -1017,19 +1017,19 @@ public:
    * \brief Insert a knot to the u knot vector to have the given multiplicity
    *
    * \param [in] u The parameter value of the knot to insert
-   * \param [in] target_multiplicity The multiplicity of the knot to insert
-   * \return The index of the new knot
+   * \param [in] target_multiplicity Requested total multiplicity of the knot (must be positive)
    * 
    * Algorithm A5.3 on p. 155 of "The NURBS Book"
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Internal knot multiplicity is limited to the degree, or one for degree zero.
+   *       Inserting a new knot at degree zero duplicates the span's points and weights.
    * 
    * \pre Requires \a u in the span of the knots (up to a small tolerance)
    * 
    * \note If u is outside the knot span up this tolerance, it is clamped to the span
    * 
-   * \return The (maximum) index of the new knot
+   * \return The span index after clamping and insertion, even if no knot was added.
+   * \sa NURBSCurve::insertKnot()
    */
   axom::IndexType insertKnot_u(T u, int target_multiplicity = 1)
   {
@@ -1057,7 +1057,8 @@ public:
     const int k = static_cast<int>(m_knotvec_u.findSpan(u, s));
 
     // Find how many knots we need to insert
-    int r = axom::utilities::min(target_multiplicity - s, p - s);
+    const int r =
+      axom::utilities::min(target_multiplicity, m_knotvec_u.getMaxInternalMultiplicity()) - s;
     if(r <= 0)
     {
       return k;
@@ -1109,6 +1110,12 @@ public:
         {
           newWeights(i + r, row) = m_weights(i, row);
         }
+      }
+
+      // At degree zero the copies above already repeat the point of the span being cut
+      if(p == 0)
+      {
+        continue;
       }
 
       // Load auxiliary control points
@@ -1184,19 +1191,19 @@ public:
    * \brief Insert a knot to the v knot vector to have the given multiplicity
    *
    * \param [in] v The parameter value of the knot to insert
-   * \param [in] target_multiplicity The multiplicity of the knot to insert
-   * \return The index of the new knot
+   * \param [in] target_multiplicity Requested total multiplicity of the knot (must be positive)
    * 
    * Algorithm A5.3 on p. 155 of "The NURBS Book"
    * 
-   * \note If the knot is already present, it will be inserted
-   *  up to the given multiplicity, or the maximum permitted by the degree
+   * \note Internal knot multiplicity is limited to the degree, or one for degree zero.
+   *       Inserting a new knot at degree zero duplicates the span's points and weights.
    * 
    * \pre Requires \a v in the span of the knots (up to a small tolerance)
    * 
    * \note If v is outside the knot span up this tolerance, it is clamped to the span
    * 
-   * \return The (maximum) index of the new knot
+   * \return The span index after clamping and insertion, even if no knot was added.
+   * \sa NURBSCurve::insertKnot()
    */
   axom::IndexType insertKnot_v(T v, int target_multiplicity = 1)
   {
@@ -1224,7 +1231,8 @@ public:
     const int k = static_cast<int>(m_knotvec_v.findSpan(v, s));
 
     // Find how many knots we need to insert
-    int r = axom::utilities::min(target_multiplicity - s, q - s);
+    const int r =
+      axom::utilities::min(target_multiplicity, m_knotvec_v.getMaxInternalMultiplicity()) - s;
     if(r <= 0)
     {
       return k;
@@ -1276,6 +1284,12 @@ public:
         {
           newWeights(col, i + r) = m_weights(col, i);
         }
+      }
+
+      // At degree zero the copies above already repeat the point of the span being cut
+      if(q == 0)
+      {
+        continue;
       }
 
       // Load auxiliary control points
@@ -3815,6 +3829,9 @@ public:
   /*!
    * \brief Split the NURBS surface in two along the u direction
    *
+   * \note If the patch has degree zero in u and jumps at the split, \a p1 ends at the left limit
+   *       and \a p2 starts at the right-hand value. See NURBSCurve::split().
+   *
    * \note If u is not strictly interior to the knot span, will return an invalid NURBS
    *  for the invalid portion and the original surface for the rest
    * 
@@ -3875,6 +3892,9 @@ public:
 
   /*!
    * \brief Split the NURBS surface in two along the v direction
+   *
+   * \note If the patch has degree zero in v and jumps at the split, \a p1 ends at the left limit
+   *       and \a p2 starts at the right-hand value. See NURBSCurve::split().
    *
    * \note If v is not strictly interior to the knot span, will return an invalid NURBS
    *  for the invalid portion and the original surface for the rest
@@ -4393,15 +4413,13 @@ private:
 
     const bool isRationalPatch = isRational();
 
-    const int p = getDegree_u();
     const axom::IndexType nq = getNumControlPoints_v() - 1;
 
     p1 = *this;
     p2.m_isTrimmed = m_isTrimmed;
 
-    // Will make the multiplicity of the knot at u equal to p
-    const auto k = p1.insertKnot_u(u, p);
-    auto nkts1 = p1.getNumKnots_u();
+    // Refine the split knot to its maximum internal multiplicity
+    const auto k = p1.insertKnot_u(u, m_knotvec_u.getMaxInternalMultiplicity());
     auto npts1 = p1.getNumControlPoints_u();
 
     // Split the knot vector, add to the returned curves
@@ -4414,11 +4432,15 @@ private:
     p2.m_knotvec_u = k2;
     p2.m_knotvec_v = m_knotvec_v;
 
+    // The children share a row of control points only for positive degrees
+    const auto npts_left = k1.getNumControlPoints();
+    const auto npts_right = k2.getNumControlPoints();
+
     // Copy the control points
-    p2.m_controlPoints.resize(nkts1 - k - 1, nq + 1);
+    p2.m_controlPoints.resize(npts_right, nq + 1);
     if(isRationalPatch)
     {
-      p2.m_weights.resize(nkts1 - k - 1, nq + 1);
+      p2.m_weights.resize(npts_right, nq + 1);
     }
     else
     {
@@ -4429,19 +4451,19 @@ private:
     {
       for(int j = 0; j < p2.m_controlPoints.shape()[1]; ++j)
       {
-        p2.m_controlPoints(nkts1 - k - 2 - i, j) = p1(npts1 - 1 - i, j);
+        p2.m_controlPoints(npts_right - 1 - i, j) = p1(npts1 - 1 - i, j);
         if(isRationalPatch)
         {
-          p2.m_weights(nkts1 - k - 2 - i, j) = p1.getWeight(npts1 - 1 - i, j);
+          p2.m_weights(npts_right - 1 - i, j) = p1.getWeight(npts1 - 1 - i, j);
         }
       }
     }
 
     // Assumes that the resizing is done on the *flattened* array
-    p1.m_controlPoints.resize(k - p + 1, nq + 1);
+    p1.m_controlPoints.resize(npts_left, nq + 1);
     if(isRationalPatch)
     {
-      p1.m_weights.resize(k - p + 1, nq + 1);
+      p1.m_weights.resize(npts_left, nq + 1);
     }
     else
     {
@@ -4465,14 +4487,12 @@ private:
     const bool isRationalPatch = isRational();
 
     const axom::IndexType np = getNumControlPoints_u() - 1;
-    const int q = getDegree_v();
 
     p1 = *this;
     p2.m_isTrimmed = m_isTrimmed;
 
-    // Will make the multiplicity of the knot at v equal to q
-    const auto k = p1.insertKnot_v(v, q);
-    auto nkts1 = p1.getNumKnots_v();
+    // Refine the split knot to its maximum internal multiplicity
+    const auto k = p1.insertKnot_v(v, m_knotvec_v.getMaxInternalMultiplicity());
     auto npts1 = p1.getNumControlPoints_v();
 
     // Split the knot vector, add to the returned curves
@@ -4485,11 +4505,15 @@ private:
     p2.m_knotvec_u = m_knotvec_u;
     p2.m_knotvec_v = k2;
 
+    // The children share a column of control points only for positive degrees
+    const auto npts_left = k1.getNumControlPoints();
+    const auto npts_right = k2.getNumControlPoints();
+
     // Copy the control points
-    p2.m_controlPoints.resize(np + 1, nkts1 - k - 1);
+    p2.m_controlPoints.resize(np + 1, npts_right);
     if(isRationalPatch)
     {
-      p2.m_weights.resize(np + 1, nkts1 - k - 1);
+      p2.m_weights.resize(np + 1, npts_right);
     }
     else
     {
@@ -4500,10 +4524,10 @@ private:
     {
       for(int j = 0; j < p2.m_controlPoints.shape()[1]; ++j)
       {
-        p2.m_controlPoints(i, nkts1 - k - 2 - j) = p1(i, npts1 - 1 - j);
+        p2.m_controlPoints(i, npts_right - 1 - j) = p1(i, npts1 - 1 - j);
         if(isRationalPatch)
         {
-          p2.m_weights(i, nkts1 - k - 2 - j) = p1.getWeight(i, npts1 - 1 - j);
+          p2.m_weights(i, npts_right - 1 - j) = p1.getWeight(i, npts1 - 1 - j);
         }
       }
     }
@@ -4512,21 +4536,21 @@ private:
     //  so that the `resize` method takes the correct submatrix
     for(int i = 0; i < np + 1; ++i)
     {
-      for(int j = 0; j < k - q + 1; ++j)
+      for(int j = 0; j < npts_left; ++j)
       {
-        p1.m_controlPoints.flatIndex(j + i * (k - q + 1)) = p1.m_controlPoints(i, j);
+        p1.m_controlPoints.flatIndex(j + i * npts_left) = p1.m_controlPoints(i, j);
         if(isRationalPatch)
         {
-          p1.m_weights.flatIndex(j + i * (k - q + 1)) = p1.m_weights(i, j);
+          p1.m_weights.flatIndex(j + i * npts_left) = p1.m_weights(i, j);
         }
       }
     }
 
     // Resize the 2D arrays
-    p1.m_controlPoints.resize(np + 1, k - q + 1);
+    p1.m_controlPoints.resize(np + 1, npts_left);
     if(isRationalPatch)
     {
-      p1.m_weights.resize(np + 1, k - q + 1);
+      p1.m_weights.resize(np + 1, npts_left);
     }
     else
     {

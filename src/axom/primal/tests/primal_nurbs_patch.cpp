@@ -1137,6 +1137,145 @@ TEST(primal_nurbspatch, patch_clip)
     }
   }
 }
+
+//------------------------------------------------------------------------------
+TEST(primal_nurbspatch, degree_zero_insertion_and_split)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using PointType = Patch::PointType;
+
+  // Three spans of degree zero in u, with jumps at u = 1 and 2. Linear in v.
+  // The points and weights are all distinct so that a misplaced row changes the result.
+  Patch parent(3, 2, 0, 1);
+  parent.rescale_u(0., 3.);
+
+  for(bool rational : {false, true})
+  {
+    if(rational)
+    {
+      parent.makeRational();
+    }
+    for(int i = 0; i < 3; ++i)
+    {
+      for(int j = 0; j < 2; ++j)
+      {
+        parent(i, j) = PointType {double(i), double(j), double(1 + i * i + 5 * j)};
+        if(rational)
+        {
+          parent.setWeight(i, j, 1. + i + 3 * j);
+        }
+      }
+    }
+
+    for(int axis : {0, 1})
+    {
+      SCOPED_TRACE(axom::fmt::format("rational={}, axis={}", rational, axis));
+      Patch patch(parent);
+      if(axis == 1)
+      {
+        patch.swapAxes();
+      }
+
+      auto num_points = [axis](const Patch& p) {
+        return axis == 0 ? p.getNumControlPoints_u() : p.getNumControlPoints_v();
+      };
+      auto num_other_points = [axis](const Patch& p) {
+        return axis == 0 ? p.getNumControlPoints_v() : p.getNumControlPoints_u();
+      };
+      auto knots = [axis](const Patch& p) { return axis == 0 ? p.getKnots_u() : p.getKnots_v(); };
+      auto evaluate = [axis](const Patch& p, double t, double s) {
+        return axis == 0 ? p.evaluate(t, s) : p.evaluate(s, t);
+      };
+      auto expect_same_points = [&](const Patch& child) {
+        const double lo = knots(child).getMinKnot();
+        const double hi = knots(child).getMaxKnot();
+        for(double t : {0., 0.1, 0.25, 0.5, 0.75, 0.9})
+        {
+          for(double s : {0., 0.4, 1.})
+          {
+            const double param = lo + t * (hi - lo);
+            EXPECT_EQ(evaluate(patch, param, s), evaluate(child, param, s)) << param << ", " << s;
+          }
+        }
+      };
+
+      // Inserting inside a span repeats its row of points. An existing knot is already full.
+      for(int multiplicity : {1, 5})
+      {
+        Patch refined(patch);
+        const auto idx = axis == 0 ? refined.insertKnot_u(1.5, multiplicity)
+                                   : refined.insertKnot_v(1.5, multiplicity);
+        EXPECT_EQ(2, idx);
+        EXPECT_EQ(1.5, knots(refined)[idx]);
+        EXPECT_EQ(4, num_points(refined));
+        ASSERT_TRUE(refined.isValidNURBS());
+        expect_same_points(refined);
+
+        const Patch before(refined);
+        axis == 0 ? refined.insertKnot_u(1.5, multiplicity) : refined.insertKnot_v(1.5, multiplicity);
+        EXPECT_EQ(before, refined);
+      }
+
+      // Splitting inside a span puts a copy of its row in both children. Splitting at a jump does not.
+      struct SplitCase
+      {
+        double t;
+        int num_left;
+        int num_right;
+      };
+      for(const auto& c : {SplitCase {0.5, 1, 3},
+                           SplitCase {1., 1, 2},
+                           SplitCase {1.5, 2, 2},
+                           SplitCase {2., 2, 1},
+                           SplitCase {2.5, 3, 1}})
+      {
+        SCOPED_TRACE(c.t);
+        Patch left, right;
+        ASSERT_TRUE(axis == 0 ? patch.split_u(c.t, left, right) : patch.split_v(c.t, left, right));
+        ASSERT_TRUE(left.isValidNURBS());
+        ASSERT_TRUE(right.isValidNURBS());
+        EXPECT_EQ(rational, left.isRational());
+        EXPECT_EQ(rational, right.isRational());
+        EXPECT_EQ(c.num_left, num_points(left));
+        EXPECT_EQ(c.num_right, num_points(right));
+        EXPECT_EQ(2, num_other_points(left));
+        EXPECT_EQ(2, num_other_points(right));
+        EXPECT_EQ(0., knots(left).getMinKnot());
+        EXPECT_EQ(c.t, knots(left).getMaxKnot());
+        EXPECT_EQ(c.t, knots(right).getMinKnot());
+        EXPECT_EQ(3., knots(right).getMaxKnot());
+        expect_same_points(left);
+        expect_same_points(right);
+
+        // The left child ends at the left limit. The right child starts at the parent's value.
+        EXPECT_EQ(evaluate(patch, std::nextafter(c.t, 0.), 0.4), evaluate(left, c.t, 0.4));
+        EXPECT_EQ(evaluate(patch, c.t, 0.4), evaluate(right, c.t, 0.4));
+      }
+
+      // Clipping aliases the patch with one of the outputs of each split.
+      Patch clipped(patch);
+      axis == 0 ? clipped.clip(0.5, 2.5, 0., 1.) : clipped.clip(0., 1., 0.5, 2.5);
+      ASSERT_TRUE(clipped.isValidNURBS());
+      EXPECT_EQ(0.5, knots(clipped).getMinKnot());
+      EXPECT_EQ(2.5, knots(clipped).getMaxKnot());
+      EXPECT_EQ(3, num_points(clipped));
+      expect_same_points(clipped);
+
+      Patch trimmed(patch);
+      trimmed.makeTriviallyTrimmed();
+      const auto pieces = trimmed.extractTrimmedBezier();
+      ASSERT_EQ(3, pieces.size());
+      for(const auto& piece : pieces)
+      {
+        ASSERT_TRUE(piece.isValidNURBS());
+        EXPECT_EQ(1, num_points(piece));
+        EXPECT_TRUE(piece.isTriviallyTrimmed());
+        expect_same_points(piece);
+      }
+    }
+  }
+}
+
 //------------------------------------------------------------------------------
 TEST(primal_nurbspatch, nurbs_parameter_space_scaling)
 {
