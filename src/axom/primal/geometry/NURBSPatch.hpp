@@ -4138,7 +4138,8 @@ public:
           for(axom::IndexType j = 0; j < temp_curve_p.size(); ++j)
           {
             circle_params.push_back(temp_circle_p[j]);
-            curve_params.push_back(knot_vals[i] + temp_curve_p[j] * (knot_vals[i + 1] - knot_vals[i]));
+            curve_params.push_back(
+              axom::utilities::lerp(knot_vals[i], knot_vals[i + 1], temp_curve_p[j]));
           }
         }
       }
@@ -4635,7 +4636,8 @@ private:
           for(axom::IndexType j = 0; j < temp_curve_p.size(); ++j)
           {
             ray_params.push_back(temp_ray_p[j]);
-            curve_params.push_back(knot_vals[i] + temp_curve_p[j] * (knot_vals[i + 1] - knot_vals[i]));
+            curve_params.push_back(
+              axom::utilities::lerp(knot_vals[i], knot_vals[i + 1], temp_curve_p[j]));
           }
         }
       }

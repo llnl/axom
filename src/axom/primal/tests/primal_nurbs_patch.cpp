@@ -1122,6 +1122,52 @@ TEST(primal_nurbspatch, split_reused_trimmed_outputs)
 }
 
 //------------------------------------------------------------------------------
+TEST(primal_nurbspatch, split_at_trimming_curve_knot)
+{
+  using Patch = primal::NURBSPatch<double, 3>;
+  using Curve = Patch::TrimmingCurveType;
+  using ParameterPoint = Curve::PointType;
+
+  // A closed triangle whose apex is at the second interior knot.
+  // In floating point 0.1 + (0.45 - 0.1) is not 0.45, so mapping the end of the
+  // second segment back to the curve that way misses the knot.
+  const axom::Array<ParameterPoint> points {ParameterPoint {0.2, 0.2},
+                                            ParameterPoint {0.8, 0.2},
+                                            ParameterPoint {0.5, 0.8},
+                                            ParameterPoint {0.2, 0.2}};
+  const axom::Array<double> knots {0., 0., 0.1, 0.45, 1., 1.};
+  ASSERT_NE(knots[3], knots[2] + (knots[3] - knots[2]));
+
+  for(int axis : {0, 1})
+  {
+    SCOPED_TRACE(axis);
+    Patch patch(1, 1);
+    patch.addTrimmingCurve(Curve(points, primal::KnotVector<double>(knots, 1)));
+    Patch children[2];
+    if(axis == 0)
+    {
+      patch.split_u(0.5, children[0], children[1]);
+    }
+    else
+    {
+      patch.swapAxes();
+      patch.split_v(0.5, children[0], children[1]);
+    }
+
+    // The split passes through the apex and the opposite edge.
+    // That cuts the triangle into three curves and adds the split line to both children.
+    EXPECT_EQ(5, children[0].getNumTrimmingCurves() + children[1].getNumTrimmingCurves());
+    for(const Patch& child : children)
+    {
+      for(const Curve& curve : child.getTrimmingCurves())
+      {
+        EXPECT_GT(curve.getMaxKnot() - curve.getMinKnot(), 1e-3);
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 TEST(primal_nurbspatch, patch_clip)
 {
   SLIC_INFO("Testing NURBS Patch clipping");

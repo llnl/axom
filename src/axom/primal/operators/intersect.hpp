@@ -39,9 +39,7 @@
 #include "axom/primal/operators/detail/intersect_bezier_impl.hpp"
 #include "axom/primal/operators/detail/intersect_patch_impl.hpp"
 
-namespace axom
-{
-namespace primal
+namespace axom::primal
 {
 
 /*!
@@ -608,7 +606,7 @@ bool intersect(const Sphere<T, 2>& circle,
     // Scale the intersection parameters back into the span of the NURBS curve
     for(int j = 0; j < temp_curve_p.size(); ++j)
     {
-      curve_params.push_back(knot_vals[i] + temp_curve_p[j] * (knot_vals[i + 1] - knot_vals[i]));
+      curve_params.push_back(axom::utilities::lerp(knot_vals[i], knot_vals[i + 1], temp_curve_p[j]));
       circle_params.push_back(temp_circle_p[j]);
     }
   }
@@ -1481,5 +1479,4 @@ bool intersect(const NURBSCurve<T, 2>& n1,
   return detail::intersect_nurbscurves(n1, n2, p1, p2, tol);
 }
 
-}  // namespace primal
-}  // namespace axom
+}  // namespace axom::primal
