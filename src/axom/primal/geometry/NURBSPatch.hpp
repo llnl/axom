@@ -1460,8 +1460,9 @@ public:
   /*!
    * \brief Swap the axes such that s(u, v) becomes s(v, u)
    *
-   * This method does not affect the position of the patch in space,
-   *  or its trimming curves.
+   * This method does not affect the position of the patch in space.
+   * It swaps the coordinates of the trimming curves to preserve the visible surface,
+   * and reverses their orientation to match.
    */
   void swapAxes()
   {

@@ -401,13 +401,29 @@ public:
       }
     }
 
-    // The first and last spans must have positive length. For a vector with
-    // no interior knots these are the same span, covering the entire domain.
-    if(!(minKnot < m_knots[m_deg + 1] && m_knots[nkts - m_deg - 2] < maxKnot))
+    // The domain must have positive length
+    if(!(minKnot < maxKnot))
     {
       SLIC_WARNING_ROOT_IF(
         verbose,
-        "Invalid KnotVector: the first and last knot spans must have positive length");
+        axom::fmt::format("Invalid KnotVector: domain has zero length (min knot = max knot = {})",
+                          minKnot));
+      return false;
+    }
+
+    // Extra copies of an end knot leave the first or last span with zero length
+    const bool extra_first = !(minKnot < m_knots[m_deg + 1]);
+    if(extra_first || !(m_knots[nkts - m_deg - 2] < maxKnot))
+    {
+      const T knot = extra_first ? minKnot : maxKnot;
+      SLIC_WARNING_ROOT_IF(
+        verbose,
+        axom::fmt::format("Invalid KnotVector: more than degree + 1 copies of the {} knot "
+                          "(knot={}, copies={}, degree={})",
+                          extra_first ? "first" : "last",
+                          knot,
+                          std::count(m_knots.begin(), m_knots.end(), knot),
+                          m_deg));
       return false;
     }
 
