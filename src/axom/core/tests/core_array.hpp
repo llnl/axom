@@ -1200,7 +1200,7 @@ TEST(core_array, device_preference_propagation_gpu)
 //------------------------------------------------------------------------------
 TEST(core_array, checkSlowestDirsConstructor)
 {
-  axom::Array<double, 1> a1({3}, {{0}});
+  axom::Array<double, 1> a1({3}, axom::StackArray<axom::IndexType, 1> {0});
   EXPECT_TRUE(a1.size() == 3);
   EXPECT_TRUE(a1.mapping().fastestStrideLength() == 1);
   EXPECT_TRUE(a1.mapping().slowestDirs()[0] == 0);
