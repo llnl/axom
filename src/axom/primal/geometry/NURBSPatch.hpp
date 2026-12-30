@@ -1067,8 +1067,9 @@ public:
     // Temporary span index stays `int` since the surrounding algorithm is degree/span based.
     int L;
 
-    // Compute the alphas, which depend only on the knot vector
-    axom::Array<T, 2> alpha(p - s, r + 1);
+    // Compute the alphas, which depend only on the knot vector.
+    axom::Array<T, 2> alpha(axom::StackArray<axom::IndexType, 2> {{p - s, r + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
     for(int j = 1; j <= r; ++j)
     {
       L = k - p + j;
@@ -1087,8 +1088,8 @@ public:
     }
 
     // Store a temporary array of points and weights
-    CoordsVec tempControlPoints(p + 1);
-    WeightsVec tempWeights(isRationalPatch ? p + 1 : 0);
+    CoordsVec tempControlPoints(p + 1, p + 1, axom::MALLOC_ALLOCATOR_ID);
+    WeightsVec tempWeights(isRationalPatch ? p + 1 : 0, 0, axom::MALLOC_ALLOCATOR_ID);
 
     // Insert the knot for each row
     for(int row = 0; row <= nq; ++row)
@@ -1241,8 +1242,9 @@ public:
     // Temporary span index stays `int` since the surrounding algorithm is degree/span based.
     int L;
 
-    // Compute the alphas, which depend only on the knot vector
-    axom::Array<T, 2> alpha(q - s, r + 1);
+    // Compute the alphas, which depend only on the knot vector.
+    axom::Array<T, 2> alpha(axom::StackArray<axom::IndexType, 2> {{q - s, r + 1}},
+                            axom::MALLOC_ALLOCATOR_ID);
     for(int j = 1; j <= r; ++j)
     {
       L = k - q + j;
@@ -1261,8 +1263,8 @@ public:
     }
 
     // Store a temporary array of points and weights
-    CoordsVec tempControlPoints(q + 1);
-    WeightsVec tempWeights(isRationalPatch ? q + 1 : 0);
+    CoordsVec tempControlPoints(q + 1, q + 1, axom::MALLOC_ALLOCATOR_ID);
+    WeightsVec tempWeights(isRationalPatch ? q + 1 : 0, 0, axom::MALLOC_ALLOCATOR_ID);
 
     // Insert the knot for each row
     for(int col = 0; col <= np; ++col)
@@ -2242,7 +2244,8 @@ public:
 
     // Matrix for derivatives of homogeneous surface
     //  Store w_{ui, uj} in Awders[i][j][NDIMS]
-    axom::Array<Point<T, NDIMS + 1>, 2> Awders(d + 1, d + 1);
+    axom::Array<Point<T, NDIMS + 1>, 2> Awders(axom::StackArray<axom::IndexType, 2> {{d + 1, d + 1}},
+                                               axom::MALLOC_ALLOCATOR_ID);
     Awders.fill(Point<T, NDIMS + 1>::zero());
 
     const bool isCurveRational = isRational();
@@ -2256,10 +2259,9 @@ public:
     const auto N_evals_v =
       m_knotvec_v.derivativeBasisFunctionsBySpan(span_v, v, dv, basis_workspace_v);
 
+    axom::Array<Point<T, NDIMS + 1>> temp(deg_v + 1, deg_v + 1, axom::MALLOC_ALLOCATOR_ID);
     for(int k = 0; k <= du; ++k)
     {
-      axom::Array<Point<T, NDIMS + 1>> temp(deg_v + 1);
-
       for(int s = 0; s <= deg_v; ++s)
       {
         temp[s] = Point<T, NDIMS + 1>::zero();
@@ -2486,7 +2488,8 @@ public:
                                  VectorType& Dv,
                                  VectorType& DuDv) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     evaluateDerivatives(u, v, 1, ders);
 
     eval = PointType(ders[0][0].array());
@@ -2520,7 +2523,8 @@ public:
                                  VectorType& DvDv,
                                  VectorType& DuDv) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][2], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2544,7 +2548,8 @@ public:
    */
   VectorType du(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1]
     evaluateDerivatives(u, v, 1, ders, evalByTotalOrder);
 
@@ -2563,7 +2568,8 @@ public:
    */
   VectorType dv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1]
     evaluateDerivatives(u, v, 1, ders, evalByTotalOrder);
 
@@ -2582,7 +2588,8 @@ public:
    */
   VectorType dudu(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2601,7 +2608,8 @@ public:
    */
   VectorType dvdv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     constexpr bool evalByTotalOrder = true;  // To skip evaluation of ders[1][1], etc.
     evaluateDerivatives(u, v, 2, ders, evalByTotalOrder);
 
@@ -2620,7 +2628,8 @@ public:
    */
   VectorType dudv(T u, T v) const
   {
-    axom::Array<VectorType, 2> ders;
+    axom::Array<VectorType, 2> ders(axom::StackArray<axom::IndexType, 2> {{0, 0}},
+                                    axom::MALLOC_ALLOCATOR_ID);
     evaluateDerivatives(u, v, 1, ders);
 
     return ders[1][1];
@@ -3233,7 +3242,8 @@ public:
       }
     }
 
-    axom::Array<T> alphas(axom::utilities::max(0, axom::utilities::max(p - 1, q - 1)));
+    const int num_alphas = axom::utilities::max(0, axom::utilities::max(p - 1, q - 1));
+    axom::Array<T> alphas(num_alphas, num_alphas, axom::MALLOC_ALLOCATOR_ID);
 
     // Do Bezier extraction on the u-axis, which returns a collection of Bezier strips
     if(p == 0)
